@@ -111,7 +111,9 @@ actor TextReader {
         func found(_ word: String, _ at: Int) -> (at: Int, box: CGRect)? {
             guard let part = page.selection(for: NSRange(location: at, length: word.utf16.count)), part.string?.trimmingCharacters(in: .whitespacesAndNewlines) == word else { return nil }
             let box = part.bounds(for: page)
-            return box.width > 0 && box.height > 0 ? (at, box) : nil
+            guard box.height > 0 else { return nil }
+            // The dots of an Arabic letter can be signs of their own that take no room. For one of them the page's words aren't given up.
+            return (at, box.width > 0 ? box : box.insetBy(dx: -0.1, dy: 0))
         }
         var out: [[Word]] = [], breaks = 0, counted = text.startIndex
         for line in text.split(whereSeparator: \.isNewline) {
