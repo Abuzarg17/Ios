@@ -518,9 +518,8 @@ private struct IdPageView: View {
                     .position(x: place.midX * scale, y: place.midY * scale)
             }
         }
-        .background(.white)
         .clipShape(RoundedRectangle(cornerRadius: 2))
-        .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
+        .background { RoundedRectangle(cornerRadius: 2).fill(.white).shadow(color: .black.opacity(0.2), radius: 3, y: 1) }
         .aspectRatio(layout.width / layout.height, contentMode: .fit)
         .frame(maxHeight: 340)
         .padding(4)

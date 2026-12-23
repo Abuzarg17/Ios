@@ -1,5 +1,23 @@
 import Foundation
 
+/// The order in which things are numbered.
+enum CountOrder {
+    /**
+     Row by row from the top, and in a row from left to right, as one reads. Two things are in one row if
+     their middles are at most half the height of the smaller one apart: of the same size, they are beside
+     each other for half their height or more.
+     */
+    static func inOrder<T>(_ all: [T], box: (T) -> CGRect) -> [T] {
+        var left = all.map { (thing: $0, box: box($0)) }.sorted { ($0.box.midY, $0.box.minX) < ($1.box.midY, $1.box.minX) }, out: [T] = []
+        while let first = left.first?.box {
+            func isBeside(_ b: CGRect) -> Bool { b.midY - first.midY <= min(b.height, first.height) / 2 }
+            out += left.filter { isBeside($0.box) }.sorted { ($0.box.minX, $0.box.midY) < ($1.box.minX, $1.box.midY) }.map(\.thing)
+            left.removeAll { isBeside($0.box) }
+        }
+        return out
+    }
+}
+
 /// A mark around one thing, or the frame around the example: a box that may lie at a slant. In the photo's pixels.
 struct CountMark: Codable, Equatable {
     var x: Double

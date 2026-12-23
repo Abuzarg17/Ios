@@ -1,3 +1,4 @@
+import CoreText
 import UIKit
 
 /// Draws a count: the marks on the photo, and the page that is saved.
@@ -70,6 +71,35 @@ enum CountInk {
         put("\(total)", CountPage.number * l.k, l.total)
     }
 
+    /// In white around [middle], with a dark edge, so that it can be read on anything. The edge is drawn along the
+    /// digits' own outlines: text with a stroke has pointed corners, which stick out of a 1 or a 2 like thorns.
+    static func number(_ words: String, _ font: UIFont, _ middle: CGPoint, _ c: CGContext) {
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: words, attributes: [.font: font])), wide = CTLineGetTypographicBounds(line, nil, nil, nil)
+        // Text counts upwards from its base line, UIKit downwards.
+        let from = CGPoint(x: middle.x - wide / 2, y: middle.y - font.lineHeight / 2 + font.ascender), outlines = CGMutablePath()
+        for run in CTLineGetGlyphRuns(line) as? [CTRun] ?? [] {
+            let count = CTRunGetGlyphCount(run), all = CFRange(location: 0, length: 0)
+            var glyphs = [CGGlyph](repeating: 0, count: count), places = [CGPoint](repeating: .zero, count: count)
+            CTRunGetGlyphs(run, all, &glyphs)
+            CTRunGetPositions(run, all, &places)
+            for (glyph, place) in zip(glyphs, places) {
+                guard let outline = CTFontCreatePathForGlyph(font as CTFont, glyph, nil) else { continue }
+                outlines.addPath(outline, transform: CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: from.x + place.x, ty: from.y - place.y))
+            }
+        }
+        c.saveGState()
+        c.setLineJoin(.round)
+        c.setLineCap(.round)
+        c.setLineWidth(font.pointSize * 0.2)
+        c.setStrokeColor(UIColor.black.withAlphaComponent(0.7).cgColor)
+        c.addPath(outlines)
+        c.strokePath()
+        c.setFillColor(UIColor.white.cgColor)
+        c.addPath(outlines)
+        c.fillPath()
+        c.restoreGState()
+    }
+
     /// [k]: how large a point of a page 400 wide is here.
     private static func draw(_ marks: [CountMark], on place: CGRect, _ photo: CGImage, _ k: Double, _ c: CGContext) {
         let scale = place.width / Double(photo.width), numbers = CountPage.numbersFit(marks, scale: scale / k, letters: letters, free: free)
@@ -87,12 +117,7 @@ enum CountInk {
             let at = CGPoint(x: place.minX + m.x * scale, y: place.minY + m.y * scale)
             if numbers {
                 let font = UIFont.systemFont(ofSize: letters * k, weight: .bold)
-                // A dark edge, so that white can be read on anything.
-                let edge = NSAttributedString(string: "\(i + 1)", attributes: [.font: font, .strokeColor: UIColor.black.withAlphaComponent(0.7), .strokeWidth: 20])
-                let text = NSAttributedString(string: "\(i + 1)", attributes: [.font: font, .foregroundColor: UIColor.white]), size = text.size()
-                let corner = CGPoint(x: at.x - size.width / 2, y: at.y - size.height / 2)
-                edge.draw(at: corner)
-                text.draw(at: corner)
+                number("\(i + 1)", font, at, c)
             } else {
                 for (r, color) in [(4.0, UIColor.white), (3.0, blue)] {
                     c.setFillColor(color.cgColor)

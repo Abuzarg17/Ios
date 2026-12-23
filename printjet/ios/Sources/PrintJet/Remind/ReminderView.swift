@@ -188,6 +188,8 @@ struct RefusedReminders: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Label("Reminders can't come: PrintJet may not notify you on this iPhone.", systemImage: "bell.slash").font(.subheadline)
                     Button("Open Settings") { Reminders.openSettings() }.font(.subheadline.weight(.semibold)).buttonStyle(.borderless).frame(minHeight: 44)
+                        // As high as a finger needs it, but the free part below the words is the row's own edge.
+                        .padding(.bottom, -10)
                 }
             }
         }

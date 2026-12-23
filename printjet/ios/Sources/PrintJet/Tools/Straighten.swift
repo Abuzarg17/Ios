@@ -27,18 +27,36 @@ extension CGImage {
 /// Finds a sheet or a card in a photo by itself.
 enum PaperFinder {
     /// Its corners in the picture's pixels; nil if none is seen clearly. Off the main thread.
-    static func find(_ image: CGImage) -> Corners? {
-        let page = VNDetectDocumentSegmentationRequest(), box = VNDetectRectanglesRequest()
+    static func find(_ image: CGImage) -> Corners? { page(image) ?? boxes(image, most: 1).first }
+
+    /// How something of a known shape was found, for ToolChecks.
+    enum Way: String { case page = "as a page", box = "as a rectangle", own = "by PrintJet's own search" }
+
+    /**
+     Something whose shape is known, such as a card: the first outline that [fits] it. A table or a part of the
+     card can be seen more clearly than the card itself, and Vision's page finder doesn't run on every device.
+     */
+    static func find(_ image: CGImage, where fits: (Corners) -> Bool) -> (corners: Corners, way: Way)? {
+        if let seen = page(image), fits(seen) { return (seen, .page) }
+        if let seen = boxes(image, most: 6).first(where: fits) { return (seen, .box) }
+        return withoutActuallyEscaping(fits) { fits in ScanImaging.raster(image, image.width, image.height).flatMap { ScanPaperFinder.find($0, where: fits) } }.map { ($0, .own) }
+    }
+
+    /// It knows paper better than the search for rectangles, but isn't on every device.
+    private static func page(_ image: CGImage) -> Corners? {
+        let page = VNDetectDocumentSegmentationRequest()
+        try? VNImageRequestHandler(cgImage: image).perform([page])
+        return page.results?.first.flatMap { $0.confidence >= 0.5 ? corners($0, image) : nil }
+    }
+
+    private static func boxes(_ image: CGImage, most: Int) -> [Corners] {
+        let box = VNDetectRectanglesRequest()
         box.minimumConfidence = 0.6
         box.minimumSize = 0.25
         box.minimumAspectRatio = 0.3
-        box.maximumObservations = 1
-        let handler = VNImageRequestHandler(cgImage: image)
-        // The first one knows paper better, but isn't on every device.
-        try? handler.perform([page])
-        if let found = page.results?.first, found.confidence >= 0.5, let corners = corners(found, image) { return corners }
-        try? handler.perform([box])
-        return box.results?.first.flatMap { corners($0, image) }
+        box.maximumObservations = most
+        try? VNImageRequestHandler(cgImage: image).perform([box])
+        return (box.results ?? []).compactMap { corners($0, image) }
     }
 
     private static func corners(_ seen: VNRectangleObservation, _ image: CGImage) -> Corners? {

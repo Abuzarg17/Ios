@@ -18,6 +18,7 @@ struct ToolChecksScreen: View {
                 ForEach(failed) { line in
                     (Text(line.name + "  ").font(.caption.weight(.semibold)).foregroundStyle(.red) + Text(line.problem ?? "").font(.caption2.monospaced()))
                 }
+                ForEach(lines.filter { $0.problem == nil && $0.note != nil }) { line in Text("\(line.name): \(line.note ?? "")").font(.caption2) }
                 Text(lines.filter { $0.problem == nil }.map(\.name).joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -36,7 +37,12 @@ enum ToolChecks {
         let id = UUID()
         var name: String
         var problem: String?
+        /// Something to know of a check that passed, such as which way led there.
+        var note: String?
     }
+
+    /// What the check that runs now has to tell.
+    private static var note: String?
 
     /// What a check found wrong.
     private struct Wrong: Error { var what: String }
@@ -46,8 +52,9 @@ enum ToolChecks {
     static func run(_ tell: (Line) -> Void) async {
         for (name, check) in checks + SignatureChecks.all + SpeakTrials.all + RemindTrials.all {
             var problem: String?
+            note = nil
             do { try await check() } catch let wrong as Wrong { problem = wrong.what } catch { problem = "\(error)" }
-            tell(Line(name: name, problem: problem))
+            tell(Line(name: name, problem: problem, note: note))
             await Task.yield()
         }
     }
@@ -85,6 +92,8 @@ enum ToolChecks {
         ("codes in pictures are read", codes),
         ("a measurement is drawn, and its PDF can be searched", measurement),
         ("coins are counted, and the page says how many", counting),
+        ("a number has a dark edge without thorns", numbers),
+        ("a scan's small pictures are there first", previews),
         ("the words of a PDF have their places", ConvertTrials.places),
         ("also on turned pages", ConvertTrials.turned),
         ("Hebrew is read from the right", ConvertTrials.hebrew),
@@ -741,7 +750,9 @@ enum ToolChecks {
         }.write(to: photo)
         var side = try IdPictures.take(photo, into: work, .card, chosen: false)
         try need(side.size == size, "kept at \(side.size)")
-        try need(zip(side.corners.all, corners.all).allSatisfy { $0.far($1) < 40 }, "found at \(side.corners.all)")
+        let found = ScanImaging.load(side.file, maxPixels: 1000).flatMap { PaperFinder.find($0) { IdSide.fits($0, .card) } }
+        note = "found \(found?.way.rawValue ?? "nowhere")"
+        try need(zip(side.corners.all, corners.all).allSatisfy { $0.far($1) < 40 }, "\(note ?? "") at \(side.corners.all)")
         side.corners = corners
         var state = IdState()
         state.rounded = false
@@ -785,6 +796,7 @@ enum ToolChecks {
         for (kind, text) in [("CIQRCodeGenerator", "https://example.com/menu?table=12"), ("CICode128BarcodeGenerator", "PJ-20261223")] {
             for (edge, dark) in [(CGFloat(120), false), (0, false), (120, true)] {
                 let file = try code(kind, text, edge: edge, dark: dark), read = try await aside { try CodesReader.read(file) }
+                if edge > 0, !dark { note = (note.map { $0 + "; " } ?? "") + "\(kind): " + CodesReader.report(file) }
                 if read != text { wrong.append("\(kind), edge \(Int(edge)), \(dark ? "light on dark" : "dark on light"): \(read ?? "nothing")") }
             }
         }
@@ -792,7 +804,35 @@ enum ToolChecks {
         guard let text = try image(PdfFile.open(sample()))?.jpegData(compressionQuality: 0.9) else { throw Wrong(what: "no page") }
         try text.write(to: page)
         if let read = try await aside({ try CodesReader.read(page) }) { wrong.append("a page of text says \(read)") }
-        try need(wrong.isEmpty, wrong.joined(separator: "; "))
+        try need(wrong.isEmpty, (wrong + [note ?? ""]).joined(separator: "; "))
+    }
+
+    /// The dark edge of a number stays as near to its digits as it is wide: no thorns at the corners of a 1 or a 2.
+    private static func numbers() throws {
+        let format = UIGraphicsImageRendererFormat(), size = CGSize(width: 400, height: 200), font = UIFont.systemFont(ofSize: 100, weight: .bold)
+        format.scale = 1
+        for words in ["1", "2", "7", "12", "20"] {
+            let look = try Look(UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+                UIColor(red: 0, green: 0.8, blue: 0, alpha: 1).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                CountInk.number(words, font, CGPoint(x: 200, y: 100), ctx.cgContext)
+            })
+            guard let white = look.edges({ r, g, b in r > 200 && b > 200 }), let dark = look.edges({ r, g, b in g < 150 && r < 100 }) else { throw Wrong(what: "\(words) isn't drawn") }
+            let far = [(white.minX - dark.minX) * 400, (dark.maxX - white.maxX) * 400, (white.minY - dark.minY) * 200, (dark.maxY - white.maxY) * 200]
+            try need(far.allSatisfy { $0 > 6 && $0 < 13 }, "\(words): the edge is \(far.map { Int($0.rounded()) }) wide")
+            try need(abs(white.midX - 0.5) < 0.03 && abs(white.midY - 0.5) < 0.05, "\(words) stands at \(white)")
+        }
+    }
+
+    /// A page of a scan and its filters: the small pictures don't wait for the large one.
+    private static func previews() async throws {
+        guard let file = await DocScanDemo.files().first else { throw Wrong(what: "no page") }
+        let page = DocScanPage(url: file.url), start = ContinuousClock.now
+        let large = Task { await ScanImaging.preview(page, edge: 1800) }
+        for filter in ScanFilter.allCases { try need(await ScanImaging.preview(page.with { $0.look = ScanLook(filter: filter) }, edge: 240) != nil, "no picture for \(filter.label)") }
+        let small = ContinuousClock.now - start
+        try need(await large.value != nil, "no large picture")
+        note = "\(ScanFilter.allCases.count) small ones after \(small.formatted(.units(allowed: [.milliseconds])))"
     }
 
     /// A closed shape on every sheet, as a PDF and as a picture with 300 dots an inch.

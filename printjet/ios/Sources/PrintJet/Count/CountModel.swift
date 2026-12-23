@@ -104,7 +104,7 @@ final class CountModel: ObservableObject {
             let found = try await aside { try CountFinder.like(frame.scaled(k), in: try CountInk.pixels(image, k)) { try Task.checkCancellation() }.map { $0.scaled(1 / k) } }
             try Task.checkCancellation()
             guard let self else { return }
-            desk.found(Self.inOrder(found))
+            desk.found(CountOrder.inOrder(found, box: \.box))
             if found.count == 1 { word = .onlyOne }
         }
     }
@@ -159,9 +159,6 @@ final class CountModel: ObservableObject {
         try AIPictures.jpeg(piece, width: max(1, Int(Double(piece.width) * k)), height: max(1, Int(Double(piece.height) * k)), quality: 0.9, to: to)
         return Attachment(file: to, mime: Attachment.jpeg)
     }
-
-    /// Numbers run from top to bottom, and from left to right where two begin at the same height.
-    private static func inOrder(_ marks: [CountMark]) -> [CountMark] { marks.sorted { ($0.box.minY, $0.box.minX) < ($1.box.minY, $1.box.minX) } }
 
     // MARK: - The page
 

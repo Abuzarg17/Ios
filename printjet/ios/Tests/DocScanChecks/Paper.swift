@@ -24,6 +24,16 @@ func paperChecks() {
     let back = MadeUp.lit(plain).straightened(tilted, 600, 850)
     check("straightened: paper at the corners", [(5, 5), (594, 5), (594, 844), (5, 844)].allSatisfy { ScanRaster.luma(back[$0.0, $0.1]) > 170 })
 
+    // A card of two colours on planks: the lines between these hold a larger area, but not one of a card's shape.
+    let card = MadeUp.copy(ScanRaster(width: 1000, height: 630, filled: MadeUp.rgb(255, 0, 0))) { x, _, c in x < 200 ? MadeUp.rgb(0, 255, 0) : c }
+    let lies = Corners(quad([260, 240, 1340, 300, 1300, 960, 220, 900]).all.map { CGPoint(x: $0.x * 0.625, y: $0.y * 0.625) })
+    let desk = MadeUp.onTable(card, 1000, 750, lies, table: MadeUp.rgb(26, 51, 179))
+    func isCard(_ c: Corners) -> Bool { abs(max(c.size.width, c.size.height) / min(c.size.width, c.size.height) / 1.586 - 1) < 0.25 }
+    let seen = ScanPaperFinder.find(desk, where: isCard), far = seen.map { c in zip(c.all, lies.all).map { $0.far($1) }.max()! }
+    check("a card on planks: off by \(far.map { "\($0)" } ?? "nothing found")", (far ?? 1e9) < 15)
+    check("no card on a bare table", ScanPaperFinder.find(MadeUp.lit(ScanRaster(width: 1000, height: 750, filled: MadeUp.rgb(90, 70, 50)), noise: 20), where: isCard) == nil)
+    check("nor where a sheet lies", ScanPaperFinder.find(MadeUp.lit(on(straight)), where: { abs(max($0.size.width, $0.size.height) / min($0.size.width, $0.size.height) - 2.5) < 0.1 }) == nil)
+
     func none(_ name: String, _ p: ScanRaster) { check("\(name): \(String(describing: ScanPaperFinder.find(p)))", ScanPaperFinder.find(p) == nil) }
     none("a bare table", MadeUp.lit(ScanRaster(width: 1000, height: 1333, filled: MadeUp.rgb(90, 70, 50)), noise: 20))
     none("a page that fills the photo", MadeUp.lit(page, shadow: true))

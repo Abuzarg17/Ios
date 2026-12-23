@@ -222,7 +222,7 @@ struct CountSearch: Sendable {
     func all() async throws -> [CGRect] {
         let photo = CGRect(origin: .zero, size: size), state = CountProgress(least: example.map { CGSize(width: $0.width * 0.6, height: $0.height * 0.6) } ?? .zero, together: Self.together, tell: onPart)
         let found = try await pieces(of: CountPiece(own: photo, seen: photo, margin: .zero), photo, 0, state) ?? []
-        return CountAsk.join(found).sorted { ($0.minY, $0.minX) < ($1.minY, $1.minX) }
+        return CountOrder.inOrder(CountAsk.join(found)) { $0 }
     }
 
     /// What is in [piece], or nil if something in it is so long that it has to be seen with more around it.

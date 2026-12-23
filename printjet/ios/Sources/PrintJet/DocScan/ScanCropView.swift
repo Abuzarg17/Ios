@@ -14,6 +14,8 @@ struct ScanCropView: View {
     private func content(_ crop: ScanCrop, _ page: ScanCrop.Page) -> some View {
         let at = crop.pages.firstIndex(of: page) ?? 0
         return VStack(spacing: 0) {
+            // Above the picture: on it they would lie on the corners that are to be dragged.
+            notes(crop, page)
             Group {
                 if crop.preview { ScanPageView(page: crop.cropped(page), edge: 1800, label: "Page \(at + 1) as it will be") } else {
                     ScanCropPicture(page: page, corners: Binding(get: { model.crop?.corners(page) ?? page.whole }, set: { model.crop?.drag(page, $0) })) { model.crop?.letGo(page) }
@@ -21,7 +23,7 @@ struct ScanCropView: View {
                 }
             }
             .padding(8)
-            .overlay(alignment: .top) { notes(crop, page) }
+            .overlay(alignment: .top) { if let busy = model.busy { ScanBusy(busy).padding(8) } }
             // A search goes on with the frame it began with.
             .disabled(model.isBusy)
             pages(crop, page, at)
@@ -74,24 +76,17 @@ struct ScanCropView: View {
     }
 
     private func notes(_ crop: ScanCrop, _ page: ScanCrop.Page) -> some View {
-        VStack(spacing: 8) {
-            if let busy = model.busy {
-                HStack(spacing: 12) {
-                    ProgressView()
-                    Text("\(busy)…").font(.subheadline.weight(.semibold))
-                }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 44)
-                .background(.regularMaterial, in: Capsule())
-            } else if let message = model.message { ScanNote(message) { model.message = nil } } else if crop.notFound.contains(page.id), !crop.preview, !crop.canUndo(page) {
+        Group {
+            if let message = model.message { ScanNote(message) { model.message = nil } } else if crop.notFound.contains(page.id), !crop.preview, !crop.canUndo(page) {
                 ScanNote("The edges of the paper weren't found. Drag the corners to them.") { model.crop?.notFound.remove(page.id) }
             } else if let offer = crop.offer, !crop.preview {
                 Button { model.cropAll() } label: { Label(offer.by == .expand ? "Expand all pages" : "Auto on all pages", systemImage: "square.on.square").frame(minHeight: 28) }
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
+                    .disabled(model.isBusy)
             }
         }
-        .padding(8)
+        .padding([.horizontal, .top], 8)
     }
 }
 

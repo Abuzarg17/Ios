@@ -24,19 +24,20 @@ enum ScanPaperFinder {
     private static let border = 0.6
 
     /// The corners in the picture's pixels, or nil if it isn't sure. A picture of 1000 pixels is enough; off the main thread.
-    static func find(_ picture: ScanRaster) -> Corners? {
+    /// [fits]: what is looked for has a known shape, as a card has: a larger outline of another shape doesn't hide it.
+    static func find(_ picture: ScanRaster, where fits: ((Corners) -> Bool)? = nil) -> Corners? {
         let scale = Double(max(picture.width, picture.height)) / edge
         let w = Int((Double(picture.width) / scale).rounded()), h = Int((Double(picture.height) / scale).rounded())
         guard w >= 40, h >= 40 else { return nil }
         let half = picture.smaller(max(1, Int(scale)))
         let kx = Double(half.width) / Double(w), ky = Double(half.height) / Double(h)
         let small = half.drawn(w, h) { CGPoint(x: $0 * kx, y: $1 * ky) }
-        return search(small).map { c in
+        return search(small, fits).map { c in
             Corners(c.all.map { CGPoint(x: min(max($0.x * scale, 0), CGFloat(picture.width)), y: min(max($0.y * scale, 0), CGFloat(picture.height))) })
         }
     }
 
-    private static func search(_ p: ScanRaster) -> Corners? {
+    private static func search(_ p: ScanRaster, _ fits: ((Corners) -> Bool)?) -> Corners? {
         let w = p.width, h = p.height, edges = Edges(p), lines = edges.lines()
         // A sheet may run out of the picture on one side: there the picture's edge is its side.
         let flats = lines.filter(\.isFlat).prefix(most) + [Line(.pi / 2, 0), Line(.pi / 2, Double(h - 1))]
@@ -54,7 +55,7 @@ enum ScanPaperFinder {
                         let quad = [q0, q1, q2, q3]
                         guard quad.allSatisfy({ $0.x >= -2 && $0.y >= -2 && $0.x <= CGFloat(w + 1) && $0.y <= CGFloat(h + 1) }) else { continue }
                         let points = quad.map { CGPoint(x: min(max($0.x, 0), CGFloat(w - 1)), y: min(max($0.y, 0), CGFloat(h - 1))) }
-                        guard Corners(points).isSound(apart: apart) else { continue }
+                        guard Corners(points).isSound(apart: apart), fits?(Corners(points)) ?? true else { continue }
                         let share = area(points) / Double(w * h)
                         guard share >= smallest, let around = edges.around(points, [top, right, bottom, left].map(\.isBorder)), around + share * 0.6 > score else { continue }
                         (best, score) = (points, around + share * 0.6)

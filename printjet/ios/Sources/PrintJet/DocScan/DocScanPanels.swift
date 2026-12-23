@@ -21,6 +21,8 @@ struct ScanPageView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: page) {
+            // A small copy is there at once; the sharp one takes its place.
+            if picture == nil, let quick = await ScanImaging.preview(page, edge: min(edge, ScanImaging.smallEdge)), !Task.isCancelled { picture = quick }
             let new = await ScanImaging.preview(page, edge: edge)
             guard !Task.isCancelled else { return }
             if let new { picture = new }
@@ -58,6 +60,24 @@ struct ScanNote: View {
         }
         .padding(.leading, 16)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+/// What is being done, over the pages; [stop]: it can be stopped.
+struct ScanBusy: View {
+    var doing: String
+    var stop: (() -> Void)?
+    init(_ doing: String, stop: (() -> Void)? = nil) { (self.doing, self.stop) = (doing, stop) }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ProgressView()
+            Text("\(doing)…").font(.subheadline.weight(.semibold))
+            if let stop { Button("Stop", action: stop).font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44) }
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 44)
+        .background(.regularMaterial, in: Capsule())
     }
 }
 
@@ -123,9 +143,10 @@ struct ScanColourPanel: View {
                 .padding(.horizontal, 16)
             }
             .padding(.vertical, 4)
-            // Auto colour looks at the picture for its strength.
             .task(id: ScanImaging.bare(page)) {
-                looks = (try? await aside { Dictionary(uniqueKeysWithValues: ScanFilter.allCases.map { ($0, DocScanModel.look(page, $0)) }) }) ?? [:]
+                looks = Dictionary(uniqueKeysWithValues: ScanFilter.allCases.filter { $0 != .auto }.map { ($0, DocScanModel.look(page, $0)) })
+                // Auto colour looks at the picture for its strength: the others don't wait for that.
+                if let auto = try? await aside({ DocScanModel.look(page, .auto) }), !Task.isCancelled { looks[.auto] = auto }
             }
         }
     }
@@ -140,8 +161,11 @@ struct ScanColourPanel: View {
         let isOn = page.look.filter == filter
         return Button { model.setFilter(page, filter) } label: {
             VStack(spacing: 4) {
-                ScanThumb(page: page.with { $0.look = isOn ? $0.look : looks[filter] ?? ScanLook(filter: filter) })
-                    .frame(width: 60, height: 76)
+                Group {
+                    // Drawn once, with the strength it has.
+                    if let look = isOn ? page.look : looks[filter] { ScanThumb(page: page.with { $0.look = look }) } else { Color(uiColor: .tertiarySystemFill) }
+                }
+                .frame(width: 60, height: 76)
                     .padding(4)
                     .overlay { if isOn { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.brand, lineWidth: 2) } }
                 Text(filter.label).font(.caption.weight(isOn ? .semibold : .regular)).foregroundStyle(isOn ? Color.brand : .primary)

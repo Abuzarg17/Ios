@@ -251,6 +251,7 @@ private struct DocScanDesk: View {
                       model.close()
                   }) {
             VStack(spacing: 0) {
+                if let message = model.message { ScanNote(message) { model.message = nil }.padding([.horizontal, .top], 8) }
                 pager
                 place
                 Divider()
@@ -302,7 +303,7 @@ private struct DocScanDesk: View {
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
-        .overlay(alignment: .top) { notes }
+        .overlay(alignment: .top) { if let busy = model.busy { ScanBusy(busy, stop: model.canStop ? { model.stop() } : nil).padding(8) } }
     }
 
     /// The page as it is to show now.
@@ -312,40 +313,50 @@ private struct DocScanDesk: View {
         return strength.map { s in page.with { $0.look.strength = s } } ?? page
     }
 
-    private var notes: some View {
-        VStack(spacing: 8) {
-            if let busy = model.busy {
-                HStack(spacing: 12) {
-                    ProgressView()
-                    Text("\(busy)…").font(.subheadline.weight(.semibold))
-                    if model.canStop { Button("Stop") { model.stop() }.font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44) }
-                }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 44)
-                .background(.regularMaterial, in: Capsule())
-            }
-            if let message = model.message { ScanNote(message) { model.message = nil } }
-            if offered, model.offer != nil, !model.isBusy {
-                Button { question = .all } label: { Label("Apply to all", systemImage: "square.on.square").frame(minHeight: 28) }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-            }
-        }
-        .padding(8)
-    }
-
+    /// Below the pages: on them it would cover what stands at the top.
     private var place: some View {
         let i = model.pages.firstIndex { $0.id == model.current } ?? 0
-        return HStack {
-            Text("Page \(i + 1) of \(model.pages.count)").font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary)
-            Spacer()
-            if model.pages.count > 1 {
-                Button { sheet = .order } label: { Label("Order", systemImage: "arrow.up.arrow.down").font(.subheadline.weight(.semibold)).frame(minHeight: 44) }
-                    .disabled(model.isBusy)
+        let page = Text("Page \(i + 1) of \(model.pages.count)").font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                page
+                Spacer(minLength: 0)
+                applyToAll
+                order
+            }
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    page
+                    Spacer(minLength: 0)
+                    order
+                }
+                applyToAll
             }
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 44)
+    }
+
+    @ViewBuilder
+    private var applyToAll: some View {
+        if offered, model.offer != nil, !model.isBusy {
+            Button { question = .all } label: { Label("Apply to all", systemImage: "square.on.square").font(.subheadline.weight(.semibold)).lineLimit(1) }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                // As high as a finger needs it.
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                .transition(.opacity)
+        }
+    }
+
+    @ViewBuilder
+    private var order: some View {
+        if model.pages.count > 1 {
+            Button { sheet = .order } label: { Label("Order", systemImage: "arrow.up.arrow.down").font(.subheadline.weight(.semibold)).lineLimit(1).frame(minHeight: 44) }
+                .disabled(model.isBusy)
+        }
     }
 
     private var tools: some View {

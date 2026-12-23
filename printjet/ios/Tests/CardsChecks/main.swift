@@ -124,6 +124,7 @@ do {
     same("and isn't searched", asked, 0)
     same("a card in a photo", IdSide.corners(in: photo, .card) { leaning }, leaning)
     same("a square is no card", IdSide.corners(in: photo, .card) { Corners(whole: CGSize(width: 500, height: 500)) }, Corners(whole: photo))
+    check("what a card can be", IdSide.fits(leaning, .card) && !IdSide.fits(Corners(whole: CGSize(width: 500, height: 500)), .card))
     same("nothing found", IdSide.corners(in: photo, .card) { nil }, Corners(whole: photo))
     var s = side(front)
     check("it lies", s.isWide)

@@ -116,7 +116,7 @@ part("rest") {
                 // Each thing has one mark around all of it.
                 let whole = things.allSatisfy { t in found.contains { abs($0.minX - t.minX) < 14 && abs($0.maxX - t.maxX) < 14 && abs($0.minY - t.minY) < 14 && abs($0.maxY - t.maxY) < 14 } }
                 later("\(what): \(found.count) marks for \(things.count), whole \(whole), \(seer.asked) questions, \(seer.most) at once", found.count == things.count && whole && seer.most <= 4 && (questions == nil || questions == seer.asked), line: line)
-                later("\(what): in order", zip(found, found.dropFirst()).allSatisfy { ($0.minY, $0.minX) <= ($1.minY, $1.minX) }, line: line)
+                later("\(what): in order", CountOrder.inOrder(found) { $0 } == found, line: line)
             } catch { later("\(what): \(error)", false, line: line) }
         }
         func grid(_ across: Int, _ down: Int, _ w: Double, _ h: Double) -> [CGRect] {
@@ -284,6 +284,18 @@ part("rest") {
     var steps = 0
     while desk.canUndo { desk.undo(); steps += 1 }
     same("a hundred steps", steps, 100)
+
+    // The numbers run as one reads.
+    func order(_ boxes: [(Double, Double, Double)]) -> [Int] { CountOrder.inOrder(Array(boxes.enumerated())) { CGRect(x: $0.element.0, y: $0.element.1, width: $0.element.2, height: $0.element.2) }.map(\.offset) }
+    same("a row that isn't level", order([(0, 30, 100), (150, 10, 100), (300, 45, 100), (450, 0, 100)]), [0, 1, 2, 3])
+    same("two rows, mixed up", order([(300, 160, 100), (150, 20, 100), (0, 150, 100), (0, 0, 100), (300, 30, 100), (150, 130, 100)]), [3, 1, 4, 2, 5, 0])
+    same("small ones beside a large one", order([(300, 60, 60), (0, 0, 180), (200, 60, 60)]), [1, 2, 0])
+    same("a large one beside three rows is in the middle one", order([(0, 0, 300), (320, 10, 60), (320, 120, 60), (320, 230, 60)]), [1, 0, 2, 3])
+    same("by half and more below each other: two rows", order([(200, 0, 100), (0, 60, 100)]), [0, 1])
+    same("nothing", order([]), [])
+    // The made-up coins of the demo, as they lie on its table.
+    let coins = (0..<23).map { i in (Double(210 + (i % 4) * 350 + i * 37 % 60), Double(180 + (i / 4) * 285 + i * 53 % 50), Double([92, 104, 116][i % 3])) }
+    same("the demo's coins", order(coins.map { ($0.0 - $0.2, $0.1 - $0.2, 2 * $0.2) }), Array(0..<23))
 
     // The page.
     for paper in CountPage.Paper.allCases { for lying in [false, true] { for photo in [CGSize(width: 4000, height: 3000), CGSize(width: 900, height: 3000), CGSize(width: 3000, height: 500)] { for total in [0, 24, 1234] {

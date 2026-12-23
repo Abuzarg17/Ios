@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Vision
 
 /// Codes in a picture that is there already, read on the phone. Off the main thread.
@@ -27,9 +28,32 @@ enum CodesReader {
         return nil
     }
 
-    private static func look(_ picture: CGImage) -> CodeSeen? {
+    /// How a picture is looked at, the best way first. The newest one needs a part that not every device has, the
+    /// simulator for one: it fails there or sees nothing. The oldest does without, and Core Image reads QR codes by itself.
+    enum Way: String, CaseIterable { case newest = "Vision, newest", oldest = "Vision, oldest", coreImage = "Core Image" }
+
+    private static func look(_ picture: CGImage) -> CodeSeen? { Way.allCases.lazy.compactMap { try? look(picture, $0) }.first }
+
+    /// What each way sees in a picture, for ToolChecks.
+    static func report(_ file: URL) -> String {
+        guard let picture = ScanImaging.load(file, maxPixels: sizes[0]) else { return "no picture" }
+        return Way.allCases.map { way in
+            do { return "\(way.rawValue): \(try look(picture, way) == nil ? "nothing" : "read")" } catch { return "\(way.rawValue): \(error.localizedDescription)" }
+        }.joined(separator: ", ")
+    }
+
+    private static func look(_ picture: CGImage, _ way: Way) throws -> CodeSeen? {
+        if way == .coreImage {
+            let finder = CIDetector(ofType: CIDetectorTypeQRCode, context: ScanImaging.context, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
+            let codes = (finder?.features(in: CIImage(cgImage: picture)) ?? []).compactMap { $0 as? CIQRCodeFeature }.filter { $0.messageString?.isEmpty == false }
+            return codes.max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }?.messageString.map { CodeSeen(text: $0, sure: true) }
+        }
         let request = VNDetectBarcodesRequest()
-        try? VNImageRequestHandler(cgImage: picture).perform([request])
+        if way == .oldest {
+            guard let old = VNDetectBarcodesRequest.supportedRevisions.first, old != request.revision else { return nil }
+            request.revision = old
+        }
+        try VNImageRequestHandler(cgImage: picture).perform([request])
         let seen = (request.results ?? []).filter { $0.payloadStringValue?.isEmpty == false }
         // Of several, a square one first, then the largest.
         func rank(_ o: VNBarcodeObservation) -> (Int, CGFloat) { (square.contains(o.symbology) ? 1 : 0, o.boundingBox.width * o.boundingBox.height) }

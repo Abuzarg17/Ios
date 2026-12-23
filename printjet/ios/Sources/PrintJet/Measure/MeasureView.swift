@@ -396,7 +396,7 @@ private struct MeasurePointsScreen: View {
         lines(c, zoom.toScreen)
         // None for a line that has an end off the surface.
         if model.showsLengths { for ((a, b), metres) in zip(outline.lines, outline.lengths(plane)) { if let metres { label(c, model.unit.length(metres), a, b) } } }
-        if let running, let live, length(outline, plane, live) > Self.short { label(c, model.unit.length(length(outline, plane, live), decimals: 1), running.0, running.1) }
+        if let running, let live, length(outline, plane, live) > Self.short { label(c, model.unit.length(length(outline, plane, live)), running.0, running.1) }
         guard !outline.closed else { return }
         // A ring with a cross whose middle is free, so that what is aimed at can be seen.
         let at = zoom.toScreen(pointer), r: CGFloat = 14

@@ -7,6 +7,8 @@ enum IdPictures {
     private static let keptEdge = 3500
     /// Edges are looked for in a picture of about this size, and text is read from one of this.
     private static let findEdge = 1000, readEdge = 2000
+    /// Whether it is a passport is read from less, and nobody waits longer for that.
+    private static let kindEdge = 1400, kindTime = Duration.seconds(3)
     static let previewDpi = 150.0
 
     /// [seen]: where PrintJet's camera saw it, from 0 to 1. Keeps [photo] in [folder], upright and without what the camera wrote into it, such as the place, and finds the card in it.
@@ -14,7 +16,7 @@ enum IdPictures {
         guard let read = ScanImaging.load(photo, maxPixels: keptEdge) else { throw LibraryError("This picture can't be read.") }
         let size = CGSize(width: read.width, height: read.height), to = folder.appendingPathComponent(UUID().uuidString + ".jpg")
         try drawn(size) { UIImage(cgImage: read).draw(in: CGRect(origin: .zero, size: size)) }.write(to: to, options: .atomic)
-        return IdSide(file: to, size: size, corners: IdSide.corners(in: size, type) { seen?.on(size) ?? find(to, size) }, chosen: chosen)
+        return IdSide(file: to, size: size, corners: IdSide.corners(in: size, type) { seen?.on(size) ?? find(to, size, type) }, chosen: chosen)
     }
 
     /// A JPEG of [size] pixels in ordinary colours, on white.
@@ -30,10 +32,10 @@ enum IdPictures {
         }
     }
 
-    /// The card in a photo of [size]; nil if it isn't clear where it is.
-    static func find(_ file: URL, _ size: CGSize) -> Corners? {
+    /// The card in a photo of [size], or else what looks most like a sheet; nil if it isn't clear where it is.
+    static func find(_ file: URL, _ size: CGSize, _ type: IdType) -> Corners? {
         guard let small = ScanImaging.load(file, maxPixels: findEdge) else { return nil }
-        return PaperFinder.find(small)?.scaled(size.width / CGFloat(small.width))
+        return (PaperFinder.find(small) { IdSide.fits($0, type) }?.corners ?? PaperFinder.find(small))?.scaled(size.width / CGFloat(small.width))
     }
 
     /// The card cut out of its photo, [width] by [height] pixels, turned and filtered; corners with a [radius] are white outside.
@@ -46,7 +48,8 @@ enum IdPictures {
         let lies = side.turns % 2 == 0 ? CGSize(width: w * twice, height: h * twice) : CGSize(width: h * twice, height: w * twice)
         let corners = side.corners.scaled(CGFloat(photo.width) / side.size.width)
         guard let straight = photo.straightened(corners, size: lies),
-              let turned = ScanImaging.render(ScanImaging.process(straight, filter: filter, turns: side.turns), filter: filter) else { throw LibraryError("The page couldn't be made. Try again.") }
+              // As it is, it needn't be drawn a second time.
+              let turned = filter == .original && side.turns % 4 == 0 ? straight : ScanImaging.render(ScanImaging.process(straight, filter: filter, turns: side.turns), filter: filter) else { throw LibraryError("The page couldn't be made. Try again.") }
         if twice == 1, radius <= 0 { return turned }
         let format = UIGraphicsImageRendererFormat(), box = CGRect(x: 0, y: 0, width: w, height: h)
         format.scale = 1
@@ -80,9 +83,16 @@ enum IdPictures {
         return try await Ocr.lines(in: picture)
     }
 
-    /// Whether a picture shows a card or a passport; nil if that isn't clear.
+    /// Whether a picture shows a card or a passport; nil if that isn't clear, or takes too long.
+    @MainActor
     static func recognised(_ photo: URL) async -> IdType? {
-        guard let picture = try? await aside({ ScanImaging.load(photo, maxPixels: readEdge) }), let lines = try? await Ocr.lines(in: picture) else { return nil }
+        guard let picture = try? await aside({ ScanImaging.load(photo, maxPixels: kindEdge) }) else { return nil }
+        var read: [OcrLine]?
+        let reading = Task { read = (try? await Ocr.lines(in: picture)) ?? [] }
+        defer { reading.cancel() }
+        let end = ContinuousClock.now + kindTime
+        while read == nil, ContinuousClock.now < end, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(30)) }
+        guard let lines = read else { return nil }
         return IdPapers.type(of: lines, size: CGSize(width: picture.width, height: picture.height)) ?? IdPapers.type(in: lines)
     }
 }

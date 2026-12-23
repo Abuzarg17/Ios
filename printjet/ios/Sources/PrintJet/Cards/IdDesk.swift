@@ -28,12 +28,14 @@ struct IdSide: Hashable {
      what [find] sees, if that can be a card seen a little from the side.
      */
     static func corners(in size: CGSize, _ type: IdType, find: () -> Corners?) -> Corners {
-        func fits(_ c: Corners, _ off: Double) -> Bool {
-            let s = c.size
-            return IdPapers.isNear(max(s.width, s.height) / max(1, min(s.width, s.height)), type.shape, off)
-        }
         let whole = Corners(whole: size)
-        return fits(whole, 0.04) ? whole : find().flatMap { fits($0, 0.25) ? $0 : nil } ?? whole
+        return fits(whole, type, 0.04) ? whole : find().flatMap { fits($0, type) ? $0 : nil } ?? whole
+    }
+
+    /// Whether these can be the corners of such a card; by default, one seen a little from the side.
+    static func fits(_ c: Corners, _ type: IdType, _ off: Double = 0.25) -> Bool {
+        let s = c.size
+        return IdPapers.isNear(max(s.width, s.height) / max(1, min(s.width, s.height)), type.shape, off)
     }
 }
 

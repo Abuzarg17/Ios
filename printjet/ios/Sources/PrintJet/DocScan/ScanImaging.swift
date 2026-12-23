@@ -193,7 +193,7 @@ enum ScanImaging {
     static func paper(in page: DocScanPage) -> Corners? {
         autoreleasepool {
             guard let size = size(page.url), let small = stored(page.url, edge: 1000) else { return nil }
-            return (PaperFinder.find(small) ?? raster(small, small.width, small.height).flatMap(ScanPaperFinder.find))?.scaled(size.width / CGFloat(small.width))
+            return (PaperFinder.find(small) ?? raster(small, small.width, small.height).flatMap { ScanPaperFinder.find($0) })?.scaled(size.width / CGFloat(small.width))
         }
     }
 
@@ -269,6 +269,9 @@ enum ScanImaging {
 
     // MARK: - For the screen
 
+    /// Up to this long edge a picture is a small one: it takes little memory and doesn't wait for the large ones.
+    static let smallEdge = 480
+
     private static func cache(_ megabytes: Int) -> NSCache<NSString, AnyObject> {
         let cache = NSCache<NSString, AnyObject>()
         cache.totalCostLimit = megabytes << 20
@@ -290,7 +293,7 @@ enum ScanImaging {
     /// The page for the screen, made off the main thread and kept for reuse; nil if it can't be read, or nobody waits any more.
     static func preview(_ page: DocScanPage, edge: Int) async -> UIImage? {
         if let there = ready(page, edge: edge) { return there }
-        return await ScanDesk.shared.preview(page, edge)
+        return await (edge <= smallEdge ? ScanDesk.small : ScanDesk.large).preview(page, edge)
     }
 
     fileprivate static func make(_ page: DocScanPage, _ edge: Int) -> UIImage? {
@@ -406,9 +409,9 @@ enum ScanImaging {
     }
 }
 
-/// Draws one page after the other: several at once would take too much memory. A page that nobody waits for any more is left out.
+/// Draws one page after the other: several large ones at once would take too much memory. A page that nobody waits for any more is left out.
 private actor ScanDesk {
-    static let shared = ScanDesk()
+    static let small = ScanDesk(), large = ScanDesk()
 
     func preview(_ page: DocScanPage, _ edge: Int) -> UIImage? { Task.isCancelled ? nil : ScanImaging.ready(page, edge: edge) ?? ScanImaging.make(page, edge) }
 }
