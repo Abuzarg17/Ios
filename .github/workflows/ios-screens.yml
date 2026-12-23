@@ -75,11 +75,11 @@ jobs:
           n=1
           # Feature branch (tools, My files, Ask AI): only the screens it adds or changes, to spare
           # Mac minutes. tool-checks tries what only an iPhone can run, and says what failed.
-          for s in tool-checks home tools doc-pdf doc-picture tool-pages tool-pages-one tool-pages-crop tool-sign tool-sign-list tool-sign-draw tool-sign-type tool-watermark tool-edit tool-edit-objects tool-edit-typing tool-edit-options tool-edit-covers tool-text tool-text-table tool-text-details tool-text-languages tool-text-save tool-listen tool-listen-language tool-listen-summary tool-translate tool-translate-original tool-convert tool-convert-running tool-convert-done tool-convert-failed tool-split tool-compress web-preview; do
+          for s in tool-checks home tools files files-grid files-folder doc-pdf doc-reminder doc-date docscan docscan-original docscan-colour docscan-cleanup docscan-crop docscan-preview docscan-order docscan-size docscan-camera docscan-camera-idCard docscan-camera-passport docscan-camera-maths docscan-camera-count tool-idCard-new tool-idCard tool-idCard-crop tool-idCard-passport tool-qr-new tool-qr-link tool-qr-wifi tool-measure-new tool-measure tool-measure-points tool-measure-result tool-count-new tool-count tool-count-frame tool-count-marks tool-count-page tool-maths tool-maths-solved tool-receipt-start tool-receipt tool-receipt-data tool-receipt-edit tool-zip-new tool-zip tool-zip-unpack tool-share tool-share-zip tool-pages-footer tool-sign-crop tool-sign-touch tool-text-typed tool-edit-objects tool-edit-typing tool-listen tool-listen-summary tool-translate tool-translate-original; do
             shoot "$s" "$(printf %02d $n)-$s"; n=$((n+1))
           done
           xcrun simctl ui "$DEVICE" appearance dark
-          for s in tools tool-pages tool-sign tool-edit-objects tool-text tool-listen tool-translate tool-convert-done; do
+          for s in home files doc-reminder docscan docscan-camera tool-idCard tool-qr-link tool-measure-result tool-count tool-maths-solved tool-receipt-data tool-zip tool-share; do
             shoot "$s" "$(printf %02d $n)-$s-dark"; n=$((n+1))
           done
           ls -la shots
