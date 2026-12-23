@@ -114,8 +114,10 @@ final class WebText: ObservableObject {
     }
 
     private func openTextFile(_ url: URL, state: AppState, secret: Bool) {
+        let copies = ToolCopies.hold([url])
         Task {
             let text = await Task.detached(priority: .userInitiated) { Self.readText(url) }.value
+            withExtendedLifetime(copies) {}
             guard let text else {
                 state.openError = "PrintJet couldn't read that text file."
                 return

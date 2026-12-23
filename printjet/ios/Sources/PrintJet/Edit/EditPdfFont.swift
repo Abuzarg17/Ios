@@ -185,7 +185,9 @@ final class EditPdfFont {
     /// By its name: "Arial-BoldMT", "Lato-Heavy", "NimbusRomNo9L-Medi", "CMBX12". Fonts of any weight have theirs as a number, "SFUI-Regular_wght2BC0000" or "Inter_700wght".
     static func isBold(_ name: String) -> Bool {
         let low = name.lowercased()
-        if ["bold", "black", "heavy", "demi"].contains(where: low.contains) { return true }
+        if ["bold", "black", "heavy"].contains(where: low.contains) { return true }
+        // Not "DemiLight", nor "Academic".
+        if name.range(of: "(Demi|(?<![A-Z])DEMI|(?<![A-Za-z])demi)(?![ _-]?[Ll](ight|IGHT))", options: .regularExpression) != nil { return true }
         if low.range(of: "[-_ ](bd|blk|medi)([^a-z]|ital|mt|$)|(^|\\+)(cm|sf|ec|la|t5)(ss)?bx", options: .regularExpression) != nil { return true }
         guard let at = low.range(of: "wght") else { return false }
         let after = low[at.upperBound...].prefix(while: \.isHexDigit), before = low[..<at.lowerBound].reversed().prefix(while: \.isNumber)

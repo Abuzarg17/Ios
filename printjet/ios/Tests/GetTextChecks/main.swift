@@ -661,6 +661,23 @@ do {
     same("then nobody", claims.free(next), [one])
     same("and it goes once", claims.free([one, two]), [])
 
+    // Two screens with the same file, and work that goes on when its screen is left.
+    claims.chosen([one])
+    let left = claims.claim([one, one]), second = claims.claim([one]), going = claims.claim([one])
+    claims.release(left)
+    claims.chosen([one])
+    same("chosen again, it is still in use", claims.free(left), [])
+    claims.release(second)
+    same("the work goes on", claims.free(second), [])
+    claims.release(going)
+    let late = claims.claim([one])
+    same("taken again just before it goes", claims.free(going), [])
+    claims.release(late)
+    same("nobody has it", claims.free(late), [one])
+    same("what is gone can't be claimed", claims.claim([one]), [])
+    claims.release(late)
+    same("and what wasn't chosen never goes", claims.free([one, given]), [])
+
     // A page whose own drawing leaves a state open, or closes one too many.
     for draws in ["q 0.5 0 0 0.5 0 0 cm 0 0 9 9 re f", "Q 0.5 0 0 0.5 0 0 cm 0 0 9 9 re f"] {
         raw[n].dict["Contents"] = .ref(raw.add(PdfEntry(object: .dict([:]), stream: Data(draws.utf8))))

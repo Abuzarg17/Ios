@@ -67,10 +67,10 @@ func fonts() {
     same("nothing on an empty page", at(page(pdf("", "")), 60, 404), nil)
 
     // What says that a font is bold.
-    for name in ["Helvetica-Bold", "ArialMT-BoldItalic", "Lato-Black", "Inter-SemiBold", "AvenirNext-DemiBold", "CMBX12", "SFBX1000", "NimbusRomNo9L-Medi", "NimbusRomNo9L-MediItal", "Trade-Bd2", ".SFUI-Regular_wdth_opsz180000_GRAD_wght2BC0000", ".SFNS-Regular_wght2580000", "Inter_700wght", "Inter_wght800"] {
+    for name in ["Helvetica-Bold", "ArialMT-BoldItalic", "Lato-Black", "Inter-SemiBold", "AvenirNext-DemiBold", "FranklinGothic-Demi", "FranklinGothicDemiCond", "ITC-DEMI", "Kabel demi", "CMBX12", "SFBX1000", "NimbusRomNo9L-Medi", "NimbusRomNo9L-MediItal", "Trade-Bd2", ".SFUI-Regular_wdth_opsz180000_GRAD_wght2BC0000", ".SFNS-Regular_wght2580000", "Inter_700wght", "Inter_wght800"] {
         same("bold: \(name)", EditPdfFont.isBold(name), true)
     }
-    for name in ["Helvetica", "ArialMT", "Lato-Medium", "CMR10", "CMMI10", "SFRM1000", "Bodoni-Book", "HelveticaNeue-MediumItalic", ".SFUI-Regular_wdth_opsz110000_GRAD_wght1900000", "Inter_400wght", "Inter_wght", "F1", ""] {
+    for name in ["Helvetica", "ArialMT", "NotoSansCJKjp-DemiLight", "Academic-Regular", "Lato-Medium", "CMR10", "CMMI10", "SFRM1000", "Bodoni-Book", "HelveticaNeue-MediumItalic", ".SFUI-Regular_wdth_opsz110000_GRAD_wght1900000", "Inter_400wght", "Inter_wght", "F1", ""] {
         same("not bold: \(name)", EditPdfFont.isBold(name), false)
     }
     /// The first font writes most of the page, the second one word.

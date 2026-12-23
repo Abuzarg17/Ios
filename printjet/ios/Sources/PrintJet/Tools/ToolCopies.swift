@@ -9,7 +9,19 @@ final class ToolCopies: ObservableObject {
     /// Notes that [files] were chosen with PickFiles; documents of My files are no copies.
     static func chosen(_ files: [ToolFile]) { claims.chosen(files.filter { $0.doc == nil }.map(\.url)) }
 
-    func claim(_ files: [ToolFile]) { self.files += Self.claims.claim(files.map(\.url).filter { !self.files.contains($0) }) }
+    func claim(_ files: [ToolFile]) { claim(files.map(\.url)) }
+
+    private func claim(_ files: [URL]) { self.files += Self.claims.claim(files.filter { !self.files.contains($0) }) }
+
+    /**
+     For work that goes on when its screen is left and isn't a [ToolJob], which is waited for anyway:
+     nothing of [files] goes as long as someone keeps what comes back. In a closure: `withExtendedLifetime`.
+     */
+    static func hold(_ files: [URL]) -> ToolCopies {
+        let new = ToolCopies()
+        new.claim(files)
+        return new
+    }
 
     deinit {
         let files = files
@@ -20,7 +32,7 @@ final class ToolCopies: ObservableObject {
     private static func release(_ files: [URL]) async {
         claims.release(files)
         // The tool that takes this one's place may just be getting them, and what was begun is still at its end.
-        repeat { try? await Task.sleep(for: .seconds(2)) } while ToolJob.running > 0 || AppState.shared.document != nil
+        repeat { try? await Task.sleep(for: .seconds(2)) } while ToolJob.running > 0 || AppState.shared.document != nil || WordImport.shared.converting != nil
         let free = claims.free(files)
         try? await aside {
             for file in free {

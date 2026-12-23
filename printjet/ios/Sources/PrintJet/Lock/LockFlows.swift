@@ -102,29 +102,33 @@ extension Locks {
         return ItemLock(pin: await Self.keep(new.pin), face: new.face)
     }
 
-    func setPin(_ doc: Doc) {
-        Task {
-            guard await unlock([doc], inside: false), let lock = await newLock(for: doc.name, isFolder: doc.isFolder) else { return }
-            // It may be open on the screen, and stays so.
-            var now = open
-            now.pins.insert(lock.pin)
-            entered(now)
-            _ = await attempt { try library.change { try $0.update(doc.id) { $0.lock = lock } } }
-            forgetSoon()
-        }
+    func setPin(_ doc: Doc) { Task { await givePin(doc) } }
+
+    private func givePin(_ doc: Doc) async {
+        guard await unlock([doc], inside: false), let lock = await newLock(for: doc.name, isFolder: doc.isFolder) else { return }
+        // It may be open on the screen, and stays so.
+        var now = open
+        now.pins.insert(lock.pin)
+        entered(now)
+        await setLock(lock, on: doc)
+        forgetSoon()
     }
 
     /// Asks for it once more, also where it is open.
-    func removePin(_ doc: Doc) {
-        Task {
-            guard await unlock(library.tree.around(library[doc.id] ?? doc), inside: false), let lock = library[doc.id]?.lock else { return }
-            switch await enter(PinNeed(name: doc.name, lock: lock)) {
-            case .pin, .face: _ = await attempt { try library.change { try $0.update(doc.id) { $0.lock = nil } } }
-            case .forgot: _ = await removeAll()
-            default: break
-            }
-            forgetSoon()
+    func removePin(_ doc: Doc) { Task { await takePin(doc) } }
+
+    private func takePin(_ doc: Doc) async {
+        guard await unlock(library.tree.around(library[doc.id] ?? doc), inside: false), let lock = library[doc.id]?.lock else { return }
+        switch await enter(PinNeed(name: doc.name, lock: lock)) {
+        case .pin, .face: await setLock(nil, on: doc)
+        case .forgot: _ = await removeAll()
+        default: break
         }
+        forgetSoon()
+    }
+
+    private func setLock(_ lock: ItemLock?, on doc: Doc) async {
+        _ = await attempt { try library.change { store in try store.update(doc.id) { kept in kept.lock = lock } } }
     }
 
     /**

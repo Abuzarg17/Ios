@@ -119,6 +119,45 @@ func content() throws {
         same("nothing of it is left", try pieces(half.pdf).count, 0)
     }
 
+    // A font that swaps another shape in for a letter: its number isn't in the table, but what it is stands beside it.
+    do {
+        let map = "1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0010> <0012> <0061> endbfrange"
+        let font = latin("<< /Type /Font /Subtype /Type0 /BaseFont /Inter /Encoding /Identity-H /ToUnicode 6 0 R /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Inter /DW 500 >>] >>")
+        func say(_ open: String, _ close: String) -> PdfRaw { page("BT /C 10 Tf 50 200 Td <0010> Tj 5 0 Td \(open) <0099> Tj 5 0 Td <0098> Tj \(close) 5 0 Td <0011> Tj -15 -40 Td <00100012> Tj ET", "/Font << /C 5 0 R >>", [font, stream("", map)]) }
+        let from = say("/Span << /ActualText (:-) >> BDC", "EMC"), all = try pieces(from)
+        same("it is read from there, once", all.map(\.text), ["a:-b", "ac"])
+        same("and belongs to its line", all[0].places.count, 4)
+        near("which is as long as it looks", all[0].box.w, 20)
+        let gone = try without(from, all[0].places, "swapped")
+        check("nothing of it stays", try !everything(gone.file).contains("(:-)") && pieces(gone.pdf).map(\.text) == ["ac"])
+        same("a line with letters that nothing explains isn't offered", try pieces(say("", "")).map(\.text), ["ac"])
+        same("what can be read is", try pieces(page("BT /C 10 Tf 50 200 Td /Span << /ActualText (x) >> BDC <00100011> Tj EMC ET", "/Font << /C 5 0 R >>", [font, stream("", map)])).map(\.text), ["ab"])
+    }
+
+    // Letters that lean are as high as they stand, not as long as they are.
+    do {
+        let all = try pieces(page("BT /F1 1 Tf 30 0 9 10 50 200 Tm (Leaning) Tj ET", "/Font << /F1 5 0 R >>", [helvetica]))
+        near("the size of leaning text", all[0].size, 10)
+    }
+
+    // Where the text is on pages that are turned and cut, counted as they are shown.
+    for turn in [0, 90, 180, 270] {
+        for corner in [(0, 0), (30, 50), (-20, -40)] {
+            let (x, y) = corner, w = 300, h = 400
+            let from = made([latin("<< /Type /Catalog /Pages 2 0 R >>"), latin("<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [-100 -100 700 900] >>"),
+                latin("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Rotate \(turn) /CropBox [\(x) \(y) \(x + w) \(y + h)] /Resources << /Font << /F1 5 0 R >> >> >>"), stream("", "1 0 0 rg " + say("Movable", x + 60, y + 100, 20) + "0 g " + say("Staying", x + 60, y + 300, 20)), helvetica])
+            let all = try pieces(from), name = "cut-\(turn)-\(x)"
+            guard let one = all.first(where: { $0.text == "Movable" }) else { check("found on \(name)", false); continue }
+            let before = try written(from, name + "-before"), after = try without(from, one.places, name), box = one.box.bounds
+            if let old = Drawn(before.file, 0), let new = Drawn(after.file, 0) {
+                let red = old.red.map { CGFloat($0) }
+                check("the ink lies in its frame on \(name): \(red) in \(box)", red[0] >= box.minX - 2 && red[1] >= box.minY - 2 && red[2] <= box.maxX + 2 && red[3] <= box.maxY + 2 && red[2] - red[0] > 10)
+                same("and is gone after it, on \(name)", new.red[2], 0)
+                same("while the rest stays", (0..<old.height).allSatisfy { y in (0..<old.width).allSatisfy { x in old.dot(x, y)[0] != old.dot(x, y)[1] || old.dot(x, y) == new.dot(x, y) } }, true)
+            }
+        }
+    }
+
     // Names of letters.
     same("letters by their names", ["A", "eacute", "Scaron", "uni20AC", "u1F600", "f_i", "one.alt", "quoteright", "gcommaaccent", "nbspace", "g12", "space"].map { EditPdfFont.letter($0) }, ["A", "é", "Š", "€", "😀", "fi", "1", "’", "ģ", " ", nil, " "])
 

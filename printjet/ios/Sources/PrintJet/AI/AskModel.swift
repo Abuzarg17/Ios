@@ -55,7 +55,9 @@ final class AskModel: ObservableObject {
     /// The document that goes with the next question.
     @Published private(set) var attached: Attached?
     /// A PDF that waits for its password.
-    @Published private(set) var locked: ToolFile?
+    @Published private(set) var locked: ToolFile? { didSet { lockedCopy = locked.map { .hold([$0.url]) } } }
+    /// It still waits when the screen was left.
+    private var lockedCopy: ToolCopies?
     @Published private(set) var wrongPassword = false
     /// False while a private document, or one opened with a password, is in the chat: it goes when the chat is left.
     @Published private(set) var kept = true
@@ -268,12 +270,21 @@ final class AskModel: ObservableObject {
     func attach(_ files: [ToolFile]) {
         choosing = false
         guard !files.isEmpty else { return }
-        load { dir in try await Self.read(files, in: dir, password: "") }
+        read(files)
     }
 
     func unlock(_ password: String) {
         guard let file = locked else { return }
-        load { dir in try await Self.read([file], in: dir, password: password) }
+        read([file], password: password)
+    }
+
+    /// Goes on when the screen is left.
+    private func read(_ files: [ToolFile], password: String = "") {
+        let copies = ToolCopies.hold(files.map(\.url))
+        load { dir in
+            defer { withExtendedLifetime(copies) {} }
+            return try await Self.read(files, in: dir, password: password)
+        }
     }
 
     func skipLocked() {

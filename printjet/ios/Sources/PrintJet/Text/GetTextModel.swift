@@ -542,14 +542,17 @@ final class GetTextModel: ObservableObject {
         draft = folder
         Self.live.insert(folder.lastPathComponent)
         let new = TextDraft(name: work.name, file: work.file.lastPathComponent, pages: edits.pages, read: edits.read, loose: edits.loose, photos: photos, mayChange: work.mayChange, from: work.files.map(\.doc?.id), version: version)
-        let time = BackgroundTime("Get text"), pdf = work.file
+        let time = BackgroundTime("Get text"), pdf = work.file, copies = ToolCopies.hold([work.file])
         Self.disk.async {
             // Without it only the next start would miss something.
             try? new.write(to: folder, pages: pdf)
             var all = Self.drafts, values = URLResourceValues()
             values.isExcludedFromBackup = true
             try? all.setResourceValues(values)
-            DispatchQueue.main.async { MainActor.assumeIsolated { time.end() } }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { time.end() }
+                withExtendedLifetime(copies) {}
+            }
         }
     }
 
