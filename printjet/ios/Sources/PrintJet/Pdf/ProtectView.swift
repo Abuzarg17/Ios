@@ -44,7 +44,7 @@ struct ProtectView: View {
         let original = files.original
         return ToolFrame(
             job: job,
-            keeping: Keeping(from: files.docs, replaces: original, version: files.version, lost: lost(original), samePages: true, set: { [signed = original?.signed == true] in $0.signed = signed }),
+            keeping: Keeping(from: files.docs, replaces: original, version: files.version, lost: lost(original), samePages: true, set: { [signed = files.isSigned] in $0.signed = signed }),
             ready: traits != nil && (remove || PdfPassword.problem(password, again) == nil),
             summary: file.pages == 1 ? "1 page" : "\(file.pages) pages", canPrint: false, doing: remove ? "Removing the password" : "Adding the password", make: { try await make(file) }
         ) {

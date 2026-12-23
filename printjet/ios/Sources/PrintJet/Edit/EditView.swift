@@ -12,7 +12,7 @@ struct EditView: View {
     var body: some View {
         Group {
             if let file = files.files.first {
-                EditScreen(model: model, job: model.job, file: file, original: files.original, version: files.version)
+                EditScreen(model: model, job: model.job, file: file, original: files.original, version: files.version, wasSigned: files.isSigned)
                     .task(id: file.id) {
                         do { try await model.open(file, files.docs, tool: start.part?.editTool) } catch is CancellationError {} catch {
                             files.remove(file.id)
@@ -56,6 +56,7 @@ private struct EditScreen: View {
     var original: Doc?
     /// Which version of that is open.
     var version: Date?
+    var wasSigned: Bool
     /// Where a picture comes from, and whether it takes the place of the chosen one.
     @State private var source: PickSource?
     @State private var replaces = false
@@ -111,11 +112,11 @@ private struct EditScreen: View {
 
     private var keeping: Keeping {
         // What another tool signed is still signed.
-        let signed = model.isSigned || original?.signed == true
+        let signed = model.isSigned || wasSigned
         return Keeping(
             from: original.map { [$0] } ?? [], replaces: original,
             version: version, lost: lost, pages: { model.pagesLeft }, samePages: true, anew: { model.anew },
-            set: { if signed { $0.signed = true } }
+            set: { $0.signed = signed }
         )
     }
 

@@ -112,7 +112,7 @@ private struct PagesWork: View {
     // MARK: - The pages
 
     private func keeping(_ own: Doc?) -> Keeping {
-        let model = model, signed = own?.signed == true
+        let model = model, signed = files.isSigned
         var out = Keeping(from: model.sources, replaces: own, version: model.version)
         out.pages = { model.order }
         out.set = { $0.signed = signed }

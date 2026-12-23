@@ -122,6 +122,43 @@ for place in Place.allCases {
     }
 }
 
+// Two tools have the same document open; one of them has given it a new file meanwhile.
+do {
+    let l = LibraryStore(dir: folder()) { Int(((try? fm.attributesOfItem(atPath: $0.path))?[.size] as? NSNumber)?.intValue ?? 0) }
+    func begin() throws -> (old: Doc, new: Doc) {
+        let beside = folder()
+        try TextKept.keep([page("one"), page("two")], in: beside)
+        try Data(#"{"pages":[{"page":0,"receipt":{"shop":"First shop"}}]}"#.utf8).write(to: beside.appendingPathComponent("receipt.json"))
+        let old = try l.add([NewDoc(made("Bill.pdf", 2), side: beside)])[0]
+        Thread.sleep(forTimeInterval: 0.01)
+        // The other tool turned the pages' order round, and laid something of its own beside them.
+        let new = try tool(l, old, "pages", replaces: true, pages: [1, 0])
+        try l.beside(new) { try Data("own".utf8).write(to: $0.appendingPathComponent("own")) }
+        same("the receipt is on the second page now", shops(l, new).contains(#""page":1"#), true)
+        return (old, new)
+    }
+    func beside(_ doc: Doc) -> [String] { ((try? fm.contentsOfDirectory(atPath: l.side(of: doc).path)) ?? []).sorted() }
+
+    for keepsBeside in [true, false] {
+        for pages in [nil, [0, 1]] as [[Int?]?] {
+            let (old, new) = try begin()
+            let last = try l.takePlace(of: old.id, with: made("Small.pdf", 2), opened: old.changed, asked: new.changed, keepsBeside: keepsBeside, pages: pages)!
+            same("nothing of the newer version lies beside the older pages, \(keepsBeside), \(pages == nil)", beside(last), [])
+        }
+    }
+    let (old, new) = try begin()
+    var said = ""
+    do { _ = try l.takePlace(of: old.id, with: made("Small.pdf", 2), opened: old.changed, asked: old.changed) } catch let error as LibraryError { said = error.errorDescription ?? "" }
+    check("a change that nobody was asked about stops it: \(said)", said.contains("just changed"))
+    check("and the document is as it was", l.docs.first { $0.id == new.id } == new && beside(new).contains("own"))
+    let small = try l.takePlace(of: new.id, with: made("Small.pdf", 2), opened: new.changed, asked: new.changed, keepsBeside: true)!
+    same("the version that is open keeps all", beside(small), ["own", "receipt.json", "text.json"])
+    let turned = try l.takePlace(of: small.id, with: made("Turned.pdf", 2), opened: small.changed, asked: small.changed, side: l.handOver(small, pages: [1, 0], replacing: true, in: folder()), pages: [1, 0])!
+    same("its text goes with its pages", words(l, turned), ["one", "two"])
+    check("and its receipt", shops(l, turned).contains(#""page":0"#))
+    same("one that is gone", try l.takePlace(of: "gone", with: made("Small.pdf", 2), opened: nil, asked: nil), nil)
+}
+
 // What doesn't fit goes nowhere.
 do {
     let from = folder(), to = folder()

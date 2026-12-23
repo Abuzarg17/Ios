@@ -43,7 +43,7 @@ final class PaperTipModel: ObservableObject {
         }
         guard !ScanBeginning.isIdentity(text) else { throw LibraryError(PaperTip.identity) }
         try Task.checkCancellation()
-        let answer = try await Claude.new.extract(PaperTip.question(text, country: Locale.current.region?.identifier), form: PaperTip.form)
+        let answer = try await Claude.new.extract(PaperTip.question(ScanBeginning.of([text], most: PaperTip.most), country: Locale.current.region?.identifier), form: PaperTip.form)
         return .read(answer, name: file.name)
     }
 
@@ -54,7 +54,7 @@ final class PaperTipModel: ObservableObject {
                 throw LibraryError("This PDF has a password. Save it without one first.")
             }
         }
-        return ScanBeginning.of(try await DocText.read(file.now), most: PaperTip.most)
+        return ScanBeginning.whole(try await DocText.read(file.now), for: PaperTip.most)
     }
 }
 

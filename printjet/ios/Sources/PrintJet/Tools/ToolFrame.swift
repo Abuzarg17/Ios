@@ -256,11 +256,13 @@ struct ToolFrame<Content: View>: View {
 
     private func replace() {
         guard let doc = keeping.replaces else { return }
+        // The version the user was asked about: another may come while the file is made.
+        let asked = Library.shared[doc.id]?.changed
         start { files in
             guard let file = files.first else { return }
             let side = keeping.keepsBeside ? nil : keeping.beside(replacing: true)
             defer { keeping.drop(side) }
-            let new = try Library.shared.change { try $0.replace(doc.id, with: file, side: keeping.keepsBeside ? $0.side(of: doc) : side, pages: keeping.pages(), set: keeping.set) }
+            let new = try Library.shared.change { try $0.takePlace(of: doc.id, with: file, opened: keeping.version, asked: asked, keepsBeside: keeping.keepsBeside, side: side, pages: keeping.pages(), set: keeping.set) }
             guard let new else { throw LibraryError("This document is gone. Save it as a new one.") }
             // My files has its own copy.
             try? FileManager.default.removeItem(at: file)

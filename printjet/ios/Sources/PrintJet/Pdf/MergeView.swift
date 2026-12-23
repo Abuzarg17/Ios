@@ -28,7 +28,7 @@ struct MergeView: View {
     private var frame: some View {
         let docs = files.docs, pages = files.files.reduce(0) { $0 + $1.pages }
         return ToolFrame(
-            job: job, keeping: Keeping(from: docs, set: { [signed = docs.contains(where: \.signed)] in $0.signed = signed }), ready: files.files.count >= 2 && !files.isOpening,
+            job: job, keeping: Keeping(from: docs, set: { [signed = files.isSigned] in $0.signed = signed }), ready: files.files.count >= 2 && !files.isOpening,
             summary: files.files.count == 1 ? "1 file" : "\(files.files.count) files",
             detail: files.hadPassword ? "New file has no password" : pages == 1 ? "1 page" : "\(pages) pages", doing: "Merging files", make: make,
             onKept: { new in

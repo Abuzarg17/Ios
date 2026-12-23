@@ -256,6 +256,28 @@ for title in ["DRIVER LICENSE\nCALIFORNIA\nDL I1234568", "Driver's License", "DR
               "AUFENTHALTSTITEL", "PERMIS DE CONDUIRE", "PATENTE DI GUIDA", "DOCUMENTO NACIONAL DE IDENTIDAD", "CARTA D'IDENTIT\u{C0}", "IDENTIT\u{C4}TSKARTE", "Fu\u{308}hrerschein", "FUEHRERSCHEIN", "PERMISO DE CONDUCCI\u{D3}N"] {
     check("not sent: \(title)", ScanBeginning.isIdentity(title + "\nName Anna Example"))
 }
+// The same as on Android (ai/ScanInsightsTest.kt), and some more.
+for title in ["CARTA DI IDENTIT\u{C0}", "IDENTIFICATION CARD", "IDENTITY CARD", "Resident ID Card", "PERMANENT RESIDENT", "LICENCIA DE CONDUCIR", "IDENTITAETSKARTE", "IDENTITEITSKAART", "RIJBEWIJS", "VERBLIJFSTITEL",
+              "CARTEIRA DE IDENTIDADE", "CART\u{C3}O DE CIDAD\u{C3}O", "CARTA DE CONDU\u{C7}\u{C3}O", "CARTEIRA NACIONAL DE HABILITA\u{C7}\u{C3}O", "Carn\u{E9} de identidad", "C\u{C9}DULA DE CIUDADAN\u{CD}A", "TITRE DE S\u{C9}JOUR", "CARTE DE R\u{C9}SIDENT",
+              "PERMESSO DI SOGGIORNO", "PERMISO DE RESIDENCIA", "EMIRATESID", "\u{4E2D}\u{534E}\u{4EBA}\u{6C11}\u{5171}\u{548C}\u{56FD}\u{62A4}\u{7167}", "\u{8B77}\u{7167} PASSEPORT", "\u{5C45}\u{6C11}\u{8EAB}\u{4EFD}\u{8BC1}", "\u{516C}\u{6C11}\u{8EAB}\u{4EFD}\u{53F7}\u{7801} 11010519491231002X",
+              "\u{65E5}\u{672C}\u{56FD}\u{65C5}\u{5238}", "\u{904B}\u{8EE2}\u{514D}\u{8A31}\u{8A3C}", "\u{5728}\u{7559}\u{30AB}\u{30FC}\u{30C9}", "\u{B300}\u{D55C}\u{BBFC}\u{AD6D} \u{C5EC}\u{AD8C}", "\u{C8FC}\u{BBFC}\u{B4F1}\u{B85D}\u{C99D}", "\u{C6B4}\u{C804}\u{BA74}\u{D5C8}\u{C99D}",
+              "\u{92A}\u{93E}\u{938}\u{92A}\u{94B}\u{930}\u{94D}\u{91F}", "\u{92E}\u{947}\u{930}\u{93E} \u{906}\u{927}\u{93E}\u{930}, \u{92E}\u{947}\u{930}\u{940} \u{92A}\u{939}\u{91A}\u{93E}\u{928}"] {
+    check("not sent: \(title)", ScanBeginning.isIdentity("Utopia\n\(title)\nName Anna Example"))
+}
+for line in ["P<UTOERIKSSON<<ANNA<MARIA", "I<UTOD23145890", "ID<UTOD23145890", "I<UTOD231458907<<<<<<<<<<<<<<<", "7408122F1204159UTO<<<<<<<<<<<6", "V<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<", "IDD<<T220001293<<<<<<<<<<<<<<<",
+             "p<UT0ERlKSSON<<ANNA<MARlA<<<<<<<<<", "P<UTOERIKSSON\u{AB}ANNA<MARIA\u{AB}\u{AB}\u{AB}\u{AB}\u{AB}\u{AB}\u{AB}\u{AB}", "ERIKSSON \u{2039}\u{2039} ANNA \u{2039}\u{2039}\u{2039}\u{2039}\u{2039}\u{2039}"] {
+    check("a line for machines: \(line)", ScanBeginning.isIdentity("Utopia\n\(line)\nx"))
+}
+do {
+    let late = "Utopia\nAnna Eriksson\n" + String(repeating: "Notes on this page. ", count: 60) + "\nP<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<", read = ScanBeginning.whole([late, "page two"])
+    check("a line after the first 1,000 letters is seen", read.count > ScanBeginning.most && ScanBeginning.isIdentity(read))
+    check("no more pages than needed", !read.contains("page two") && ScanBeginning.whole(["one", late, "three"]).hasPrefix("one\nUtopia") && !ScanBeginning.whole(["one", late, "three"]).contains("three"))
+    let terms = String(repeating: "Terms of the insurance. ", count: 12)
+    for other in ["p < 0.05 and n < 20, P<0.01", "<ul><li>One</li><li>Two</li><li>Three</li></ul>", terms + "Bring your driving licence or identity card.", "Loyalty card", "Patent application", "The permanent residence of the tenant",
+                  "\u{8BF7}\u{643A}\u{5E26}\u{60A8}\u{7684}\u{6709}\u{6548}\u{8EAB}\u{4EFD}\u{8BC1}\u{4EF6}\u{6216}\u{62A4}\u{7167}\u{524D}\u{5F80}\u{529E}\u{7406}\u{5165}\u{4F4F}\u{624B}\u{7EED}\u{FF0C}\u{5E76}\u{5728}\u{524D}\u{53F0}\u{51FA}\u{793A}\u{9884}\u{8BA2}\u{786E}\u{8BA4}\u{4FE1}\u{606F}\u{3002}"] {
+        check("sent: \(other.prefix(40))", !ScanBeginning.isIdentity(other))
+    }
+}
 for other in ["Taxi driver wanted", "Licence agreement for software", "Carta dei vini", "Resident parking, zone B"] { check("sent: \(other)", !ScanBeginning.isIdentity(other)) }
 for job in ["Opening the page", "Looking for names", "Turning", "Adding the photo"] { check("nobody waits for \(job)", !FinishedWords.matters(job)) }
 for job in ["Merging files", "Saving", "Unpacking files", "Making the PDF", "Preparing the files", "Preparing the pages", "Adding files", "Adding the watermark", "Adding the password"] { check("\(job) is told", FinishedWords.matters(job)) }

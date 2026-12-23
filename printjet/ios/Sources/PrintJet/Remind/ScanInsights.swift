@@ -116,8 +116,10 @@ final class ScanInsights: ObservableObject {
             guard let first = toName(one) ?? toDate(one) else { return waiting.done(one.doc) }
             // Without a connection it waits, and that is no try.
             if await Self.isOffline() { return next[one.doc] = Date().addingTimeInterval(60) }
-            let library = Library.shared, text = try await Self.beginning(ToolFile(first), beside: library.store.side(of: first))
-            guard ScanBeginning.maySend(text) else { return waiting.done(one.doc) }
+            let library = Library.shared, read = try await Self.beginning(ToolFile(first), beside: library.store.side(of: first))
+            // All of the pages that were read is looked at, not only what would be sent.
+            let text = ScanBeginning.of([read])
+            guard !ScanBeginning.isIdentity(read), ScanBeginning.maySend(text) else { return waiting.done(one.doc) }
             if toName(one) != nil {
                 let name = ScanNames.read(try await ask(ScanBeginning.question(ScanNames.prompt, text), ScanNames.form) { [self] in toName(one) != nil })
                 // Theirs wins if the user renamed it meanwhile.
@@ -166,9 +168,9 @@ final class ScanInsights: ObservableObject {
 
     private static let mostPages = 20
 
-    /// As many pages as it takes; those that were read already aren't read again.
+    /// The first pages, whole, as many as it takes for [most] letters; those that were read already aren't read again.
     static func beginning(_ file: ToolFile, beside side: URL, most: Int = ScanBeginning.most) async throws -> String {
-        if let known = try await aside({ TextKept.known(in: side) }) { return ScanBeginning.of(known, most: most) }
+        if let known = try await aside({ TextKept.known(in: side) }) { return first(known, most) }
         let languages = TextLanguages.now
         let work = try await aside { try TextWork.open([file], name: file.name) }
         defer { work.remove() }
@@ -185,8 +187,10 @@ final class ScanInsights: ObservableObject {
             texts.append(page?.text ?? "")
             if ScanBeginning.of(texts, most: most).count >= most { break }
         }
-        return ScanBeginning.of(texts, most: most)
+        return first(texts, most)
     }
+
+    private static func first(_ pages: [String], _ most: Int) -> String { ScanBeginning.whole(pages, for: most) }
 }
 
 /// A document's name, or that it is about to get one.

@@ -368,8 +368,9 @@ final class PagesModel: ObservableObject {
         var out = PagesOrigins()
         for (i, file) in opened.enumerated() {
             guard let doc = Library.shared[file.from?.id] else { continue }
-            // Another one that got a new file since it was opened may have its pages elsewhere now.
-            if i == 0 { out.add(doc, edit.order(in: saved ?? edit)) } else if doc.changed == file.from?.changed { out.add(doc, edit.places(in: file.base)) }
+            // One that got a new file since it was opened may have its pages elsewhere now.
+            guard doc.changed == (i == 0 ? version : file.from?.changed) else { continue }
+            out.add(doc, i == 0 ? edit.order(in: saved ?? edit) : edit.places(in: file.base))
         }
         return out
     }
@@ -406,6 +407,7 @@ final class PagesModel: ObservableObject {
         next("Splitting the document") { [self] in
             guard let edit else { return }
             let own = own, from = sources
+            if remove { try isNow(own) }
             let made = try await parts(groups)
             try Task.checkCancellation()
             let library = Library.shared, folder = from.isEmpty ? nil : try library.place(for: .converted, from: from)
@@ -419,6 +421,14 @@ final class PagesModel: ObservableObject {
             }
             if gone != nil { isGone = true } else { say(docs.count == 1 ? "“\(docs[0].name)” is in My files" : "\(docs.count) new documents are in My files") }
         }
+    }
+
+    /// Not if another tool has changed the document since it was opened here: that would be lost without a word.
+    private func isNow(_ own: Doc?) throws { if let own { try isNow(own, version) } }
+
+    private func isNow(_ doc: Doc, _ version: Date?) throws {
+        guard let now = Library.shared[doc.id] else { throw LibraryError("“\(doc.name)” is gone.") }
+        guard now.changed == version else { throw LibraryError("“\(doc.name)” was changed after you opened it here. Open it again first.") }
     }
 
     private func bin(_ doc: Doc) throws { try Library.shared.change { try $0.bin([doc.id]) } }
@@ -442,8 +452,14 @@ final class PagesModel: ObservableObject {
             }
             // Only what the file has: other changes wait until they are saved.
             let rest = own == nil || !move ? nil : saved?.without(ids), rewrites = rest != nil && rest != saved && rest?.pages.isEmpty == false
-            var there: PDFDocument?
-            if case .document(let doc) = target { there = try open(doc) }
+            if move { try isNow(own) }
+            var there: PDFDocument?, target = target
+            if case .document(let doc) = target {
+                // As it is now, not as it was in the list.
+                let now = Library.shared[doc.id] ?? doc
+                target = .document(now)
+                there = try open(now)
+            }
             if !sure {
                 var said: [String] = []
                 if case .document(let doc) = target, let there { said += await loses(doc, there).said(of: doc.name) }
@@ -462,6 +478,8 @@ final class PagesModel: ObservableObject {
             if rewrites, let rest { stays = try await written(rest) } else { stays = nil }
             try Task.checkCancellation()
             var now = edit.without(ids)
+            if case .document(let doc) = target { try isNow(doc, doc.changed) }
+            if move { try isNow(own) }
             let origins = origins(of: sent), leaves = stays != nil || rest?.pages.isEmpty == true && now.pages.isEmpty
             let (name, docs, after) = try put(arrives, into: target, after: there?.pageCount ?? 0)
             ticked = []

@@ -107,6 +107,8 @@ enum ScanDates {
         try FileManager.default.copyItem(at: file(from), to: file(to))
     }
 
+    static func forget(in side: URL) { try? FileManager.default.removeItem(at: file(side)) }
+
     static func keep(_ dates: [ScanDate], in side: URL) throws { try JSONEncoder().encode(dates).write(to: file(side), options: .atomic) }
 
     static func kept(in side: URL) -> [ScanDate] { (try? Data(contentsOf: file(side))).flatMap { try? JSONDecoder().decode([ScanDate].self, from: $0) } ?? [] }
@@ -146,6 +148,16 @@ enum ScanBeginning {
 
     static func of(_ pages: [String], most: Int = most) -> String { String(pages.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines).prefix(most)) }
 
+    /// The first of [pages], each whole, until there are [most] letters.
+    static func whole(_ pages: [String], for most: Int = most) -> String {
+        var out: [String] = []
+        for page in pages {
+            if of(out, most: most).count >= most { break }
+            out.append(page)
+        }
+        return out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func question(_ prompt: String, _ text: String) -> String {
         // The text can't end the part it stands in.
         "\(prompt)\n\n<document>\n\(text.replacingOccurrences(of: "</document>", with: " ", options: .caseInsensitive))\n</document>"
@@ -156,24 +168,45 @@ enum ScanBeginning {
 
     /**
      A passport, ID card or driving licence: nothing of it is sent. Known by the lines for machines at
-     its foot, or by its title among the first words.
+     its foot, or by its title among the first words. [text]: all that was read of it, not only what
+     would be sent, as those lines may come later.
      */
     static func isIdentity(_ text: String) -> Bool {
-        let machine = text.split(whereSeparator: \.isNewline).contains { line in
-            let l = line.filter { !$0.isWhitespace }
-            // The iPhone's reader takes "<<" for "«" now and then.
-            return l.count >= 28 && (l.contains("<<") || l.contains("«")) && l.allSatisfy { $0.isASCII && ($0.isUppercase || $0.isNumber || $0 == "<") || $0 == "«" }
-        }
-        return machine || String(text.precomposedStringWithCanonicalMapping.prefix(200)).range(of: titles, options: [.regularExpression, .caseInsensitive]) != nil
+        let first = String(text.precomposedStringWithCanonicalMapping.prefix(200))
+        return text.split(whereSeparator: \.isNewline).contains(where: isForMachines) || first.range(of: titles, options: [.regularExpression, .caseInsensitive]) != nil
+            || first.split(whereSeparator: \.isNewline).contains { $0.trimmingCharacters(in: .whitespaces).range(of: otherTitles, options: .regularExpression) != nil }
     }
+
+    /// "P<UTOERIKSSON<<ANNA<MARIA<<<<", also if only a piece of it was read, or some letters wrongly: the iPhone's reader takes "<<" for "«" now and then.
+    private static func isForMachines(_ line: Substring) -> Bool {
+        let l = line.filter { !$0.isWhitespace }.replacingOccurrences(of: "«", with: "<<").replacingOccurrences(of: "‹", with: "<")
+        let clean = l.allSatisfy { $0.isASCII && ($0.isUppercase || $0.isNumber || $0 == "<") }
+        return clean && (l.count >= 28 && l.contains("<<") || l.range(of: code, options: .regularExpression) != nil) || l.filter { $0 == "<" }.count >= 6 && !l.contains(">")
+    }
+
+    /// The kind of paper and its country begin the first of these lines.
+    private static let code = "^[ACIPV][A-Z0-9]?<[A-Z0-9<]{8}"
 
     private static let titles = "\\b(" + [
         "passport", "passeport", "reisepass", "pasaporte", "passaporto", "passaporte", "paspoort",
-        "(identity|national\\s+id|resident\\s+id)\\s+card", "emirates\\s+id", "personalausweis", "identit(\u{E4}|ae)tskarte", "carte\\s+(nationale\\s+)?d.identit",
-        "carta\\s+d.identit", "(documento|carn(e|\u{E9}))\\s+(nacional\\s+)?de\\s+identidad", "aadhaar",
-        "driv(ing|er)(.?s)?\\s+licen[cs]e", "f(\u{FC}|ue)hrerschein", "permis\\s+de\\s+conduire", "patente\\s+di\\s+guida", "permiso\\s+de\\s+conducci(o|\u{F3})n", "rijbewijs",
-        "residen(ce|t)\\s+permit", "aufenthaltstitel", "titre\\s+de\\s+s(e|\u{E9})jour", "permesso\\s+di\\s+soggiorno",
+        "(identi(ty|fication)|(national|resident)\\s*id)\\s*card", "emirates\\s*id", "personalausweis", "identit(\u{E4}|ae)tskarte", "identiteitskaart", "carte\\s*(nationale\\s*)?d.{1,2}identit",
+        "carta\\s*d.{1,2}identit", "carteira\\s*de\\s*identidade", "cart.o\\s*de\\s*cidad", "(documento|carn(e|\u{E9})|c(e|\u{E9})dula|tarjeta)\\s*(nacional\\s*)?de\\s*(identidad|ciudadan)", "aadhaar",
+        "driv(ing|er)(.?s)?\\s*licen[cs]e", "f(\u{FC}|ue)hrerschein", "permis\\s*de\\s*conduire", "patente\\s*di\\s*guida", "(permiso|licencia)\\s*de\\s*conduc", "rijbewijs",
+        "carta\\s*de\\s*condu", "carteira\\s*nacional\\s*de\\s*habilita", "residen(ce|t)\\s*permit", "permanent\\s*resident", "aufenthaltstitel", "titre\\s*de\\s*s(e|\u{E9})jour", "carte\\s*de\\s*(s(e|\u{E9})jour|r(e|\u{E9})sident)",
+        "permesso\\s*di\\s*soggiorno", "(permiso|tarjeta)\\s*de\\s*residencia", "verblijfstitel", "verblijfsvergunning",
     ].joined(separator: "|") + ")"
+
+    /// In the scripts whose words have no gaps around them that would tell a title from a sentence: a line with little else.
+    private static let otherTitles = "^.{0,12}(" + [
+        // Chinese: passport, identity card and its number, driving licence, permits for Hong Kong, Macau and Taiwan
+        "\u{62A4}\u{7167}", "\u{8B77}\u{7167}", "\u{8EAB}\u{4EFD}\u{8BC1}", "\u{8EAB}\u{4EFD}\u{8B49}", "\u{516C}\u{6C11}\u{8EAB}\u{4EFD}\u{53F7}\u{7801}", "\u{9A7E}\u{9A76}\u{8BC1}", "\u{99D5}\u{99DB}\u{57F7}\u{7167}", "\u{901A}\u{884C}\u{8BC1}", "\u{901A}\u{884C}\u{8B49}",
+        // Japanese: passport, driving licence, residence card, My Number card
+        "\u{65C5}\u{5238}", "\u{904B}\u{8EE2}\u{514D}\u{8A31}\u{8A3C}", "\u{5728}\u{7559}\u{30AB}\u{30FC}\u{30C9}", "\u{500B}\u{4EBA}\u{756A}\u{53F7}\u{30AB}\u{30FC}\u{30C9}",
+        // Korean: passport, resident card, driving licence, foreigner's card
+        "\u{C5EC}\u{AD8C}", "\u{C8FC}\u{BBFC}\u{B4F1}\u{B85D}\u{C99D}", "\u{C6B4}\u{C804}\u{BA74}\u{D5C8}\u{C99D}", "\u{C678}\u{AD6D}\u{C778}\u{B4F1}\u{B85D}\u{C99D}",
+        // Hindi: passport, Aadhaar, identity card, driving licence
+        "\u{92A}\u{93E}\u{938}\u{92A}\u{94B}\u{930}\u{94D}\u{91F}", "\u{906}\u{927}\u{93E}\u{930}", "\u{92A}\u{939}\u{91A}\u{93E}\u{928} \u{92A}\u{924}\u{94D}\u{930}", "\u{921}\u{94D}\u{930}\u{93E}\u{907}\u{935}\u{93F}\u{902}\u{917} \u{932}\u{93E}\u{907}\u{938}\u{947}\u{902}\u{938}",
+    ].joined(separator: "|") + ").{0,20}$"
 }
 
 /// The new scans the AI still has to look at, with the names they had. They wait here when PrintJet is closed.

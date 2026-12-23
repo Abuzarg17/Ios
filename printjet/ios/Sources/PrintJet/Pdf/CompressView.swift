@@ -51,9 +51,12 @@ struct CompressView: View {
         useless = []
         made = nil
         facts = nil
-        guard let url = files.files.first?.doc.documentURL else { return }
+        guard let doc = files.files.first?.doc, let url = doc.documentURL else { return }
         let scan = files.docs.first?.scanned == true
-        facts = try? await aside { Facts(size: Self.size(url), signed: (try? PdfShrinker(url).isSigned) == true, scan: scan) }
+        // The shrinker can't look into a file with a password; the open document can.
+        let signed = await PdfFile.traits(doc).isSigned
+        guard !Task.isCancelled else { return }
+        facts = try? await aside { Facts(size: Self.size(url), signed: signed || (try? PdfShrinker(url).isSigned) == true, scan: scan) }
     }
 
     nonisolated private static func size(_ file: URL) -> Int { (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0 }
@@ -100,8 +103,8 @@ struct CompressView: View {
     /// Its pages look the same, so it is still what [doc] was.
     private func keeping(_ doc: Doc?, _ file: OpenPdf) -> Keeping {
         let lost = SignatureLoss.words(scanned: false, signed: facts?.signed == true, limited: file.doc.isEncrypted, attached: false, locked: file.hadPassword)
-        return Keeping(from: files.docs, replaces: files.original, version: files.version, lost: lost, keepsBeside: true, samePages: true, anew: { [] }, set: {
-            $0.signed = doc?.signed == true
+        return Keeping(from: files.docs, replaces: files.original, version: files.version, lost: lost, keepsBeside: true, samePages: true, anew: { [] }, set: { [signed = files.isSigned] in
+            $0.signed = signed
             $0.scanned = doc?.scanned == true
         })
     }

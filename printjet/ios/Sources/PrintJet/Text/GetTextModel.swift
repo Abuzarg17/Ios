@@ -534,7 +534,7 @@ final class GetTextModel: ObservableObject {
     // MARK: - The draft
 
     /// Beside the documents, not among the temporary files: those go when PrintJet starts.
-    private static let drafts = URL.applicationSupportDirectory.appending(path: "GetText", directoryHint: .isDirectory)
+    private nonisolated static let drafts = URL.applicationSupportDirectory.appending(path: "GetText", directoryHint: .isDirectory)
     /// Writes and removes drafts one after the other: none comes back that was removed.
     private static let disk = DispatchQueue(label: "GetTextModel.drafts", qos: .utility)
     /// The drafts of the tools that are open, by the names of their folders.

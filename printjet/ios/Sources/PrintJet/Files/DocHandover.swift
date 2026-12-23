@@ -16,4 +16,17 @@ extension LibraryStore {
         if replacing, pages.map({ Set($0.compactMap { $0 }).count >= doc.pages }) ?? true { try? ScanDates.follow(old, to: new) }
         return FileManager.default.fileExists(atPath: new.path) ? new : nil
     }
+
+    /**
+     Puts a tool's [file] in the document's place, also if another tool has changed that since it was opened as version
+     [opened]: which was asked then. Nothing that lies beside the newer version fits this file, so none of it stays.
+     [asked]: the version there was as the user said so; if there is a newer one by now, nobody was asked about that.
+     [keepsBeside], [side], [pages] and [set]: see Keeping. Nil if the document is gone.
+     */
+    func takePlace(of id: String, with file: URL, opened: Date?, asked: Date?, keepsBeside: Bool = false, side: URL? = nil, pages: [Int?]? = nil, set: (inout Doc) -> Void = { _ in }) throws -> Doc? {
+        guard let now = docs.first(where: { $0.id == id }) else { return nil }
+        guard asked == nil || asked == now.changed else { throw LibraryError("“\(now.name)” was just changed by another tool, so it stays as it is. Try again, or save this as a new file.") }
+        let isStale = opened != nil && opened != now.changed
+        return try replace(id, with: file, side: keepsBeside && !isStale ? self.side(of: now) : side, pages: isStale ? [nil] : pages, set: set)
+    }
 }

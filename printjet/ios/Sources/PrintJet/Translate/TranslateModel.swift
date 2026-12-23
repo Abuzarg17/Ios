@@ -59,8 +59,8 @@ final class TranslateModel: ObservableObject {
 
     /// Drafts are written and thrown away one after the other: none comes back that was thrown away.
     private let disk = DispatchQueue(label: "app.printjet.translate", qos: .utility)
-    private static let drafts = (DemoMode.isOn ? FileManager.default.temporaryDirectory : URL.applicationSupportDirectory).appending(path: "Translate", directoryHint: .isDirectory)
-    private static let draft = "draft.json"
+    private nonisolated static let drafts = (DemoMode.isOn ? FileManager.default.temporaryDirectory : URL.applicationSupportDirectory).appending(path: "Translate", directoryHint: .isDirectory)
+    private nonisolated static let draft = "draft.json"
     private static let recentKey = "translateRecent"
     private static let mostRecent = 4
     private static let reading = "Reading the text"
