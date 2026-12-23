@@ -162,6 +162,11 @@ func content() throws {
         }
     }
 
+    // iOS writes its bold text with a font of the weight 590 (0x24E), which its name gives in parts of 65,536.
+    func system(_ weight: String) -> String { ".SFUI-Regular_wdth_opsz180000_GRAD_wght" + weight + "0000" }
+    same("the system's bold text", [system("24E"), "ABCDEF+" + system("24E"), system("2BC")].map(EditPdfFont.isBold), [true, true, true])
+    same("its regular and medium text", [system("190"), system("1FE")].map(EditPdfFont.isBold), [false, false])
+
     // Names of letters.
     same("letters by their names", ["A", "eacute", "Scaron", "uni20AC", "u1F600", "f_i", "one.alt", "quoteright", "gcommaaccent", "nbspace", "g12", "space"].map { EditPdfFont.letter($0) }, ["A", "é", "Š", "€", "😀", "fi", "1", "’", "ģ", " ", nil, " "])
 

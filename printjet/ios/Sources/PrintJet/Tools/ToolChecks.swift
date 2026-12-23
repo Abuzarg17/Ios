@@ -88,6 +88,7 @@ enum ToolChecks {
         ("the words of a PDF have their places", ConvertTrials.places),
         ("also on turned pages", ConvertTrials.turned),
         ("Hebrew is read from the right", ConvertTrials.hebrew),
+        ("Arabic in PrintJet's own PDFs can be found", ConvertTrials.arabic),
         ("a page becomes every other format", ConvertTrials.pages),
         ("sheets and RTF become a PDF", ConvertTrials.office),
         ("clear pictures are white, a ZIP unpacks", ConvertTrials.pictures),

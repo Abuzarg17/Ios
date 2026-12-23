@@ -16,7 +16,9 @@ enum TranslateFiles {
     private static let translation = "Translation"
     private static let original = "Original"
 
-    static let style = "h1{font:bold 16pt/1.3 sans-serif;margin:0 0 10pt}p{margin:0;min-height:1.3em;white-space:pre-wrap;tab-size:4}.new{break-before:page}"
+    /// Urdu is written in a slanted hand that needs higher lines.
+    static let style = "h1{font:bold 16pt/1.3 sans-serif,Geeza Pro;margin:0 0 10pt}p{margin:0;min-height:1.3em;white-space:pre-wrap;tab-size:4}.new{break-before:page}"
+        + ":lang(ur){font-family:serif,Noto Nastaliq Urdu;line-height:2.2}"
 
     private struct Line {
         var text: String

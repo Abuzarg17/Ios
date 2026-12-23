@@ -38,7 +38,7 @@ final class EditPdfFont {
         let about = value(own, "FontDescriptor")?.dict ?? [:], flags = value(about, "Flags")?.int ?? 0
         let full = value(dict, "BaseFont")?.name ?? "", plus = full.firstIndex(of: "+"), name = plus.map { String(full[full.index(after: $0)...]) } ?? full, low = name.lowercased()
         let font = Self.like(low, serif: flags & 2 != 0)
-        let weight = value(about, "FontWeight")?.number, bold = Self.isBold(name) || Self.isBold(value(about, "FontName")?.name ?? "") || flags & 1 << 18 != 0 || (weight ?? 0) >= 600
+        let weight = value(about, "FontWeight")?.number, bold = Self.isBold(name) || Self.isBold(value(about, "FontName")?.name ?? "") || flags & 1 << 18 != 0 || (weight ?? 0) >= Double(Self.heavy.lowerBound)
         let italic = ["italic", "oblique"].contains { low.contains($0) } || flags & 64 != 0
         (self.font, self.bold, self.italic, self.name) = (font, bold, italic, name)
         stem = value(about, "StemV")?.number ?? 0
@@ -194,8 +194,11 @@ final class EditPdfFont {
         let after = low[at.upperBound...].prefix(while: \.isHexDigit), before = low[..<at.lowerBound].reversed().prefix(while: \.isNumber)
         // Apple writes it as a number of 65,536 parts, in hexadecimal digits.
         let weight = after.count > 4 ? (Int(after, radix: 16) ?? 0) >> 16 : Int(after) ?? Int(String(before.reversed())) ?? 0
-        return (600...1000).contains(weight)
+        return heavy.contains(weight)
     }
+
+    /// Weights that are bold: iOS draws its own bold text with 590.
+    private static let heavy = 580...1000
 
     /// The font of ours that looks most like one of this name. "Roman" and "Book" only mean the normal weight in many families without serifs.
     static func like(_ name: String, serif: Bool) -> PageFont {

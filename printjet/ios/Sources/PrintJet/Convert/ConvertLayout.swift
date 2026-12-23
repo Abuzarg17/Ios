@@ -629,15 +629,15 @@ enum ConvertLayout {
     /**
      A word of a PDF, whose [letters] come in the PDF's order: each with where its middle stands, or nil
      if that isn't known. Hebrew and Arabic can be written from either side, and so can the numbers
-     beside them: by their places they get into order. Numbers stay as they are seen.
+     beside them: by their places they get into order. Numbers stay as they are seen. [order]: that of
+     the whole line, if it is known.
      */
-    static func word(_ letters: [(text: String, at: Double?)]) -> String {
+    static func word(_ letters: [(text: String, at: Double?)], _ order: ConvertLine.Order? = nil) -> String {
         let text = letters.map(\.text).joined(), isWord = isRtl(text)
         guard isWord || !text.unicodeScalars.contains(where: isLetter) else { return plain(text) }
         let signs = signs(letters)
         guard signs.count > 1 else { return plain(signs.first?.text ?? text) }
-        // In reading order already.
-        if isWord, signs[0].at > signs[signs.count - 1].at { return plain(signs.map(\.text).joined()) }
+        if isWord, order.map({ $0 == .read }) ?? (signs[0].at > signs[signs.count - 1].at) { return plain(signs.map(\.text).joined()) }
         let seen = signs.sorted { $0.at < $1.at }.map(\.text)
         return isWord ? word(seen) : plain(seen.joined())
     }

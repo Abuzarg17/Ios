@@ -27,15 +27,24 @@ final class HtmlPdf: NSObject, WKNavigationDelegate {
         defer { page.close() }
         try await page.load(document(body, style))
         try Task.checkCancellation()
-        guard let data = FormatterPDF.render(page.web.viewPrintFormatter(), paper: paper, margin: margin, most: mostPages) else { throw LibraryError("There is nothing to write.") }
-        do { try data.write(to: file, options: .atomic) } catch { throw LibraryError("The PDF couldn't be saved. The iPhone may be full.") }
+        do {
+            let all = try await FormatterPDF.write(page.web.viewPrintFormatter(), paper: paper, margin: margin, most: mostPages, to: file)
+            if all == 0 { throw LibraryError("There is nothing to write.") }
+            // Nothing may be missing at the end without a word.
+            if all > mostPages { throw LibraryError("This is \(all.formatted()) pages long, more than fit into one PDF (\(mostPages.formatted())).") }
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            if error is LibraryError || error is CancellationError { throw error }
+            throw LibraryError("The PDF couldn't be saved. The iPhone may be full.")
+        }
     }
 
+    /// A [style] that names a font names "Geeza Pro" after it, for Arabic: the system's own letters for that have their dots apart, and nobody can find or copy such text in a PDF.
     static func document(_ body: String, _ style: String) -> String {
         """
         <!DOCTYPE html><html><head><meta charset="utf-8">\
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:">\
-        <style>html{-webkit-text-size-adjust:none;background:#fff}body{margin:0;font:12pt/1.3 serif;color:#000;overflow-wrap:break-word}\
+        <style>html{-webkit-text-size-adjust:none;background:#fff}body{margin:0;font:12pt/1.3 serif,Geeza Pro;color:#000;overflow-wrap:break-word}\
         table{border-collapse:collapse;max-width:100%}td,th{vertical-align:top}\(style)</style></head><body>\(body)</body></html>
         """
     }

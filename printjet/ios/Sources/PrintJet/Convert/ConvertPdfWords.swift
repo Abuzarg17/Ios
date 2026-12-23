@@ -38,22 +38,26 @@ enum ConvertPdfWords {
             }
         }
         /// Each with its place as seen by one who reads along its line.
-        var placed: [(way: ConvertWay, words: [(Found, at: (left: Double, right: Double, middle: Double, high: Double))])] = []
-        for line in lines {
-            guard let longest = line.max(by: { $0.text.count < $1.text.count }) else { continue }
-            let way = direction(longest, page, shown)
-            placed.append((way, line.map { ($0, way.place($0.box, size)) }))
+        var placed: [(line: ConvertLine, words: [(Found, letters: [ConvertLine.Letter], at: (left: Double, right: Double, middle: Double, high: Double))])] = []
+        for words in lines {
+            guard let longest = words.max(by: { $0.text.count < $1.text.count }) else { continue }
+            func letters(_ w: Found) -> [ConvertLine.Letter] { parts(w.text, w.range?.location, page).map { (text: $0.text, box: $0.box.map(shown)) } }
+            // PDFKit takes its time for each letter: one word has to do where the order is clear.
+            let isRight = words.contains(where: \.rtl), all = isRight ? words.map(letters) : [letters(longest)], line = ConvertLine(all)
+            if line.isMuddled, isRight {
+                var whole = longest
+                whole.text = words.map(\.text).joined(separator: " ")
+                whole.box = words.reduce(CGRect.null) { $0.union($1.box) }
+                placed.append((line, [(whole, [], line.way.place(whole.box, size))]))
+            } else { placed.append((line, words.enumerated().map { i, w in (w, isRight ? all[i] : [], line.way.place(w.box, size)) })) }
         }
-        let sizes = ConvertSizes(placed.flatMap { line in line.words.map { w, at in (high: at.high, said: w.size) } })
+        let sizes = ConvertSizes(placed.flatMap { line in line.words.map { w, _, at in (high: at.high, said: w.size) } })
         var ways: [ConvertWay: [ConvertWord]] = [:]
-        for (way, line) in placed {
-            for (w, at) in line {
+        for (line, some) in placed {
+            for (w, letters, at) in some {
                 let points = sizes.size(high: at.high, said: w.size, drawn: w.run?.size)
-                let text = letters(w, page) { box in
-                    let at = way.place(shown(box), size)
-                    return (at.left + at.right) / 2
-                }
-                if points > 0, !ConvertLayout.isBlank(text) { ways[way, default: []].append(ConvertWord(text: text, left: at.left, right: at.right, middle: at.middle, size: points, bold: w.bold)) }
+                let text = letters.isEmpty ? ConvertLayout.plain(w.text) : line.text(letters, size)
+                if points > 0, !ConvertLayout.isBlank(text) { ways[line.way, default: []].append(ConvertWord(text: text, left: at.left, right: at.right, middle: at.middle, size: points, bold: w.bold)) }
             }
         }
         // Text that runs up the side of the page has places of its own; it follows the rest.
@@ -131,35 +135,21 @@ enum ConvertPdfWords {
         return box.isNull ? nil : box
     }
 
-    /// These [letters], which begin at [from] in the page's text, each with its place in the page's own points if PDFKit knows that.
-    private static func parts(_ letters: [String], _ from: Int?, _ page: PDFPage) -> [(text: String, box: CGRect?)] {
+    /// The letters of [text], which begins at [from] in the page's text, each with its place in the page's own points if PDFKit knows that. Marks over letters have places of their own.
+    private static func parts(_ text: String, _ from: Int?, _ page: PDFPage) -> [(text: String, box: CGRect?)] {
         var at = from ?? 0
-        return letters.map { letter in
-            defer { at += letter.utf16.count }
-            return (letter, from == nil ? nil : box(NSRange(location: at, length: letter.utf16.count), page))
+        return text.unicodeScalars.map { u in
+            let letter = String(u), long = letter.utf16.count
+            defer { at += long }
+            return (letter, from == nil ? nil : box(NSRange(location: at, length: long), page))
         }
-    }
-
-    /// By where the first and the last letter of a word stand.
-    private static func direction(_ w: Found, _ page: PDFPage, _ shown: (CGRect) -> CGRect) -> ConvertWay {
-        let letters = parts(w.text.map { String($0) }, w.range?.location, page)
-        guard letters.count > 2, let first = letters[0].box.map(shown), let last = letters[letters.count - 1].box.map(shown) else { return .along }
-        let rtl = ConvertLayout.isRtl(w.text), dx = last.midX - first.midX, dy = last.midY - first.midY
-        if abs(dy) > abs(dx) { return (dy < 0) != rtl ? .up : .down }
-        return dx < 0 && !rtl ? .over : .along
     }
 
     // MARK: - Words
 
-    /// What stands there. [along]: how far along its line a place is.
-    private static func letters(_ w: Found, _ page: PDFPage, _ along: (CGRect) -> Double) -> String {
-        // Marks over letters have places of their own.
-        w.rtl ? ConvertLayout.word(parts(w.text.unicodeScalars.map { String($0) }, w.range?.location, page).map { (text: $0.text, at: $0.box.map(along)) }) : ConvertLayout.plain(w.text)
-    }
-
     /// A word of Hebrew or Arabic, which begins at [from] in the page's text, as PDFKit has put it into order, with lam and alef and the marks as they are read.
     static func mended(_ word: String, _ from: Int, _ page: PDFPage) -> String {
-        let letters = parts(word.unicodeScalars.map { String($0) }, from, page), there = letters.compactMap(\.box)
+        let letters = parts(word, from, page), there = letters.compactMap(\.box)
         guard let first = there.first, let last = there.last else { return ConvertLayout.plain(word) }
         // It can run up the side of the page.
         let isAcross = abs(last.midX - first.midX) >= abs(last.midY - first.midY)

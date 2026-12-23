@@ -307,6 +307,9 @@ do {
     same("damaged data", known(trip), [ReceiptPage(page: 2, receipt: nil)])
 }
 
+// Shops with Arabic names: the system's letters can't be found in a PDF.
+check("a font for Arabic", ReceiptPdf.style.contains("sans-serif") && !ReceiptPdf.style.replacingOccurrences(of: "sans-serif,Geeza Pro", with: "").contains("sans-serif"))
+
 if CommandLine.arguments.count > 2 { try HtmlPage.write(ReceiptPdf.html([english, german]), ReceiptPdf.style, CommandLine.arguments[2]) }
 print("Receipts: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

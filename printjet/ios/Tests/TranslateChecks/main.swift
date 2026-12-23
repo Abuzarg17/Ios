@@ -677,6 +677,9 @@ do {
     same("page 2 on both sides", html.components(separatedBy: "<div class=\"new\"").count, 3)
     check("not translated yet is English", html.contains(#"<p dir="ltr">[Not translated yet]</p>"#))
     check("an Arabic original", TranslateFiles.html(TranslatedText(language: language("en"), pieces: TranslatedText.pieces(["مرحبا"]))).hasSuffix(#"<p dir="rtl">مرحبا</p></div>"#))
+    // The system's Arabic letters can't be found in a PDF.
+    check("Urdu has its own", TranslateFiles.style.contains(":lang(ur){font-family:serif,Noto Nastaliq Urdu"))
+    check("a font for Arabic", TranslateFiles.style.contains("sans-serif") && !TranslateFiles.style.replacingOccurrences(of: "sans-serif,Geeza Pro", with: "").contains("sans-serif"))
     check("a Word file", word.prefix(2) == Data("PK".utf8))
 
     let args = CommandLine.arguments

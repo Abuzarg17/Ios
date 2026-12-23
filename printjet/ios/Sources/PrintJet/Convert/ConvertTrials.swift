@@ -19,11 +19,11 @@ enum ConvertTrials {
         ("Lamp oil", 60, 260, 11, false), ("1", 240, 260, 11, false), ("1,250.00", 400, 260, 11, false),
     ]
 
-    private static func pdf(_ lines: [(text: String, x: CGFloat, y: CGFloat, size: CGFloat, bold: Bool)] = written, in dir: URL) throws -> URL {
+    private static func pdf(_ lines: [(text: String, x: CGFloat, y: CGFloat, size: CGFloat, bold: Bool)] = written, in dir: URL, _ font: String? = nil) throws -> URL {
         let file = dir.appendingPathComponent("made-\(UUID().uuidString).pdf")
         try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).writePDF(to: file) { page in
             page.beginPage()
-            for l in lines { (l.text as NSString).draw(at: CGPoint(x: l.x, y: l.y), withAttributes: [.font: l.bold ? UIFont.boldSystemFont(ofSize: l.size) : .systemFont(ofSize: l.size)]) }
+            for l in lines { (l.text as NSString).draw(at: CGPoint(x: l.x, y: l.y), withAttributes: [.font: font.flatMap { UIFont(name: $0, size: l.size) } ?? (l.bold ? .boldSystemFont(ofSize: l.size) : .systemFont(ofSize: l.size))]) }
         }
         return file
     }
@@ -87,15 +87,57 @@ enum ConvertTrials {
 
     /// Hebrew, and Arabic with letters drawn as one and a telephone number, shown by Unicode's rules or as people read it.
     static func hebrew() async throws {
-        for line in ["שלום לכל הילדים בגן", "سَلامٌ على الأولاد في البيت", "سلام رقم الهاتف 03-1234567 في البيت", "سلام رقم الهاتف \(ConvertLayout.leftMark)03-1234567 في البيت"] {
-            let file = try pdf([(line, 200, 100, 14, false)], in: ToolFolder.new()), made = try Opened(file)
-            let text = ConvertLayout.plain(try made.words()).trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ConvertLayout.leftMark, with: "")
-            try need(text == line.replacingOccurrences(of: ConvertLayout.leftMark, with: ""), "“\(text)” for “\(line)”; PDFKit says “\(made.page.string ?? "")”")
+        /// By Convert, by Get text, and by PDFKit itself, all with the same hyphens and without the sign that nobody sees.
+        func read(_ line: String, _ font: String?) async throws -> (convert: String, text: String, kit: String) {
+            func even(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ConvertLayout.leftMark, with: "").replacingOccurrences(of: "\u{2010}", with: "-") }
+            let file = try pdf([(line, 200, 100, 14, false)], in: ToolFolder.new(), font), made = try Opened(file)
+            return (even(ConvertLayout.plain(try made.words())), even(try await TextReader(file).own(0)?.text ?? ""), made.page.string ?? "")
+        }
+        let marks = "سَلامٌ على الأولاد في البيت", call = "سلام رقم الهاتف 03-1234567 في البيت", shown = "سلام رقم الهاتف \(ConvertLayout.leftMark)03-1234567 في البيت"
+        for (line, font) in [("שלום לכל הילדים בגן", nil), (marks, whole), (call, whole), (shown, whole)] {
+            let wanted = line.replacingOccurrences(of: ConvertLayout.leftMark, with: ""), read = try await read(line, font)
+            try need(read.convert == wanted, "“\(read.convert)” for “\(line)”; PDFKit says “\(read.kit)”")
             // Get text takes the order of the words from PDFKit; here it is about their letters.
             func words(_ s: String) -> [String] { s.split(separator: " ").map(String.init).filter(ConvertLayout.hasRtl).sorted() }
-            let read = try await TextReader(file).own(0)?.text ?? ""
-            try need(words(read) == words(line), "Get text says “\(read)” for “\(line)”; PDFKit says “\(made.page.string ?? "")”")
+            try need(words(read.text) == words(line), "Get text says “\(read.text)” for “\(line)”; PDFKit says “\(read.kit)”")
         }
+        // The system's font draws the dots of most letters as signs of their own, which nobody can read: only the order counts.
+        let own = try await read(call, nil)
+        for (who, text) in [("Convert", own.convert), ("Get text", own.text)] {
+            try need(["سلام", "03-1234567"].allSatisfy(text.split(separator: " ").map(String.init).contains), "\(who), in the system's font: “\(text)”; PDFKit says “\(own.kit)”")
+        }
+    }
+
+    /// A font for Arabic with whole letters.
+    private static let whole = "GeezaPro"
+
+    /// Arabic that PrintJet writes itself can be found and copied, in headings, too.
+    static func arabic() async throws {
+        let dir = ToolFolder.new(), paper = CGSize(width: 595, height: 842), words = ["سلام", "رقم", "الهاتف", "في", "البيت"], line = words.joined(separator: " ")
+        var files: [(name: String, file: URL)] = []
+        func new(_ name: String) -> URL {
+            files.append((name, dir.appendingPathComponent("\(files.count).pdf")))
+            return files[files.count - 1].file
+        }
+        for (name, style) in [("a page", ""), ("Get text", TextFiles.style), ("Translate", TranslateFiles.style), ("Receipts", ReceiptPdf.style)] {
+            try await HtmlPdf.write("<div\(name == "Translate" ? " lang=\"ar\"" : "")><h1 dir=\"auto\">\(line)</h1><p dir=\"auto\">\(line)</p></div>", to: new(name), paper: paper, style: style)
+        }
+        try TextPages.pdf(line + "\n" + line, fontSize: 12, margins: 56, paper: paper).write(to: new("Text"))
+        for face in [PageFont.sans, .serif, .caveat] {
+            try UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: paper)).writePDF(to: new("Edit, \(face.title)")) { page in
+                page.beginPage()
+                for bold in [false, true] {
+                    page.cgContext.translateBy(x: 0, y: 100)
+                    EditLettering.draw(EditWords(text: line, letters: EditLetters(font: face, bold: bold, italic: false, size: 14, colour: .black)), CGSize(width: 400, height: 60))
+                }
+            }
+        }
+        var lost: [String] = []
+        for (name, file) in files {
+            let made = try Opened(file), text = ConvertLayout.plain(try made.words()), found = text.split(whereSeparator: \.isWhitespace).map(String.init)
+            if !words.allSatisfy({ word in found.filter { $0 == word }.count == 2 }) { lost.append("\(name): “\(text)”, in \(TextDrawn(made.page)?.fonts.sorted().joined(separator: ", ") ?? "no font")") }
+        }
+        try need(lost.isEmpty, lost.joined(separator: "; "))
     }
 
     /// A page of each kind into all that it can become.

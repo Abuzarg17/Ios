@@ -47,7 +47,7 @@ enum TextPages {
         paragraph.lineHeightMultiple = 1.2
         paragraph.lineBreakMode = .byWordWrapping
         let storage = NSTextStorage(string: text.replacingOccurrences(of: "\r\n", with: "\n"), attributes: [
-            .font: UIFont.systemFont(ofSize: fontSize),
+            .font: PageFont.system(fontSize),
             .foregroundColor: UIColor.black,
             .paragraphStyle: paragraph,
         ])

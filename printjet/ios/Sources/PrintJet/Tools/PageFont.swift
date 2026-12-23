@@ -54,8 +54,17 @@ enum PageFont: String, CaseIterable, Identifiable, Codable {
     func font(_ size: CGFloat, bold: Bool = false, italic: Bool = false) -> UIFont {
         // A CTFont is a UIFont by another name.
         let font = Self.look(file(bold, italic)).map { CTFontCreateWithFontDescriptor($0, size, nil) as AnyObject } as? UIFont
-        return font ?? .systemFont(ofSize: size, weight: bold ? .bold : .regular)
+        return font ?? Self.system(size, bold: bold)
     }
+
+    /// The system's font for a PDF, with Arabic that can be found and copied.
+    static func system(_ size: CGFloat, bold: Bool = false) -> UIFont {
+        let look = UIFont.systemFont(ofSize: size, weight: bold ? .bold : .regular).fontDescriptor
+        return UIFont(descriptor: look.addingAttributes([.cascadeList: [UIFontDescriptor(name: arabic(bold), size: 0)]]), size: size)
+    }
+
+    /// For what a font lacks: the system's own Arabic letters have their dots apart, as signs that mean nothing. This font has whole ones.
+    private static func arabic(_ bold: Bool) -> String { bold ? "GeezaPro-Bold" : "GeezaPro" }
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var loaded: [String: CTFontDescriptor] = [:]
@@ -65,7 +74,8 @@ enum PageFont: String, CaseIterable, Identifiable, Codable {
         defer { lock.unlock() }
         if let known = loaded[file] { return known }
         guard let url = WordBundle.url(file), let first = (CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor])?.first else { return nil }
-        loaded[file] = first
-        return first
+        let look = CTFontDescriptorCreateCopyWithAttributes(first, [kCTFontCascadeListAttribute: [CTFontDescriptorCreateWithNameAndSize(arabic(file.contains("Bold")) as CFString, 0)]] as CFDictionary)
+        loaded[file] = look
+        return look
     }
 }

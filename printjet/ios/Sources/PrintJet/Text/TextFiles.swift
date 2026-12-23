@@ -79,7 +79,7 @@ enum TextFiles {
         return out
     }
 
-    static let style = "body{font-family:sans-serif;font-size:11pt}p{margin:0 0 3pt}.page+.page{break-before:page;page-break-before:always}"
+    static let style = "body{font-family:sans-serif,Geeza Pro;font-size:11pt}p{margin:0 0 3pt}.page+.page{break-before:page;page-break-before:always}"
         + "table{width:100%;margin:6pt 0;border-collapse:collapse}td{border:1px solid #999;padding:3pt 5pt}"
 
     private static func lines(_ s: String) -> String { s.textLines.map(Markdown.xml).joined(separator: "<br>") }

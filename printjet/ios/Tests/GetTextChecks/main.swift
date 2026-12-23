@@ -550,6 +550,8 @@ do {
     let back = OfficeText.read(file)?.joined(separator: "\n") ?? ""
     check("as Word: \(back)", back.contains("<second> & last") && back.contains("One 1.00") && back.contains("שלום"))
     let html = TextFiles.html(pages)
+    // The system's Arabic letters can't be found in a PDF.
+    check("a font for Arabic", TextFiles.style.contains("sans-serif") && !TextFiles.style.replacingOccurrences(of: "sans-serif,Geeza Pro", with: "").contains("sans-serif"))
     try Data("<!DOCTYPE html><meta charset=utf-8><style>\(TextFiles.style)</style>\(html)".utf8).write(to: folder.appendingPathComponent("text.html"))
     same("a sheet for each page with text", html.components(separatedBy: "class=\"page\"").count - 1, 2)
     check("merged cells", html.contains("rowspan=\"1\" colspan=\"2\">One 1.00</td>") && html.contains("rowspan=\"2\" colspan=\"1\">2.00 3.00</td>"))

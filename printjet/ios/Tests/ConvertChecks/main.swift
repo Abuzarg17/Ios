@@ -375,6 +375,59 @@ same("up its left side, from the bottom", place(.up, CGRect(x: 7, y: 265, width:
 same("down its right side, from the top", place(.down, CGRect(x: 183, y: 5, width: 10, height: 30)), [5, 35, 12, 10])
 same("upside down, from the right lower corner", place(.over, CGRect(x: 165, y: 283, width: 30, height: 10)), [5, 35, 12, 10])
 
+// A line from the right: its words in the order they are read, each in the pieces it is shown in from the right. Signs without
+// width are dots that the font draws apart from their letters, lying over them.
+let dots = ",)\"$\\"
+func laid(_ words: [[String]], over: Bool = false) -> [[ConvertLine.Letter]] {
+    var x = 500.0
+    return words.map { word in
+        defer { x -= 3 }
+        return word.flatMap { piece -> [ConvertLine.Letter] in
+            let isRight = ConvertLayout.hasRtl(piece), wide = 5 * Double(piece.count), from = x
+            if !isRight { x -= wide }
+            return piece.enumerated().map { i, sign in
+                var box = CGRect(x: from - wide + 5 * Double(i), y: 95, width: 5, height: 10)
+                if isRight, dots.contains(sign) { box = CGRect(x: x + 2, y: 93, width: 1, height: 1) } else if isRight {
+                    x -= 5
+                    box.origin.x = x
+                }
+                return (String(sign), over ? CGRect(x: 600 - box.maxX, y: 800 - box.maxY, width: box.width, height: box.height) : box)
+            }
+        }
+    }
+}
+func said(_ line: [[ConvertLine.Letter]]) -> String {
+    let way = ConvertLine(line), size = CGSize(width: 600, height: 800)
+    return way.isMuddled ? "as it is" : made { p in
+        p.words = line.map { letters in
+            let at = way.way.place(letters.reduce(CGRect.null) { $0.union($1.box!) }, size)
+            return ConvertWord(text: way.text(letters, size), left: at.left, right: at.right, middle: 100, size: 10)
+        }
+    }.plain
+}
+let call = [["سلام"], ["رقم"], ["الهاتف"], ["03", "-", "1234567"], ["في"], ["البيت"]], calls = call.map { $0.joined() }.joined(separator: " ")
+let apart = [["سلام"], ["رف,م"], ["الهاں,ف"], ["03", "-", "1234567"], ["ف)ى"], ["الٮ$ٮ\"ں\\"]]
+same("a number shown the other way round doesn't turn its line", said(laid(call)), calls)
+same("nor with dots apart from their letters", said(laid(apart)), apart.map { $0.joined() }.joined(separator: " "))
+same("a number told to stay as it is", said(laid(call.map { $0.count > 1 ? [$0.joined()] : $0 })), calls.replacingOccurrences(of: "03", with: ConvertLayout.leftMark + "03"))
+same("on a page that stands on its head", [said(laid(call, over: true)), said(laid(apart, over: true))], [calls, apart.map { $0.joined() }.joined(separator: " ")])
+same("letters that come as they are seen", said(laid(call).reversed().map { $0.sorted { $0.box!.minX < $1.box!.minX } }), calls)
+var wrong = laid(apart)
+wrong[3] = zip(wrong[3], wrong[3].reversed()).map { (text: $0.text, box: $1.box) }
+same("places that contradict each other leave the line as it is", said(wrong), "as it is")
+wrong = laid(call.map { $0.count > 1 ? [$0.joined()] : $0 })
+wrong[3] = zip(wrong[3], wrong[3].reversed()).map { (text: $0.text, box: $1.box) }
+same("a whole number from the right beside healthy words", said(wrong), "as it is")
+wrong = laid(call.filter { $0.count == 1 }).map { word in word.enumerated().map { (text: $1.text, box: word[$0 ^ 1 < word.count ? $0 ^ 1 : $0].box) } }
+same("letters here and there, too", said(wrong), "as it is")
+func turned(_ line: [[ConvertLine.Letter]], _ way: ConvertWay) -> ConvertLine {
+    ConvertLine(line.map { $0.map { text, box in (text, box.map { way == .up ? CGRect(x: $0.minY, y: 600 - $0.maxX, width: $0.height, height: $0.width) : CGRect(x: 800 - $0.maxY, y: $0.minX, width: $0.height, height: $0.width) }) } })
+}
+same("up and down the side of a page", [turned(laid(call), .up), turned(laid(apart), .down), turned(laid(call.filter { $0.count == 1 }), .up)].map { "\($0.way) \($0.order == .read) \($0.isMuddled)" }, ["up true false", "down true false", "up true false"])
+let garden = "garden".enumerated().map { (text: String($1), box: Optional(CGRect(x: 100 + 5 * Double($0), y: 95, width: 5, height: 10))) }
+same("Western words", [ConvertLine([garden]).way, ConvertLine([zip(garden, garden.reversed()).map { ($0.text, $1.box) }]).way, turned([garden], .up).way, turned([garden], .down).way, ConvertLine([[("a", nil), ("b", nil), ("c", nil)]]).way], [.along, .over, .up, .down, .along])
+same("dots stay with their letters in Get text", ConvertLayout.mended(laid(apart)[2].map { (text: $0.text, at: Double($0.box!.midX)) }), "الهاں,ف")
+
 // MARK: - What Get text knows
 
 extension String { var isBlank: Bool { allSatisfy(\.isWhitespace) } }

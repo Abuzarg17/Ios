@@ -5,7 +5,7 @@ enum ReceiptPdf {
     static let paper = CGSize(width: 595.28, height: 841.89)
 
     static let style = "table{width:100%;table-layout:fixed}td,th{box-sizing:border-box;padding:3pt 0;text-align:start;font-weight:normal}"
-        + "body{font-family:sans-serif}h2{font-size:13pt;margin:14pt 0 4pt;padding-top:10pt;border-top:.5pt solid #999;break-after:avoid}"
+        + "body{font-family:sans-serif,Geeza Pro}h2{font-size:13pt;margin:14pt 0 4pt;padding-top:10pt;border-top:.5pt solid #999;break-after:avoid}"
         + ".receipt+.receipt{break-before:page;page-break-before:always}.receipt>:first-child{border-top:0;padding-top:0;margin-top:0}"
         // Of 174 parts of the width: 80 for the name of a value and 8 between; 24, 8 between and 54 for an item's quantity and price.
         + ".f th{width:50.6%;padding-inline-end:4.6%;color:#444}.u th{color:#444}.u .n{width:18.4%;padding-inline-end:4.6%}.u .p{width:31%}.u td,.u th{padding-inline-end:6pt}"
