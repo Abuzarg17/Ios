@@ -58,6 +58,9 @@ final class ListenScript: Sendable {
     /// The number of the sentence at [place], or of the next one if it is between two; the last one at the end. -1 if there is none.
     func sentence(at place: Int) -> Int { min(Self.first(sentences.count) { sentences[$0].end > place }, sentences.count - 1) }
 
+    /// Where page [number] begins, from 0, or the next one with words on it; the beginning if there is none.
+    func place(ofPage number: Int) -> Int { sentences.first { $0.page >= number }?.start ?? 0 }
+
     /// The beginning of the word at [place]: reading can start there.
     func word(at place: Int) -> Int {
         guard place < count, !sentences.isEmpty else { return count }

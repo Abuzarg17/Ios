@@ -28,13 +28,13 @@ struct ListenView: View {
         .background(Color.page)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
-        .alert(model.wrongPassword ? "Wrong password" : "Enter password", isPresented: shows(model.locked != nil && model.work == nil), presenting: model.locked) { file in
+        .alert(model.wrongPassword ? "Wrong password" : "Enter password", isPresented: shows(model.locked != nil && model.work == nil), presenting: model.locked) { _ in
             SecureField("Password", text: $password)
             Button("Open") {
                 let typed = password
                 password = ""
                 // After the alert has gone: a wrong password shows it again.
-                Task { model.open(file, password: typed) }
+                Task { model.unlock(typed) }
             }
             Button("Cancel", role: .cancel) {
                 password = ""
@@ -50,7 +50,7 @@ struct ListenView: View {
         } message: { Text("There is nothing in this document that can be read aloud.") }
         .sheet(isPresented: $languages) { ListenLanguages(model: model).presentationDetents([.medium, .large]).themedPresentation() }
         .task {
-            if let file = start.files.first { model.open(file) }
+            if let file = start.files.first { model.open(file, at: start.page) }
             start.files = []
         }
         .onAppear { path = nav.path }
@@ -108,7 +108,7 @@ struct ListenView: View {
         let sentence = model.now.flatMap { $0.script === r.current ? $0.sentence : nil }
         // Until there is a text, too: it is the document that was opened.
         if r.paged, asPages || !r.hasText {
-            if let pdf = r.pdf { ListenPdf(pdf: pdf, page: r.part == .text ? sentence?.page : nil) } else { ListenPicture(file: r.file) }
+            if let pdf = r.pdf { ListenPdf(pdf: pdf, page: r.part == .text ? sentence?.page ?? model.first : nil) } else { ListenPicture(file: r.file) }
         } else if let script = r.current {
             ListenWords(script: script, numbered: r.part == .text && r.pages.count > 1, sentence: sentence, follows: $follows) { model.read(from: $0) }
                 .overlay(alignment: .bottom) {

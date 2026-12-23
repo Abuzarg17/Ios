@@ -104,9 +104,11 @@ final class ListenPhoneSound: ListenSound {
     private var watching: [any NSObjectProtocol] = []
     /// One after the other, or the end of one document could silence the next. Giving the sound back can take a while.
     private let line = DispatchQueue(label: "app.printjet.listen.sound", qos: .userInitiated)
+    private var leaving: DispatchWorkItem?
 
     func take() -> Bool {
         watch()
+        leaving?.cancel()
         return line.sync {
             do {
                 // Spoken: the directions of a map pause it instead of talking over it.
@@ -121,8 +123,10 @@ final class ListenPhoneSound: ListenSound {
         if watching.isEmpty { return }
         watching.forEach { NotificationCenter.default.removeObserver($0) }
         watching = []
-        // Music that was playing before may go on.
-        line.async { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        // Music that was playing before may go on. In a moment: the voice has to be silent by then, and between a text and its summary the music would only blip.
+        let work = DispatchWorkItem { @Sendable in try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        leaving = work
+        line.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
     private func watch() {

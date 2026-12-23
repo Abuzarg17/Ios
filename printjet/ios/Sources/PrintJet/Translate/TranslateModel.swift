@@ -47,7 +47,10 @@ final class TranslateModel: ObservableObject {
     private var sources: [Source] = []
     /// The copies of the document's files and the draft; a new one for each document.
     private var dir: URL?
-    private(set) var isSecret = false
+    /// It was private, or had a password, when it was opened.
+    private var isLocked = false
+    /// It can have got a PIN since.
+    var isSecret: Bool { isLocked || !origin.filter(library.tree.isPrivate).isEmpty }
     private var job: Task<Void, Never>?
     /// Counts what [job] does: only the newest may change what shows.
     private var run = 0
@@ -95,8 +98,8 @@ final class TranslateModel: ObservableObject {
         forget()
         guard files.allSatisfy({ Tool.translate.takes.contains($0.kind) }) else { return message = "Only PDFs, pictures, Word, PowerPoint and text files can be translated." }
         if files.count == 1, let doc = files[0].current, let format = TranslateFormat.of(doc.ext), let kept = TranslatedText.kept(in: library.store.side(of: doc)) {
-            desk = .again(kept, from: doc.id, as: format)
-            isSecret = library.tree.isPrivate(doc)
+            desk = .again(kept, from: doc.id, version: doc.changed, as: format)
+            isLocked = library.tree.isPrivate(doc)
             if !isSecret { dir = Self.newFolder() }
             return
         }
@@ -119,6 +122,8 @@ final class TranslateModel: ObservableObject {
                     return
                 }
             }
+            // The tool was left meanwhile, or another document was opened: nothing of this one may show there.
+            try Task.checkCancellation()
             let docs = files.compactMap(\.current)
             let secret = !passwords.isEmpty || docs.contains(where: library.tree.isPrivate)
             var new = TranslateDesk()
@@ -135,7 +140,7 @@ final class TranslateModel: ObservableObject {
                 // Copies: the document may change or go meanwhile, and they are there for the next time.
                 let folder = Self.newFolder()
                 do {
-                    sources = try await aside {
+                    let copies = try await aside {
                         try files.enumerated().map { i, file in
                             // What a photo's name says isn't always known here; what is in it is.
                             let ext = DocKind.of(file.url.pathExtension) == file.kind ? file.url.pathExtension : file.kind.extensions[0]
@@ -144,8 +149,8 @@ final class TranslateModel: ObservableObject {
                             return Source(url: to)
                         }
                     }
-                    // The tool was left meanwhile.
                     try Task.checkCancellation()
+                    sources = copies
                 } catch {
                     try? FileManager.default.removeItem(at: folder)
                     throw error is CancellationError ? error : LibraryError(Library.isFull(error) ? "The iPhone is full. Make some room, then try again." : "This document can't be opened.")
@@ -153,11 +158,14 @@ final class TranslateModel: ObservableObject {
                 dir = folder
             }
             new.sources = sources.map(\.url.lastPathComponent)
-            isSecret = secret
+            isLocked = secret
             desk = new
             keepDraft()
         } then: { [self] in
-            if let to, desk != nil { translate(to) } else if DemoMode.screen?.hasPrefix("tool-translate-") == true, let german = TranslateLanguages.of("de") { translate(german) }
+            if let to, desk != nil { translate(to) } else if DemoMode.screen?.hasPrefix("tool-translate-") == true, let german = TranslateLanguages.of("de") {
+                if DemoMode.screen == "tool-translate-part" { desk?.didRead(TranslateDemo.book) }
+                translate(german)
+            }
         }
     }
 
@@ -342,7 +350,7 @@ final class TranslateModel: ObservableObject {
     }
 
     /// The saved translation that the changed one can take the place of.
-    var replaceable: Doc? { desk?.reopened == true ? origin.first.flatMap { library.tree.isBinned($0) ? nil : $0 } : nil }
+    var replaceable: Doc? { desk?.reopened == true ? origin.first.flatMap { library.tree.isBinned($0) || $0.changed != desk?.version ? nil : $0 } : nil }
 
     /// Writes the translation in a folder of its own under its name.
     private func write(_ format: TranslateFormat) async throws -> URL {
@@ -382,7 +390,7 @@ final class TranslateModel: ObservableObject {
         start { [self] in
             let content = d.content, side = ToolFolder.new(), old = replacing ? replaceable : nil
             defer { try? FileManager.default.removeItem(at: side) }
-            if replacing, old == nil { throw LibraryError("This document is gone. Save it as a new one.") }
+            if replacing, old == nil { throw LibraryError("This document was changed or is gone. Save it as a new one.") }
             // The saved file keeps its type, whatever a new one would be.
             let file = try await write(old.flatMap { TranslateFormat.of($0.ext) } ?? d.format)
             try JSONEncoder().encode(d.shown).write(to: side.appendingPathComponent(TranslatedText.file))
@@ -396,6 +404,7 @@ final class TranslateModel: ObservableObject {
             if let old {
                 guard let new = try library.change({ try $0.replace(old.id, with: file, side: side) }) else { throw LibraryError("This document is gone. Save it as a new one.") }
                 doc = new
+                desk?.version = new.changed
             } else {
                 let folder = try library.place(for: .converted, from: sources)
                 guard let new = try library.change({ try $0.add([NewDoc(file, side: side, take: true)], to: folder, from: sources) }).first else { return }
@@ -444,6 +453,8 @@ final class TranslateModel: ObservableObject {
             try Task.checkCancellation()
             var file = ToolFile(url: to, name: name)
             if isSecret { file.doc = origin.first(where: library.tree.isPrivate) }
+            // It goes when the reader is left.
+            ToolCopies.chosen([file])
             then(file)
         }
     }
@@ -461,6 +472,8 @@ final class TranslateModel: ObservableObject {
 
     /// The tool was opened, by a tile or with documents. What wasn't saved the last time shows again.
     func enter(_ files: [ToolFile]) {
+        // What has got a PIN since it was left doesn't show to whoever opens the tool.
+        if isSecret, !isLocked { forget() }
         if !files.isEmpty { open(files) } else if work == nil, desk?.loss == nil { forget() }
     }
 
@@ -492,7 +505,7 @@ final class TranslateModel: ObservableObject {
         dir = nil
         sources = []
         desk = nil
-        isSecret = false
+        isLocked = false
         waiting = nil
         locked = nil
         message = nil
@@ -575,6 +588,9 @@ final class TranslateModel: ObservableObject {
 
 /// Translates the sample document on the sample screens: no question leaves the simulator.
 private final class TranslateDemo: Claude {
+    /// Too long to translate at once.
+    static let book = (1...90).map { TranslatePiece(page: $0 - 1, text: "Chapter \($0)\n" + String(repeating: "The garden lies behind the house, and in the morning it is still wet. ", count: 40)) }
+
     private static let page = """
     Mietvertrag
 

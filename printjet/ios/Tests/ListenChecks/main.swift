@@ -54,6 +54,8 @@ do {
     same("their paragraphs", s.sentences.map(\.paragraph), [0, 0, 1, 2])
     same("sentences of a paragraph", s.paragraphs.map(\.count), [2, 1, 1])
     same("the text", s.text, "Hello there. How are you?\nFine.\nSecond page.")
+    let gaps = ListenScript(pages: ["One.", "", "Three. More."])
+    same("where a page begins, or the next with words", (0...3).map(gaps.place), [0, 5, 5, 0])
 
     func said(_ t: String) -> [String] { ListenScript(pages: [t]).said }
     same("short forms", said("Ask Dr. Miller about No. 5 today. Then go."), ["Ask Dr. Miller about No. 5 today.", "Then go."])
@@ -251,7 +253,7 @@ final class Stage {
 
 let script = ListenScript(pages: ["The first sentence is here. The second one follows.\n\nA third."])
 
-MainActor.assumeIsolated {
+do {
     do {
         let s = Stage()
         s.play(script)
@@ -383,6 +385,9 @@ MainActor.assumeIsolated {
         same("on at the word", s.voice.waiting[0].text, "sentence is here.")
         s.player.setLanguage("de-DE")
         same("another language", s.voice.used, "de-DE 1.5")
+        s.player.pause()
+        s.player.setLanguage("en-US")
+        check("chosen while it is paused: it shows, and stays silent", s.now.spoken == "en-US" && s.now.status == .paused && s.voice.waiting.isEmpty)
         s.player.load("Other", script, language: "en")
         same("the speed is remembered", s.now.speed, 1.5)
         s.defaults.set(7, forKey: "listen.speed")
@@ -481,6 +486,88 @@ MainActor.assumeIsolated {
         s.player.seek(3)
         s.player.skip(-10)
     }
+}
+
+// MARK: - The model
+
+final class ListenPhoneVoice: ListenVoice {
+    private var heard: (ListenHeard) -> Void = { _ in }
+    let languages = ["en-GB"]
+    func open(_ heard: @escaping @MainActor (ListenHeard) -> Void) {
+        self.heard = heard
+        heard(.ready)
+    }
+    func use(_ language: String, speed: Double) -> String? { "en-GB" }
+    func say(_ piece: Int, _ text: String, now: Bool) { if now { heard(.started(piece)) } }
+    func hush() {}
+}
+
+typealias ListenDemoVoice = ListenPhoneVoice
+
+@MainActor
+final class ListenPhoneSound: ListenSound {
+    weak var player: ListenPlayer?
+    func take() -> Bool { true }
+    func leave() {}
+}
+
+@MainActor
+final class ListenLockScreen {
+    static var title: String?
+    func show(_ playing: ListenPlaying?, for player: ListenPlayer) { Self.title = playing?.title }
+}
+
+/// Enough to tell texts apart.
+enum SHA256 { static func hash(data: Data) -> [UInt8] { Array(data) } }
+
+do {
+    let model = ListenModel(), library = Library.shared
+    defer { try? FileManager.default.removeItem(at: ToolFolder.root) }
+    func file(_ name: String, _ text: String) throws -> URL {
+        let file = ToolFolder.new().appendingPathComponent(name)
+        try Data(text.utf8).write(to: file)
+        return file
+    }
+    let book = try file("Book.pdf", (1...40).map { $0 == 13 ? "" : "This is page \($0) of the book." }.joined(separator: "\n"))
+    var page: Int? { model.now?.sentence.map { $0.page + 1 } }
+
+    model.open(ToolFile(url: book))
+    await Phone.rest()
+    check("from the beginning, ten pages", page == 1 && model.reading?.pages.count == 10 && model.reading?.more == true)
+    model.open(ToolFile(url: book), at: 12)
+    await Phone.rest()
+    check("from the page in view on, which is empty, and ten more", page == 14 && model.reading?.pages.count == 22)
+    model.read(from: 0)
+    model.readAll()
+    await Phone.rest()
+    check("the rest comes behind it, and it goes on where it is", page == 1 && model.reading?.pages.count == 40)
+    model.open(ToolFile(url: book), at: 39)
+    await Phone.rest()
+    check("the last page", page == 40 && model.reading?.more == false)
+
+    Phone.passwords["Book.pdf"] = "open"
+    model.open(ToolFile(url: book), at: 4)
+    await Phone.rest()
+    check("asks for the password", model.locked != nil && model.reading == nil)
+    model.unlock("open")
+    await Phone.rest()
+    check("then the page that was in view", page == 5)
+    same("no name on the Lock Screen", ListenLockScreen.title, "PrintJet")
+
+    // Left while it is being opened.
+    model.open(ToolFile(url: try file("Letter.txt", "Dear all.")))
+    model.close()
+    await Phone.rest()
+    check("nothing begins afterwards", model.reading == nil && model.now == nil && ListenLockScreen.title == nil)
+
+    guard let doc = try library.change({ try $0.add([NewDoc(file("Letter.txt", "Dear all. Goodbye."))]) }).first else { fatalError("not saved") }
+    model.open(ToolFile(doc))
+    await Phone.rest()
+    same("its name on the Lock Screen", ListenLockScreen.title, "Letter")
+    try library.change { _ = try $0.update(doc.id) { $0.lock = ItemLock(pin: "1", face: false) } }
+    model.player.skip(1)
+    same("not once it has a PIN", ListenLockScreen.title, "PrintJet")
+    model.close()
 }
 
 do {

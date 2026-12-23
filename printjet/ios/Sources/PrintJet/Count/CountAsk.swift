@@ -212,7 +212,7 @@ struct CountSearch: Sendable {
     var example: CGSize?
     /// Asks about what is [seen]; at the [last] depth it can't be divided any more.
     var ask: @Sendable (_ seen: CGRect, _ last: Bool) async throws -> Reply
-    var onPart: @Sendable (_ done: Int, _ of: Int) async -> Void = { _, _ in }
+    var onPart: @Sendable (_ done: Int, _ of: Int) -> Void = { _, _ in }
 
     /// The photo can be divided twice, into up to 16 pieces; so many questions are asked at the same time.
     private static let depth = 2, together = 4
@@ -279,9 +279,11 @@ private actor CountProgress {
     private var free: Int
     private var waiting: [CheckedContinuation<Void, Never>] = []
     private var finished = 0, all = 1
-    private let tell: @Sendable (Int, Int) async -> Void
+    /// How far it was when that was last told: more pieces don't put it back.
+    private var told = -1.0
+    private let tell: @Sendable (Int, Int) -> Void
 
-    init(least: CGSize, together: Int, tell: @escaping @Sendable (Int, Int) async -> Void) { (self.least, free, self.tell) = (least, together, tell) }
+    init(least: CGSize, together: Int, tell: @escaping @Sendable (Int, Int) -> Void) { (self.least, free, self.tell) = (least, together, tell) }
 
     func enter() async {
         if free > 0 { free -= 1 } else { await withCheckedContinuation { waiting.append($0) } }
@@ -293,13 +295,21 @@ private actor CountProgress {
         for s in sizes { least = CGSize(width: max(least.width, s.width), height: max(least.height, s.height)) }
     }
 
-    func split(_ more: Int) async {
+    func split(_ more: Int) {
         all += more
-        await tell(finished, all)
+        say()
     }
 
-    func done() async {
+    func done() {
         finished += 1
-        if all > 1 { await tell(finished, all) }
+        if all > 1 { say() }
+    }
+
+    /// Told from in here, without waiting: two pieces that end at the same moment stay in order.
+    private func say() {
+        let part = Double(finished) / Double(all)
+        guard part > told else { return }
+        told = part
+        tell(finished, all)
     }
 }

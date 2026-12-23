@@ -345,6 +345,33 @@ do {
     check("asks before it replaces words of the user", d.replacesEdits)
 }
 
+// Half of a translation into another language waits while the one before it is mended.
+do {
+    var d = desk(["one", "two"])
+    func go(_ to: String, _ most: Int = .max) {
+        d.chosen = language(to)
+        _ = d.start(language(to))
+        run(&d, most)
+        _ = d.settle()
+    }
+    go("fr", 1)
+    d.back()
+    d.editText(1, "three")
+    go("de")
+    check("mended", d.language == language("de") && d.missing + d.outdated == 0)
+    same("the other half is still there, with the new words", d.attempt?.pieces.map(\.both), ["one=ONE", "three=-"])
+    go("es")
+    d.saved(d.content)
+    same("also after a third language", d.loss, .attempt)
+    go("fr")
+    check("finished: nothing waits any more", d.language == language("fr") && d.attempt == nil)
+    go("de", 1)
+    d.aiReads = true
+    d.didRead([TranslatePiece(page: 0, text: "", picture: true)])
+    go("de")
+    check("read by the AI instead", d.language == language("de") && d.readByAI && d.attempt == nil)
+}
+
 // The AI reads the pages itself.
 do {
     var d = desk(["one", "two"])
@@ -415,6 +442,192 @@ do {
     _ = again.settle()
     again.saved(again.content)
     same("saved, but the photos aren't", again.loss, .photos)
+}
+
+// MARK: - The model
+
+/// Where the work of the model waits until a check goes on.
+@MainActor
+final class Gate {
+    private var waiting: CheckedContinuation<Void, Never>?
+    private(set) var isReached = false
+
+    /// The [n]th time from now that the work comes to [place].
+    init(_ place: String, _ n: Int = 1) {
+        var left = n
+        Phone.at = { [unowned self] in
+            guard $0 == place else { return }
+            left -= 1
+            guard left == 0 else { return }
+            isReached = true
+            await withCheckedContinuation { self.waiting = $0 }
+        }
+    }
+
+    func reached() async { while !isReached { await Task.yield() } }
+
+    func open() async {
+        Phone.at = { _ in }
+        waiting?.resume()
+        waiting = nil
+        await Phone.rest()
+    }
+}
+
+/// A file from elsewhere with this text.
+@MainActor
+func chosen(_ name: String, _ text: String) throws -> ToolFile {
+    let file = ToolFolder.new().appendingPathComponent(name)
+    try Data(text.utf8).write(to: file)
+    return ToolFile(url: file)
+}
+
+/// The same in My files.
+@MainActor
+func filed(_ name: String, _ text: String) throws -> Doc { try Library.shared.change { try $0.add([NewDoc(chosen(name, text).url)]) }[0] }
+
+@MainActor
+func lock(_ doc: Doc, _ pin: String?) throws { try Library.shared.change { _ = try $0.update(doc.id) { $0.lock = pin.map { ItemLock(pin: $0, face: false) } } } }
+
+extension TranslateModel {
+    /// Opens [file] and has it translated.
+    func run(_ file: ToolFile, _ to: String = "de") async {
+        open([file])
+        await Phone.rest()
+        translate(language(to))
+        await Phone.rest()
+    }
+}
+
+do {
+    Claude.standIn = FakeAI()
+    let model = TranslateModel.shared, library = Library.shared
+    defer { try? FileManager.default.removeItem(at: ToolFolder.root) }
+
+    // Left while it is being opened.
+    Phone.passwords["secret.pdf"] = "open"
+    model.open([try chosen("secret.pdf", "one")])
+    await Phone.rest()
+    check("asks for the password", model.locked != nil && model.desk == nil)
+    var gate = Gate("aside")
+    model.unlock("open")
+    await gate.reached()
+    model.close()
+    await gate.open()
+    check("nothing of it shows afterwards", model.desk == nil && !model.isSecret)
+
+    // Another document while the first is still being copied.
+    gate = Gate("aside")
+    model.open([try chosen("first.txt", "first")])
+    await gate.reached()
+    let rest = gate
+    model.open([try chosen("second.txt", "second")])
+    await Phone.rest()
+    await rest.open()
+    model.translate(language("de"))
+    await Phone.rest()
+    same("the text of the second", model.desk?.shown.pieces.map(\.both), ["second=SECOND"])
+
+    // Saving is stopped while the file is written.
+    let before = library.tree.docs.count
+    gate = Gate("pdf")
+    var saved: Doc?
+    model.save { saved = $0 }
+    await gate.reached()
+    check("busy", model.busy && model.holdsBack)
+    model.back()
+    check("Back asks", !model.busy && model.leaving)
+    await gate.open()
+    check("nothing was saved", saved == nil && library.tree.docs.count == before && model.desk?.loss == .translation)
+    model.save { saved = $0 }
+    await Phone.rest()
+    check("now it is", saved?.name == "second German" && model.desk?.loss == nil && !model.leaving)
+    model.forget()
+
+    // A saved one opened again takes its own place, but not that of what another tool made of it.
+    guard let doc = saved else { fatalError("not saved") }
+    model.enter([ToolFile(doc)])
+    check("both texts are there again", model.desk?.shown.pieces.map(\.both) == ["second=SECOND"] && model.replaceable?.id == doc.id)
+    model.desk?.editTranslation(0, "Zweite")
+    model.save(replacing: true) { saved = $0 }
+    await Phone.rest()
+    check("replaced", saved?.id == doc.id && TranslatedText.kept(in: library.store.side(of: doc))?.pieces[0].translation == "Zweite")
+    model.desk?.editTranslation(0, "Die zweite")
+    same("and again", model.replaceable?.id, doc.id)
+    try library.change { _ = try $0.replace(doc.id, with: chosen("signed.pdf", "signed").url) }
+    check("signed meanwhile: only as a new file", model.replaceable == nil && model.desk?.loss == .translation)
+    model.forget()
+
+    // Photos taken for it.
+    let photo = try chosen("Photo.jpg", "x")
+    model.open([photo])
+    await Phone.rest()
+    model.readWithAI()
+    model.translate(language("de"))
+    await Phone.rest()
+    same("read by the AI", model.desk?.shown.pieces.map(\.both), ["read=READ"])
+    var left = 0
+    let all = library.tree.docs.filter { !$0.isFolder }.count
+    func files() -> Int { library.tree.docs.filter { !$0.isFolder }.count - all }
+    // The file, then the photos.
+    gate = Gate("aside", 2)
+    model.save { _ in left += 1 }
+    await gate.reached()
+    model.cancel()
+    await gate.open()
+    check("stopped at the photos: the translation is saved, and they aren't", files() == 1 && model.desk?.loss == .photos && left == 0)
+    gate = Gate("aside")
+    model.keepPhotos { left += 1 }
+    await gate.reached()
+    model.close()
+    check("left while they are written: they aren't given up", model.desk?.loss == .photos)
+    await gate.open()
+    check("nor written", files() == 1 && left == 0)
+    model.keepPhotos { left += 1 }
+    await Phone.rest()
+    check("kept", files() == 2 && left == 1 && model.desk?.loss == nil)
+
+    // Another document waits until the last one is saved.
+    await model.run(try chosen("last.txt", "last"))
+    model.open([try chosen("next.txt", "next")])
+    check("asks first", model.next != nil && model.desk?.shown.name == "last")
+    model.save { _ in left += 1 }
+    await Phone.rest()
+    check("saved, then opened", files() == 3 && left == 1 && model.desk?.shown.name == "next" && model.next == nil)
+    model.forget()
+
+    // A document with a PIN.
+    let secret = try filed("Will.txt", "the original")
+    try lock(secret, "1")
+    await model.run(ToolFile(secret))
+    check("private", model.isSecret && model.desk?.loss == .translation)
+    var aloud: ToolFile?
+    model.listen(original: false) { aloud = $0 }
+    await Phone.rest()
+    same("its translation is read aloud, not the document", try aloud.map { try String(contentsOf: $0.now, encoding: .utf8) }, "THE ORIGINAL")
+    check("without its name, and as private as it is", aloud?.name == "Translation" && aloud?.doc?.id == secret.id)
+    check("and the text goes afterwards", aloud.map { ToolCopies.noted.contains($0.url) } == true)
+    let drafts = ToolFolder.root.appendingPathComponent("Translate")
+    func kept() -> [String] { (FileManager.default.subpaths(atPath: drafts.path) ?? []).filter { $0.contains("/") } }
+    model.keepDraft(now: true)
+    await Phone.rest()
+    same("nothing of it is on the disk", kept(), [])
+    model.close()
+    check("nothing stays", model.desk == nil)
+
+    // It gets one after the tool was left with something unsaved.
+    let open = try filed("Letter.txt", "dear")
+    await model.run(ToolFile(open))
+    model.keepDraft(now: true)
+    model.close()
+    await Phone.rest()
+    check("found here again", model.desk?.loss == .translation && kept().contains { $0.hasSuffix("draft.json") })
+    model.enter([])
+    check("still", model.desk != nil)
+    try lock(open, "1")
+    model.enter([])
+    await Phone.rest()
+    check("not without the PIN", model.desk == nil && kept().isEmpty)
 }
 
 // MARK: - The files

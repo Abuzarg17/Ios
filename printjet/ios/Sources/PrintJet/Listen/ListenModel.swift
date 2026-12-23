@@ -28,7 +28,7 @@ struct ListenReading {
     /// By the user, if the one found was wrong.
     var chosen: String?
     var summary: ListenScript?
-    /// Where the full text was when the summary was asked for.
+    /// Where the full text begins, or was when the summary was asked for.
     var place = 0
 
     var paged: Bool { pdf != nil || file.kind == .picture }
@@ -41,7 +41,7 @@ struct ListenReading {
 /**
  Read aloud: opens a document, gets its text or has a summary written, and gives it to the
  [ListenPlayer]. It takes the first 10 pages, or 12,000 characters of a file without pages; the
- rest when asked ([readAll]).
+ rest when asked ([readAll]). Opened at a later page, it takes 10 more from there.
  */
 @MainActor
 final class ListenModel: ObservableObject {
@@ -54,6 +54,8 @@ final class ListenModel: ObservableObject {
     @Published private(set) var wrongPassword = false
     /// There is nothing to read in the document.
     @Published var empty = false
+    /// The page that was in view when the document was opened, from 0: reading begins there.
+    private(set) var first = 0
 
     let player: ListenPlayer
     private let sound = ListenPhoneSound()
@@ -79,30 +81,39 @@ final class ListenModel: ObservableObject {
         player.onChange = { [weak self] in
             guard let self else { return }
             now = $0
-            lockScreen.show($0, for: player)
+            // The document may have got a PIN since it was opened.
+            var shown = $0
+            if let reading { shown?.title = lockScreenName(reading) }
+            lockScreen.show(shown, for: player)
         }
     }
 
     // MARK: - Opening
 
-    func open(_ file: ToolFile, password: String = "") {
+    func open(_ file: ToolFile, password: String = "", at page: Int = 0) {
         close()
+        first = page
         guard Tool.listen.takes.contains(file.kind) else { return message = "PrintJet can't read this kind of file aloud. Choose a PDF, a picture, a Word file or a text file." }
         start(.opening) { [self] in
             var r = ListenReading(file: file, password: password)
             if file.kind == .pdf {
                 do { r.pdf = try await aside { try PdfFile.open(file.url, password: password) } } catch let needs as LockedPdf {
+                    try Task.checkCancellation()
                     locked = file
                     wrongPassword = needs.wrong
                     return
                 }
             }
+            // The reader was left meanwhile.
+            try Task.checkCancellation()
             if DemoMode.screen == "tool-listen-summary" { r.part = .summary }
             reading = r
             kept = keptBefore()
             try await begin()
         }
     }
+
+    func unlock(_ password: String) { if let file = locked { open(file, password: password, at: first) } }
 
     func skipLocked() { locked = nil }
 
@@ -129,7 +140,7 @@ final class ListenModel: ObservableObject {
         if r.pdf != nil {
             let file = r.file.now
             let doc = try await aside { try PdfFile.open(file, password: r.password) }
-            pages = try await ListenPages.read(doc, most: all ? .max : Self.mostPages, known: kept.pages) { [weak self] done, of in
+            pages = try await ListenPages.read(doc, most: all ? .max : first + Self.mostPages, known: kept.pages) { [weak self] done, of in
                 if self?.work != nil { self?.work = .recognising(done * 100 / of) }
             } found: { [weak self] page, text in
                 // Whoever stops here doesn't wait for this page the next time. It may be empty: then nothing is there.
@@ -151,6 +162,8 @@ final class ListenModel: ObservableObject {
         reading?.language = language ?? Locale.preferredLanguages.first ?? "en"
         reading?.script = script
         reading?.summary = nil
+        // The rest comes behind what is read already.
+        if !r.hasText { reading?.place = script.place(ofPage: first) }
         empty = script.sentences.isEmpty
     }
 

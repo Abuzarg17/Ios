@@ -6,8 +6,8 @@ final class ToolCopies: ObservableObject {
     private static var claims = ToolClaims()
     private var files: [URL] = []
 
-    /// Notes that [files] were chosen with PickFiles; documents of My files are no copies.
-    static func chosen(_ files: [ToolFile]) { claims.chosen(files.filter { $0.doc == nil }.map(\.url)) }
+    /// Notes that [files] were chosen with PickFiles, or made by one tool for the next; documents of My files are no copies.
+    static func chosen(_ files: [ToolFile]) { claims.chosen(files.filter { $0.doc == nil || ToolFolder.holds($0.url) }.map(\.url)) }
 
     func claim(_ files: [ToolFile]) { claim(files.map(\.url)) }
 

@@ -7,6 +7,7 @@ import UIKit
 enum SpeakTrials {
     static let all: [(String, @MainActor () async throws -> Void)] = [
         ("a tap finds its sentence, from the left and the right", taps),
+        ("the pages begin at the one that is read", begins),
         ("only pages without text are recognised, and only once", pages),
         ("the iPhone has a voice for English", voices),
         ("a translation becomes a PDF, a Word file and a text", files),
@@ -28,9 +29,26 @@ enum SpeakTrials {
             let letter = view.frame(of: NSRange(location: range.location, length: 1)), found = view.sentence(at: CGPoint(x: letter.midX, y: letter.midY))
             try need(found == sentence, "“\(script.words(sentence.start, sentence.end))” at \(Int(letter.midX)), \(Int(letter.midY)) gives “\(found.map { script.words($0.start, $0.end) } ?? "nothing")”")
         }
+        let number = view.frame(of: (view.text as NSString).range(of: "Page 2"))
+        try need(view.sentence(at: CGPoint(x: number.midX, y: number.midY))?.page == 1, "a tap on “Page 2” isn't on that page")
         let last = view.frame(of: view.range(script.sentences[script.sentences.count - 1]) ?? NSRange())
         try need(last.maxX > 300, "Arabic isn't at the right: \(Int(last.minX)) to \(Int(last.maxX))")
         try need(view.sentence(at: CGPoint(x: 200, y: 5000)) == script.sentences.last, "below the text isn't the last sentence")
+    }
+
+    private static func begins() async throws {
+        let doc = try PdfFile.open(file("five.pdf", DemoFiles.page((1...5).map { ("Page \($0)", ["Some words."]) })))
+        guard let fourth = doc.page(at: 3), let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first else { throw LibraryError("no page or no window") }
+        let view = ListenPdfView()
+        view.displayMode = .singlePageContinuous
+        view.autoScales = true
+        view.document = doc
+        view.show(fourth)
+        window.insertSubview(view, at: 0)
+        defer { view.removeFromSuperview() }
+        view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        try await Task.sleep(for: .seconds(0.5))
+        try need(view.currentPage == fourth, "it shows page \(view.currentPage.map { doc.index(for: $0) + 1 } ?? 0)")
     }
 
     private static func pages() async throws {

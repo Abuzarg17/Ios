@@ -412,6 +412,10 @@ private struct TranslateResult: View {
             try? await Task.sleep(for: .seconds(2))
             copied = false
         }
+        .task {
+            guard DemoMode.screen == "tool-translate-edit", (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+            editing = 0
+        }
         .replacesEdits($sure) { again() }
         .sheet(item: Binding(get: { editing.map(TranslateEditing.init) }, set: { editing = $0?.id })) { TranslateEditor(model: model, i: $0.id, original: original).themedPresentation() }
         .sheet(item: $sharing) { ScanShareSheet(items: $0.urls).ignoresSafeArea().presentationDetents([.medium, .large]) }
@@ -480,7 +484,7 @@ private struct TranslateResult: View {
                 Button { model.make { file, _ in sharing = MadeFiles(urls: [file]) } } label: { Image(systemName: "square.and.arrow.up").frame(minHeight: 24) }
                     .secondaryActionStyle()
                     .accessibilityLabel("Share")
-                Button { model.make { file, _ in WebText.shared.handle(file, state: state, secret: Locks.shared.showsPrivate ? true : nil, made: true) } } label: { Image(systemName: "printer").frame(minHeight: 24) }
+                Button { model.make { file, _ in WebText.shared.handle(file, state: state, secret: model.isSecret || Locks.shared.showsPrivate ? true : nil, made: true) } } label: { Image(systemName: "printer").frame(minHeight: 24) }
                     .secondaryActionStyle()
                     .accessibilityLabel("Print")
                 Menu {

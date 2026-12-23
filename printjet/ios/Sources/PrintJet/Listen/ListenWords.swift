@@ -169,7 +169,10 @@ final class ListenTextView: UITextView {
     func sentence(at: CGPoint) -> ListenSentence? {
         guard let script, !starts.isEmpty else { return nil }
         let place = layoutManager.characterIndex(for: CGPoint(x: at.x - textContainerInset.left, y: at.y - textContainerInset.top), in: textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
-        let paragraph = max(0, (starts.firstIndex { $0 > place } ?? starts.count) - 1), sentences = script.paragraphs[paragraph]
+        var paragraph = max(0, (starts.firstIndex { $0 > place } ?? starts.count) - 1)
+        // Between two paragraphs stands only the number of the next one's page.
+        if place > starts[paragraph] + words(of: paragraph).utf16.count, paragraph + 1 < starts.count { paragraph += 1 }
+        let sentences = script.paragraphs[paragraph]
         // Beside the last word is still this paragraph.
         let inText = min(sentences[0].start + max(0, place - starts[paragraph]), sentences[sentences.count - 1].end - 1)
         return script.sentences[script.sentence(at: inText)]
@@ -230,8 +233,8 @@ struct ListenPdf: UIViewRepresentable {
     var pdf: PDFDocument
     var page: Int?
 
-    func makeUIView(context: Context) -> PDFView {
-        let view = PDFView()
+    func makeUIView(context: Context) -> ListenPdfView {
+        let view = ListenPdfView()
         view.displayMode = .singlePageContinuous
         view.autoScales = true
         view.backgroundColor = .clear
@@ -239,16 +242,38 @@ struct ListenPdf: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: PDFView, context: Context) {
+    func updateUIView(_ view: ListenPdfView, context: Context) {
         guard let page, page != context.coordinator.page else { return }
         context.coordinator.page = page
-        // Not under the fingers of somebody who looks at something closely.
-        if view.scaleFactor <= view.scaleFactorForSizeToFit * 1.05, let there = pdf.page(at: page) { view.go(to: there) }
+        if let there = pdf.page(at: page) { view.show(there) }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator { var page: Int? }
+}
+
+final class ListenPdfView: PDFView {
+    /// The page to begin at: PDFKit goes nowhere before it knows how large the view is.
+    private var first: PDFPage?
+    private var isLaidOut = false
+
+    func show(_ page: PDFPage) {
+        // Not under the fingers of somebody who looks at something closely.
+        if !isLaidOut { first = page } else if scaleFactor <= scaleFactorForSizeToFit * 1.05 { go(to: page) }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !isLaidOut, bounds.width > 0 else { return }
+        // After PDFKit has laid out its pages.
+        Task { @MainActor [weak self] in
+            guard let self, !isLaidOut else { return }
+            isLaidOut = true
+            if let first { go(to: first) }
+            first = nil
+        }
+    }
 }
 
 /// A picture that is read, to enlarge with two fingers.

@@ -211,6 +211,8 @@ final class ListenPlayer {
         change {
             $0.language = language
             $0.problem = nil
+            // While it is paused no voice is asked.
+            if languages.contains(language) { $0.spoken = language }
         }
         if now?.isOn == true, ready { speak() }
     }

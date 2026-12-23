@@ -143,6 +143,15 @@ part("rest") {
         let parts = Seer(grid(14, 11, 150, 150))
         _ = try? await parts.count(photo)
         later("the parts are told: \(parts.parts)", parts.parts.first == "0/4" && parts.parts.last == "4/4")
+        // Many at once, and pieces that are split again: it only goes on.
+        var back = 0
+        for _ in 0..<40 {
+            let many = Seer(grid(36, 25, 80, 80))
+            _ = try? await many.count(photo)
+            let far = many.parts.map { p in p.split(separator: "/").compactMap { Double($0) } }.map { $0[0] / $0[1] }
+            if far.last != 1 || !zip(far, far.dropFirst()).allSatisfy({ $0 < $1 }) { back += 1 }
+        }
+        later("never backwards: \(back) of 40 counts", back == 0)
         let slow = Task { try await Seer(grid(36, 25, 80, 80)).count(photo) }
         try? await Task.sleep(nanoseconds: 5_000_000)
         slow.cancel()
