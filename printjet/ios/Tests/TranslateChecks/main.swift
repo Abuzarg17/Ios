@@ -613,6 +613,7 @@ do {
     try lock(secret, "1")
     await model.run(ToolFile(secret))
     check("private", model.isSecret && model.desk?.loss == .translation)
+    check("a print of it knows whose PIN it needs", model.printOrigin?.isPrivate == true && model.printOrigin?.docs.count == 1)
     var aloud: ToolFile?
     model.listen(original: false) { aloud = $0 }
     await Phone.rest()

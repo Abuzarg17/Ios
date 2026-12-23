@@ -52,7 +52,7 @@ final class TranslateModel: ObservableObject {
     /// It can have got a PIN since.
     var isSecret: Bool { isLocked || !origin.filter(library.tree.isPrivate).isEmpty }
     /// For a print of it, if it is private.
-    var printOrigin: PrintOrigin? { isSecret ? PrintOrigin(docs: library.origin(of: origin).docs, isPrivate: true) : nil }
+    var printOrigin: PrintOrigin? { isSecret ? PrintOrigin(docs: origin.filter(library.tree.isPrivate).map(\.id), isPrivate: true) : nil }
     private var job: Task<Void, Never>?
     /// Counts what [job] does: only the newest may change what shows.
     private var run = 0

@@ -9,11 +9,12 @@ enum FileQuestion {
     case remind(Doc)
 
     /// Whose PINs it needs; with [inside] also those of what is in them.
-    fileprivate var needs: (docs: [Doc], inside: Bool) {
+    @MainActor fileprivate var needs: (docs: [Doc], inside: Bool) {
         switch self {
         case .newFolder: ([], false)
         case .rename(let doc), .remind(let doc): ([doc], false)
-        case .move(let docs, _), .delete(let docs): (docs, true)
+        case .move(let docs, _): (docs, true)
+        case .delete(let docs): (FilePrefs.bin ? docs : Library.shared.tree.whole(docs), true)
         }
     }
 }

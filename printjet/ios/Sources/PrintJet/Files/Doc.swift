@@ -169,6 +169,17 @@ struct DocTree {
         children(folder).flatMap { $0.isFolder ? [$0] + under($0.id) : [$0] }
     }
 
+    /// [docs] with everything that goes when they are deleted for good: what was binned out of a folder earlier is still in it.
+    func whole(_ docs: [Doc]) -> [Doc] {
+        var seen: Set<String> = [], out: [Doc] = [], next = docs
+        while !next.isEmpty {
+            next = next.filter { seen.insert($0.id).inserted }
+            out += next
+            next = next.flatMap { $0.isFolder ? all(in: $0.id) : [] }
+        }
+        return out
+    }
+
     /// [docs] without those that lie in another one of them: with its folder, a document is there already.
     func outermost(_ docs: [Doc]) -> [Doc] {
         let folders = Set(docs.filter(\.isFolder).map(\.id))

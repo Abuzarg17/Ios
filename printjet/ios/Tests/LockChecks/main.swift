@@ -133,6 +133,16 @@ do {
     try l.bin([safe.id])
     same("a binned one counts as in the Safe", asks([safe]), [LibraryStore.safe])
 
+    // Deleted for good, a folder takes along what was binned out of it before.
+    let old = try l.addFolder("Old"), gone = try l.add([NewDoc(try made("Gone.txt"))], to: old.id)[0]
+    try l.update(gone.id) { $0.lock = lock("gone") }
+    try l.bin([gone.id])
+    same("the binned one alone doesn't count", asks([l.tree[old.id]!], inside: true), [])
+    same("but it goes with the folder", asks(l.tree.whole([l.tree[old.id]!]), inside: true), ["gone"])
+    same("each once, and all of it", l.tree.whole([old, gone, open]).map(\.id).sorted(), [old.id, gone.id, open.id].sorted())
+    try l.delete([old.id])
+    check("that is so", l.tree[gone.id] == nil)
+
     // Side 2 of a print, or the print screen, after PrintJet was left.
     func pin(_ ids: [String], hasSafe: Bool = true) -> PrintPin { PrintPin.of(ids, l.tree, hasSafe: hasSafe) }
     same("a print from a locked document", pin([deep.id]), .pins)

@@ -12,5 +12,5 @@ t=$s/Translate
 { echo "import Foundation"; grep -v "^import " $t/TranslateModel.swift; sed -n '/^struct ToolFile:/,/^}/p' $s/Tools/ToolFile.swift; } > "$out-model.swift"
 swiftc -swift-version 5 -o "$out" $t/TranslateLanguages.swift $t/TranslatedText.swift $t/Translator.swift $t/TranslateDesk.swift $t/TranslateFiles.swift \
   $s/AI/JSON.swift $s/AI/Claude.swift $s/AI/Markdown.swift $s/Word/DocxWriter.swift $s/Files/Doc.swift $s/Files/LibraryStore.swift \
-  $s/Files/DocNames.swift $s/Tools/Tool.swift $s/AI/AskTask.swift $s/Remind/ScanDates.swift "$out-model.swift" Tests/SpeakPhone.swift Tests/TranslateChecks/main.swift
+  $s/Files/DocNames.swift $s/Tools/Tool.swift $s/AI/AskTask.swift $s/Remind/ScanDates.swift $s/PrintOrigin.swift "$out-model.swift" Tests/SpeakPhone.swift Tests/TranslateChecks/main.swift
 "$out" "$@"

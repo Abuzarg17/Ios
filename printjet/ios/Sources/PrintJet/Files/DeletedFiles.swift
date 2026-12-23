@@ -66,7 +66,7 @@ final class DeletedFiles: ObservableObject {
 
     /// Out of the bin, after the PINs of [docs] and of what they hold. [then]: once they are gone.
     static func deleteForGood(_ docs: [Doc], _ then: @escaping @MainActor () -> Void = {}) {
-        Locks.shared.ask(docs) {
+        Locks.shared.ask(Library.shared.tree.whole(docs)) {
             Library.shared.delete(docs, forGood: true)
             then()
         }
