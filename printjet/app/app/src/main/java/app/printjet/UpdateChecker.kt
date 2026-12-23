@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import app.printjet.ai.Claude
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import org.json.JSONObject
@@ -77,20 +78,27 @@ object UpdateChecker {
         )
     }
 
-    /** Blocking. Downloads the APK into the app cache, reporting percent done. */
+    private fun folder(context: Context) = File(context.cacheDir, "updates")
+
+    /** Blocking. Downloads the APK into the app cache, reporting percent done. One that is there already is taken as it is. */
     fun download(context: Context, info: UpdateInfo, onProgress: (Int) -> Unit): File {
-        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val dir = folder(context).apply { mkdirs() }
+        val out = File(dir, "printjet-${info.versionName}-${info.versionCode}.apk")
+        if (out.exists()) return out
         dir.listFiles()?.forEach { it.delete() }
-        val out = File(dir, "printjet-${info.versionName}.apk")
+        // Under another name until it is whole.
+        val part = File(dir, "${out.name}.part")
         val conn = URL(info.apkUrl).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 10_000
             conn.readTimeout = 30_000
+            // As it is: the length wouldn't be known otherwise.
+            conn.setRequestProperty("Accept-Encoding", "identity")
             val total = conn.contentLengthLong
+            var done = 0L
             conn.inputStream.use { input ->
-                out.outputStream().use { output ->
+                part.outputStream().use { output ->
                     val buf = ByteArray(64 * 1024)
-                    var done = 0L
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
@@ -100,10 +108,19 @@ object UpdateChecker {
                     }
                 }
             }
+            if (total > 0 && done != total) throw IOException("the connection broke off")
         } finally {
             conn.disconnect()
         }
+        // The login page of a Wi-Fi also answers.
+        if (part.inputStream().use { it.read() != 'P'.code || it.read() != 'K'.code }) throw IOException("something else came. Does this Wi-Fi want you to log in?")
+        if (!part.renameTo(out)) throw IOException("the file couldn't be kept")
         return out
+    }
+
+    /** Deletes what was downloaded: it is installed, or can't be. */
+    fun forget(context: Context) {
+        folder(context).listFiles()?.forEach { it.delete() }
     }
 
     /** Android 8+ requires the user to allow installs from PrintJet once. */
@@ -118,15 +135,19 @@ object UpdateChecker {
     /**
      * Installs [apk] over this app with a PackageInstaller session. On Android 12+ no prompt is
      * shown when PrintJet installed the current version itself (it is the installer of record);
-     * otherwise Android asks once, and [UpdateReceiver] shows that screen.
+     * otherwise Android asks once, and [UpdateReceiver] shows that screen. [onSession] gets the
+     * session's number before any answer about it can come.
      */
-    fun installSession(context: Context, apk: File) {
+    fun installSession(context: Context, apk: File, onSession: (Int) -> Unit = {}) {
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
             if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
         val id = installer.createSession(params)
+        onSession(id)
+        // Earlier ones, which wait for an answer that nobody gave.
+        runCatching { installer.mySessions.filter { it.sessionId != id }.forEach { runCatching { installer.abandonSession(it.sessionId) } } }
         installer.openSession(id).use { session ->
             session.openWrite("printjet.apk", 0, apk.length()).use { out ->
                 apk.inputStream().use { it.copyTo(out) }

@@ -23,13 +23,16 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         handle(applicationContext, UpdateChecker.check(BuildConfig.VERSION_CODE)) { info ->
-            UpdateChecker.installSession(applicationContext, UpdateChecker.download(applicationContext, info) {})
+            UpdateInstall.quietly(applicationContext, info) { isUsed }
         }
     }
 
     companion object {
         private const val TAG = "PrintJet"
         private const val NAME = "printjet-auto-update"
+
+        /** Installing closes PrintJet. */
+        private val isUsed get() = UpdateChecker.foreground || UpdateInstall.isBusy || PrintRunner.busy || PrintJobs.running || Conversions.running
 
         /** What to do about [found]; [install] downloads and installs it, and throws when that fails. */
         internal fun handle(ctx: Context, found: UpdateCheck, install: (UpdateInfo) -> Unit): Result {
@@ -38,6 +41,7 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 // Maybe installed by hand since: nothing is waiting any more.
                 UpdateCheck.UpToDate -> {
                     UpdateNotifications.cancelReady(ctx)
+                    UpdateChecker.forget(ctx)
                     return Result.success()
                 }
                 is UpdateCheck.Newer -> found.info
@@ -53,7 +57,7 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     UpdateChecker.recordResult(ctx, "Version ${info.versionName} is available. Tap Update on Home to allow installing it.")
                     UpdateNotifications.ready(ctx, info)
                 }
-                UpdateChecker.foreground || PrintRunner.busy || PrintJobs.running || Conversions.running -> {
+                isUsed -> {
                     Log.i(TAG, "auto-update: ${info.versionName} available, waiting until PrintJet is idle")
                     return Result.retry()
                 }

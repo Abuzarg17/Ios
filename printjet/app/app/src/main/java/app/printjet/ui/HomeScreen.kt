@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -59,19 +60,22 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.printjet.AppModel
 import app.printjet.DiscoveredPrinter
@@ -85,7 +89,8 @@ import app.printjet.PrinterAlerts
 import app.printjet.Readiness
 import app.printjet.UpdateChecker
 import app.printjet.UpdateInfo
-import app.printjet.UpdateNotifications
+import app.printjet.UpdateInstall
+import app.printjet.UpdateStep
 import app.printjet.eco.Eco
 import app.printjet.eco.EcoScreen
 import app.printjet.eco.LevelNews
@@ -94,9 +99,6 @@ import app.printjet.eco.PaperTipScreen
 import app.printjet.eco.number
 import app.printjet.eco.shortNumber
 import app.printjet.files.Kind
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** The pages that open over Home, inside its tab. */
 enum class HomePage { TOOLS, ECO, PAPER }
@@ -573,9 +575,16 @@ private fun IconBadgeText(text: String) {
 @Composable
 private fun UpdateCard(info: UpdateInfo) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var progress by remember { mutableStateOf<Int?>(null) }
-    var problem by remember { mutableStateOf<String?>(null) }
+    val step by UpdateInstall.step.collectAsState()
+    /** Android's switch for installs was opened: go on when the user comes back with it on. */
+    var allowing by rememberSaveable { mutableStateOf(false) }
+    LifecycleResumeEffect(allowing) {
+        if (allowing && UpdateChecker.canInstall(context)) {
+            allowing = false
+            UpdateInstall.start(context, info)
+        }
+        onPauseOrDispose {}
+    }
     Panel {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.Top) {
             IconBadge(Icons.Outlined.SystemUpdate, size = 40.dp)
@@ -583,7 +592,7 @@ private fun UpdateCard(info: UpdateInfo) {
             Column(Modifier.weight(1f)) {
                 Text("Update available · ${info.versionName}", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "PrintJet installs updates by itself when you're not using it. Tap Update to install now; the app will restart.",
+                    "PrintJet installs updates by itself when you're not using it. Tap Update to install now. PrintJet closes for that; open it again afterwards.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 4.dp)
@@ -593,34 +602,36 @@ private fun UpdateCard(info: UpdateInfo) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                problem?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 6.dp))
+                when (val now = step) {
+                    UpdateStep.Installing -> "Downloaded. Android is installing it now, which can take a minute. PrintJet closes when it's done; then open it again."
+                    UpdateStep.Asking -> "Android asks whether to install the update. If you don't see its question, tap Update."
+                    is UpdateStep.Failed -> now.why
+                    else -> if (allowing) "Allow PrintJet to install apps on the screen that opened. The update starts when you come back." else null
+                }?.let {
+                    Text(
+                        it, style = MaterialTheme.typography.bodySmall,
+                        color = if (step is UpdateStep.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(top = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }
+                    )
                 }
                 Spacer(Modifier.height(10.dp))
                 FilledTonalButton(
                     onClick = {
-                        if (!UpdateChecker.canInstall(context)) {
-                            problem = "Allow PrintJet to install apps on the screen that opened, then tap Update again."
-                            runCatching { UpdateChecker.openInstallPermission(context) }
-                            return@FilledTonalButton
-                        }
-                        problem = null
-                        progress = 0
-                        scope.launch {
-                            try {
-                                val apk = withContext(Dispatchers.IO) { UpdateChecker.download(context, info) { p -> progress = p } }
-                                progress = null
-                                UpdateChecker.setInstalling(context, info)
-                                UpdateNotifications.cancelReady(context)
-                                UpdateChecker.installSession(context, apk)
-                            } catch (e: Exception) {
-                                progress = null
-                                problem = "Download failed: ${e.message ?: e.javaClass.simpleName}."
-                            }
-                        }
+                        allowing = !UpdateChecker.canInstall(context)
+                        if (allowing) runCatching { UpdateChecker.openInstallPermission(context) } else UpdateInstall.start(context, info)
                     },
-                    enabled = progress == null
-                ) { Text(progress?.let { "Downloading $it%" } ?: "Update") }
+                    enabled = step !is UpdateStep.Downloading && step != UpdateStep.Installing
+                ) {
+                    when (val now = step) {
+                        is UpdateStep.Downloading -> Text("Downloading ${now.percent}%")
+                        UpdateStep.Installing -> {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Installing…")
+                        }
+                        else -> Text("Update")
+                    }
+                }
             }
         }
     }

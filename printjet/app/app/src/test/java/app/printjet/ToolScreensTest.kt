@@ -179,7 +179,7 @@ class ToolScreensTest {
                     ScanScreen(model, scan, startInCopy = true, onBack = {}, onPrinters = {}, onPrintFile = {})
                 }
             }
-            rule.waitUntil(5_000) { scan.state.value is ScannerState.Ready }
+            rule.until { scan.state.value is ScannerState.Ready }
             val copyButton = hasText("Copy") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
             rule.onNode(copyButton).performClick()
             rule.waitForIdle()
