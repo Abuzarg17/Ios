@@ -191,7 +191,7 @@ struct DocToolsMenu: View {
     var doc: Doc
 
     var body: some View {
-        let tools = Tool.on([doc.kind])
+        let tools = Tool.on(doc)
         if !tools.isEmpty {
             Menu {
                 ForEach(tools) { tool in Button { nav.open(tool, [ToolFile(doc)]) } label: { Label(tool.title, systemImage: tool.symbol) } }

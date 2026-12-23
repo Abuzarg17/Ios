@@ -20,9 +20,11 @@ struct ProtectView: View {
             }
         }
         .opensPdfs(files)
-        .picksFiles($source, kinds: Tool.protect.takes) {
+        .picksFiles($source, kinds: Tool.protect.takes) { files.add($0) }
+        .onChange(of: files.files.first?.id) {
             remove = false
-            files.add($0)
+            password = ""
+            again = ""
         }
         .task {
             files.add(start.files)

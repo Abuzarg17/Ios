@@ -199,32 +199,34 @@ enum ScanImaging {
     /// The pages as a PDF on [paper], each page scaled to fit, turned to landscape paper when the
     /// page is landscape. Built one page at a time: decode, filter, compress, draw, release.
     static func pdf(_ pages: [DocScanPage], filter: ScanFilter, paper: CGSize) -> Data {
-        let portrait = CGRect(origin: .zero, size: paper)
-        return UIGraphicsPDFRenderer(bounds: portrait).pdfData { ctx in
-            for page in pages {
-                autoreleasepool {
-                    guard let cg = load(page.url, maxPixels: storedPixels),
-                          let out = render(process(cg, filter: filter, turns: page.turns), filter: filter) else { return }
-                    // Colour and grey pages go in as JPEG (a few hundred KB each); black & white stays
-                    // lossless, which compresses well on white paper.
-                    let image: UIImage
-                    if filter == .blackWhite {
-                        image = UIImage(cgImage: out)
-                    } else if let jpeg = UIImage(cgImage: out).jpegData(compressionQuality: 0.8), let decoded = UIImage(data: jpeg) {
-                        image = decoded
-                    } else {
-                        image = UIImage(cgImage: out)
-                    }
-                    let w = CGFloat(out.width), h = CGFloat(out.height)
-                    let landscape = w > h
-                    let bounds = landscape ? CGRect(x: 0, y: 0, width: paper.height, height: paper.width) : portrait
-                    ctx.beginPage(withBounds: bounds, pageInfo: [:])
-                    let scale = min(bounds.width / w, bounds.height / h)
-                    let size = CGSize(width: w * scale, height: h * scale)
-                    image.draw(in: CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
-                                          width: size.width, height: size.height))
-                }
+        UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: paper)).pdfData { ctx in
+            for page in pages { _ = draw(page, filter: filter, paper: paper, in: ctx) }
+        }
+    }
+
+    /// One page of such a PDF; false, and no page, if its picture can't be read.
+    static func draw(_ page: DocScanPage, filter: ScanFilter, paper: CGSize, in ctx: UIGraphicsPDFRendererContext) -> Bool {
+        autoreleasepool {
+            guard let cg = load(page.url, maxPixels: storedPixels),
+                  let out = render(process(cg, filter: filter, turns: page.turns), filter: filter) else { return false }
+            // Colour and grey pages go in as JPEG (a few hundred KB each); black & white stays
+            // lossless, which compresses well on white paper.
+            let image: UIImage
+            if filter == .blackWhite {
+                image = UIImage(cgImage: out)
+            } else if let jpeg = UIImage(cgImage: out).jpegData(compressionQuality: 0.8), let decoded = UIImage(data: jpeg) {
+                image = decoded
+            } else {
+                image = UIImage(cgImage: out)
             }
+            let w = CGFloat(out.width), h = CGFloat(out.height)
+            let bounds = CGRect(origin: .zero, size: w > h ? CGSize(width: paper.height, height: paper.width) : paper)
+            ctx.beginPage(withBounds: bounds, pageInfo: [:])
+            let scale = min(bounds.width / w, bounds.height / h)
+            let size = CGSize(width: w * scale, height: h * scale)
+            image.draw(in: CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
+                                  width: size.width, height: size.height))
+            return true
         }
     }
 }

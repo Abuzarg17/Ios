@@ -74,7 +74,10 @@ final class PdfBinder {
             pages.append(isNew ? movers[p.file].reserve(old) : out.add(PdfEntry(object: .null)))
             again.append(!isNew)
         }
-        movers.forEach { $0.leaveOthers() }
+        for (i, mover) in movers.enumerated() {
+            mover.leaveOthers()
+            mover.isPart = Set(plan.filter { $0.file == i }.map(\.page)).count < mover.pages.count
+        }
         let fields = movers.map(self.fields)
         for (i, p) in plan.enumerated() {
             try step()
@@ -109,6 +112,7 @@ final class PdfBinder {
         for key in ["Parent", "Annots", "B", "PieceInfo", "Thumb"] { dict[key] = nil }
         if !tags || again { dict["StructParents"] = nil }
         if rest == .nothing { for key in ["AA", "Metadata"] { dict[key] = nil } }
+        if mover.isPart, let list = dict["Resources"] { dict["Resources"] = mover.lean(list, for: mover.from.streams(dict).map { mover.from[$0] }, notes.flatMap(mover.looks)) }
         var new = mover.move(.dict(dict)).dict ?? [:]
         new["Type"] = .name("Page")
         new["Parent"] = .ref(tree)
@@ -375,6 +379,10 @@ final class PdfMover {
     private(set) var boxes: Set<Int> = []
     /// Those of them that the form knows.
     var fields: Set<Int> = []
+    /// Pages are left out. Many PDFs have one list of pictures and fonts for all their pages: only what is drawn of it comes along.
+    var isPart = false
+    /// See `lacks`.
+    private var lacking: [Int: Set<String>?] = [:]
     /// Pages, what holds them together, and what is on those left out.
     private var others: Set<Int> = []
     private var done: Set<Int> = []
@@ -444,8 +452,65 @@ final class PdfMover {
             try step()
             var entry = from[n]
             if entry.stream != nil { entry.dict["Length"] = nil }
+            if isPart, let list = entry.dict["Resources"], let drawn = drawn(entry) { entry.dict["Resources"] = lean(list, for: drawn) }
             to[number] = PdfEntry(object: move(entry.object), stream: entry.stream)
         }
+    }
+
+    // MARK: - What pages draw with
+
+    /// A list of pictures, fonts and the like with only those that [drawn], streams that draw, and [others] take from it; all of it if one of them can't be read.
+    func lean(_ list: PdfObject, for drawn: [PdfEntry], _ others: [PdfObject] = []) -> PdfObject {
+        let all = from[list].dict.mapValues { from[$0].object }
+        guard let names = used(drawn, others, all, 0) else { return list }
+        // These count without being named.
+        let kept = names.union(["DefaultGray", "DefaultRGB", "DefaultCMYK"])
+        return .dict(all.mapValues { things in things.dict.map { .dict($0.filter { kept.contains($0.key) }) } ?? things })
+    }
+
+    /// The names in [drawn], and those that [others] and what is drawn from the list [all] look for in there, too. Nil if one of them can't be read.
+    private func used(_ drawn: [PdfEntry], _ others: [PdfObject], _ all: [String: PdfObject], _ depth: Int) -> Set<String>? {
+        var out: Set<String> = [], things = others
+        for entry in drawn {
+            guard let text = from.decoded(entry) else { return nil }
+            out.formUnion(PdfReader.names(in: text))
+        }
+        var todo = Array(out)
+        while true {
+            while let thing = things.popLast() {
+                guard let more = lacks(thing, depth) else { return nil }
+                todo += more.subtracting(out)
+                out.formUnion(more)
+            }
+            guard let name = todo.popLast() else { return out }
+            things = all.values.compactMap { $0.dict?[name] }
+        }
+    }
+
+    /// The names that [object] uses and has no list for, or not in its own: they are looked for in that of whoever uses it.
+    private func lacks(_ object: PdfObject, _ depth: Int) -> Set<String>? {
+        let entry = from[object]
+        if entry.stream == nil, let mask = entry.dict["SMask"].flatMap({ from[$0].dict["G"] }) { return lacks(mask, depth) }
+        guard let drawn = drawn(entry) else { return [] }
+        if let n = object.ref, let known = lacking[n] { return known }
+        // Drawings within drawings, so deep that no program makes them.
+        guard depth < 50 else { return nil }
+        if let n = object.ref { lacking[n] = [] }
+        let own = entry.dict["Resources"].map { from[$0].dict.mapValues { from[$0].object } } ?? [:]
+        let left = used(drawn, [], own, depth + 1)?.subtracting(own.values.flatMap { $0.dict.map { Array($0.keys) } ?? [] })
+        if let n = object.ref { lacking.updateValue(left, forKey: n) }
+        return left
+    }
+
+    /// The streams that draw with an object's own list: a drawing or pattern itself, the letters of a font. Nil for anything else.
+    private func drawn(_ entry: PdfEntry) -> [PdfEntry]? {
+        if entry.stream != nil { return entry.dict["BBox"] != nil || entry.dict["Subtype"]?.name == "Form" ? [entry] : nil }
+        return entry.dict["CharProcs"].map { from[$0].dict.values.map { from[$0] } }
+    }
+
+    /// What a comment or field looks like: for each state a drawing, or some by their names.
+    func looks(_ note: PdfObject) -> [PdfObject] {
+        (from[note].dict["AP"].map { from[$0].dict } ?? [:]).values.flatMap { look in from[look].stream != nil ? [look] : Array(from[look].dict.values) }
     }
 
     // MARK: - Where links lead

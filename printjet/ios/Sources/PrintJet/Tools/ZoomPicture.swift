@@ -22,7 +22,14 @@ final class Zoom: ObservableObject {
         place.reset()
     }
 
-    fileprivate func by(_ factor: CGFloat, around center: CGPoint, pan: CGPoint = .zero) {
+    /// Moves the picture no further than it takes to see [box] of it, or its left upper part.
+    func show(_ box: CGRect) {
+        let from = toScreen(box.origin), to = toScreen(CGPoint(x: box.maxX, y: box.maxY)), frame = place.frame
+        func way(_ low: CGFloat, _ high: CGFloat, _ room: CGFloat) -> CGFloat { max(min(0, room - high), -low) }
+        by(1, around: .zero, pan: CGPoint(x: way(from.x, to.x, frame.width), y: way(from.y, to.y, frame.height)))
+    }
+
+    func by(_ factor: CGFloat, around center: CGPoint, pan: CGPoint = .zero) {
         change?.cancel()
         place.by(factor, around: center, pan: pan)
     }

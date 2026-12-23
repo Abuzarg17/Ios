@@ -13,7 +13,7 @@ final class PrintDocument {
 
     enum Page {
         /// With what was put on it afterwards: signatures, filled-in fields, drawings.
-        case pdf(CGPDFPage, marks: [PDFAnnotation])
+        case pdf(CGPDFPage, turn: Int, marks: [PDFAnnotation])
         case image(PhotoSource)
     }
 
@@ -49,11 +49,11 @@ final class PrintDocument {
         guard doc.pageCount > 0 else { return nil }
         let pages = (0..<doc.pageCount).compactMap { i -> Page? in
             guard let page = doc.page(at: i), let ref = page.pageRef else { return nil }
-            let marks = page.annotations.filter(prints)
-            // PDFKit turns a mark by its page's rotation when it draws it, and drawPage has turned
-            // the page already. Only this copy of the document changes; the file and [ref] don't.
+            let marks = page.annotations.filter(prints), turn = rotation(ref)
+            // PDFKit turns a mark by its page's rotation when it draws it, and drawPage turns the page
+            // already. [ref] forgets its turn with it, so that was read before; the file doesn't change.
             if !marks.isEmpty { page.rotation = 0 }
-            return .pdf(ref, marks: marks)
+            return .pdf(ref, turn: turn, marks: marks)
         }
         return pages.isEmpty ? nil : PrintDocument(title: title, pages: pages, owners: [doc])
     }
@@ -235,9 +235,9 @@ final class PrintDocument {
         func size(_ index: Int) -> CGSize {
             guard pages.indices.contains(index) else { return CGSize(width: 1, height: 1) }
             switch pages[index] {
-            case .pdf(let page, _):
+            case .pdf(let page, let turn, _):
                 let box = PrintDocument.shown(page)
-                return PrintDocument.rotation(page) % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
+                return turn % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
             case .image(let photo):
                 return photo.pixelSize
             }
@@ -367,9 +367,8 @@ final class PrintDocument {
             switch pages[index] {
             case .image(let photo):
                 photos.draw(photo, in: r, cg: cg)
-            case .pdf(let page, let marks):
+            case .pdf(let page, let turn, let marks):
                 let box = PrintDocument.shown(page)
-                let turn = PrintDocument.rotation(page)
                 let shown = turn % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
                 // PDF space is y-up: flip into r, scale the shown page to it, apply the page's
                 // own /Rotate (clockwise), then move what shows of it to the origin.

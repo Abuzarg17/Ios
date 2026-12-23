@@ -28,7 +28,7 @@ struct MergeView: View {
     private var frame: some View {
         let docs = files.docs, pages = files.files.reduce(0) { $0 + $1.pages }
         return ToolFrame(
-            job: job, keeping: Keeping(from: docs), ready: files.files.count >= 2,
+            job: job, keeping: Keeping(from: docs), ready: files.files.count >= 2 && !files.isOpening,
             summary: files.files.count == 1 ? "1 file" : "\(files.files.count) files",
             detail: files.hadPassword ? "New file has no password" : pages == 1 ? "1 page" : "\(pages) pages", doing: "Merging files", make: make,
             onKept: { _ in if leave { Library.shared.delete(docs) } }
@@ -58,6 +58,7 @@ struct MergeView: View {
         .navigationTitle("Merge PDFs")
         .navigationBarTitleDisplayMode(.inline)
         .asksBeforeLeaving(files.files.count > 1 && !job.saved)
+        .unsaves(job, files.files.map(\.id))
     }
 
     private func make() async throws -> [URL] {

@@ -1,6 +1,13 @@
 import PDFKit
 import SwiftUI
 
+/// The smaller copy, in a folder of its own. It goes when nothing needs it any more: another level, another file, or the screen left.
+private final class SmallPdf {
+    let file: URL
+    init(_ name: String) { file = ToolFolder.new().appendingPathComponent(name) }
+    deinit { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+}
+
 /// Compress: a smaller copy of a PDF. It is made first, so that what it saves is known before it is kept.
 struct CompressView: View {
     /// What is known about the chosen PDF.
@@ -18,7 +25,7 @@ struct CompressView: View {
     @State private var source: PickSource?
     @State private var level = CompressLevel.optimal
     @State private var facts: Facts?
-    @State private var made: URL?
+    @State private var made: SmallPdf?
     /// The levels that made this file no smaller: nothing is promised for them any more.
     @State private var useless: Set<CompressLevel> = []
 
@@ -57,10 +64,10 @@ struct CompressView: View {
     private static func saved(_ from: Int, _ to: Int) -> String { "−\(from <= 0 ? 0 : max(0, Int(((1 - Double(to) / Double(from)) * 100).rounded())))%" }
 
     private func frame(_ file: OpenPdf) -> some View {
-        let done = made.map(Self.size), about = facts.map { level.estimate($0.size, pages: file.pages, scan: $0.scan) }, nothing = done == nil && useless.contains(level)
+        let done = made.map { Self.size($0.file) }, about = facts.map { level.estimate($0.size, pages: file.pages, scan: $0.scan) }, nothing = done == nil && useless.contains(level)
         let tooBig = facts?.tooBig == true
         return ToolFrame(
-            job: job, keeping: Keeping(from: files.docs, replaces: files.original, set: { [signed = files.docs.first?.signed == true] in $0.signed = signed }), ready: facts != nil && !tooBig,
+            job: job, keeping: keeping(files.docs.first), ready: facts != nil && !tooBig,
             summary: tooBig ? "Too big" : nothing ? "No smaller" : done.map(Self.text) ?? about.map { "About \(Self.text($0))" } ?? file.name,
             detail: tooBig || nothing ? nil : facts.flatMap { f in (done ?? about).map { Self.saved(f.size, $0) } },
             first: made == nil ? ToolStep(title: "Compress") { compress(file) } : nil, doing: "Saving", make: copy
@@ -87,6 +94,15 @@ struct CompressView: View {
         .navigationTitle("Compress PDF")
         .navigationBarTitleDisplayMode(.inline)
         .asksBeforeLeaving(made != nil && !job.saved, title: "Leave without saving?", message: "The smaller file isn't saved yet.")
+        .unsaves(job, made?.file)
+    }
+
+    /// Its pages look the same, so it is still what [doc] was.
+    private func keeping(_ doc: Doc?) -> Keeping {
+        Keeping(from: files.docs, replaces: files.original, keepsBeside: true) {
+            $0.signed = doc?.signed == true
+            $0.scanned = doc?.scanned == true
+        }
     }
 
     private func row(_ l: CompressLevel, _ file: OpenPdf, _ done: Int?) -> some View {
@@ -114,32 +130,26 @@ struct CompressView: View {
     }
 
     private func compress(_ file: OpenPdf) {
-        guard let url = file.doc.documentURL, let facts else { return }
+        guard let facts else { return }
         let doc = file.doc, name = file.name, level = level, job = job
         job.run("Compressing") {
-            let small = try await aside { () -> URL? in
-                let dir = ToolFolder.new(), out = dir.appendingPathComponent(LibraryStore.clean(name) + ".pdf")
-                var shrinker: PdfShrinker
-                do { shrinker = try PdfShrinker(url) } catch is OddPdf {
-                    // It has a password, or isn't quite in order: PDFKit writes it anew first.
-                    let plain = dir.appendingPathComponent("plain")
-                    try PdfFile.write(PdfFile.unlocked(doc), to: plain)
-                    shrinker = try PdfShrinker(plain)
-                }
+            let small = try await aside { () -> SmallPdf? in
+                let small = SmallPdf(LibraryStore.clean(name) + ".pdf"), shrinker = try PdfShrinker(PdfFile.raw(doc))
                 var last = -1
                 do {
-                    try shrinker.shrink(to: out, level: level, scan: facts.scan, pack: PictureShrinker.pack) { page, all in
+                    try shrinker.shrink(to: small.file, level: level, scan: facts.scan, pack: PictureShrinker.pack) { page, all in
                         try Task.checkCancellation()
                         guard page != last else { return }
                         last = page
                         job.far(Double(page) / Double(max(1, all)))
                     }
                 } catch is OddPdf { throw LibraryError("This PDF can't be compressed. It may be damaged.") }
-                return Self.size(out) < facts.size ? out : nil
+                try PdfFile.check(small.file, pages: doc.pageCount)
+                return Self.size(small.file) < facts.size ? small : nil
             }
             if let small { made = small } else {
                 useless.insert(level)
-                job.problem = "This PDF is already as small as it gets."
+                job.problem = level == .high ? "This PDF is already as small as it gets." : "With this level the PDF doesn't get any smaller."
             }
         }
     }
@@ -147,8 +157,8 @@ struct CompressView: View {
     /// The copy stays here until another level is chosen: a second one goes to where it is saved.
     private func copy() async throws -> [URL] {
         guard let made else { throw CancellationError() }
-        let to = ToolFolder.new().appendingPathComponent(made.lastPathComponent)
-        try FileManager.default.copyItem(at: made, to: to)
+        let to = ToolFolder.new().appendingPathComponent(made.file.lastPathComponent)
+        try FileManager.default.copyItem(at: made.file, to: to)
         return [to]
     }
 }

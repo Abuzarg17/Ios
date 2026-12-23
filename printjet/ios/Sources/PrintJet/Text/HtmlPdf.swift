@@ -73,10 +73,12 @@ final class HtmlPdf: NSObject, WKNavigationDelegate {
             self?.end(LibraryError("The pages take too long to lay out."))
         }
         defer { limit.cancel() }
-        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
-            loaded = c
-            web.loadHTMLString(html, baseURL: nil)
-        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+                loaded = c
+                web.loadHTMLString(html, baseURL: nil)
+            }
+        } onCancel: { Task { @MainActor in self.end(CancellationError()) } }
     }
 
     private func end(_ problem: (any Error)?) {

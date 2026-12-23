@@ -27,7 +27,8 @@ enum CompressLevel: String, CaseIterable, Identifiable {
 
     /// About how many bytes a PDF will have: a scan by the pixels it keeps, another one by how heavy its pages are.
     func estimate(_ size: Int, pages: Int, scan: Bool) -> Int {
-        if scan { return min(size, Int((Double(size) * scale * scale * scanQuality * 1.2).rounded())) }
+        // 0.6: as Android's Compress counts them.
+        if scan { return min(size, Int((Double(size) * scale * scale * scanQuality * 0.6).rounded())) }
         let heavy = min(1, max(0, (Double(size) / Double(max(1, pages)) - 40_000) / 460_000))
         return Int((Double(size) * (1 - saves.0 - (saves.1 - saves.0) * heavy)).rounded())
     }
@@ -67,8 +68,9 @@ final class PdfShrinker {
     /// Gives a picture these pixels and packs it, or leaves it.
     typealias Pack = (_ picture: PdfPicture, _ width: Int, _ height: Int, _ quality: Double) -> PdfPicture?
 
-    init(_ file: URL) throws {
-        let pdf = try PdfRaw(file)
+    convenience init(_ file: URL) throws { try self.init(PdfRaw(file)) }
+
+    init(_ pdf: PdfRaw) {
         self.pdf = pdf
         isSigned = pdf.isSigned
     }
@@ -215,7 +217,7 @@ final class PdfShrinker {
     private func shrink(_ n: Int, _ place: Placed, _ level: CompressLevel, _ scan: Bool, _ pack: Pack) {
         let entry = pdf[n], dict = entry.dict
         func value(_ key: String) -> PdfEntry? { dict[key].map { pdf[$0] } }
-        guard let stream = entry.stream, let w = value("Width")?.object.int, let h = value("Height")?.object.int, w > 0, h > 0, w * h < 200_000_000,
+        guard let stream = entry.stream, let w = value("Width")?.object.int, let h = value("Height")?.object.int, (1..<1_000_000).contains(w), (1..<1_000_000).contains(h), w * h < 200_000_000,
               value("ImageMask")?.object != .bool(true), value("BitsPerComponent")?.object.int == 8 else { return }
         // One colour stands for "nothing here", or was already mixed with what is behind: numbers that mustn't change.
         if let mask = value("Mask"), mask.stream == nil, mask.object.array != nil { return }

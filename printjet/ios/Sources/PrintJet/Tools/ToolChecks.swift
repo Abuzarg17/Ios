@@ -43,7 +43,7 @@ enum ToolChecks {
     private static func need(_ right: Bool, _ otherwise: @autoclosure () -> String) throws { if !right { throw Wrong(what: otherwise()) } }
 
     static func run(_ tell: (Line) -> Void) async {
-        for (name, check) in checks {
+        for (name, check) in checks + SignatureChecks.all {
             var problem: String?
             do { try await check() } catch let wrong as Wrong { problem = wrong.what } catch { problem = "\(error)" }
             tell(Line(name: name, problem: problem))
@@ -55,6 +55,9 @@ enum ToolChecks {
         ("a password locks, opens and comes off", password),
         ("chapters and links stay without the password", chapters),
         ("pages taken out and joined", pages),
+        ("a damaged PDF keeps what it shows", damaged),
+        ("what can't be finished leaves no file", unfinished),
+        ("PDFs are opened one after the other", opening),
         ("a page twice, turned, cropped and on other paper", arranged),
         ("a drawing lands right on turned pages", drawings),
         ("coloured paper behind a page", paper),
@@ -72,6 +75,12 @@ enum ToolChecks {
         ("a photographed sheet becomes straight", straight),
         ("a sheet is found in a photo", found),
         ("signatures are kept and deleted", signatures),
+        ("the words of a PDF have their places", ConvertTrials.places),
+        ("also on turned pages", ConvertTrials.turned),
+        ("Hebrew is read from the right", ConvertTrials.hebrew),
+        ("a page becomes every other format", ConvertTrials.pages),
+        ("sheets and RTF become a PDF", ConvertTrials.office),
+        ("clear pictures are white, a ZIP unpacks", ConvertTrials.pictures),
     ]
 
     // MARK: - Made-up things
@@ -200,9 +209,11 @@ enum ToolChecks {
             return "\(one?.label ?? "none") \(page(one?.destination)) \(one?.child(at: 0)?.label ?? "none") \(page(one?.child(at: 0)?.destination)) link \(page((link?.action as? PDFActionGoTo)?.destination ?? link?.destination))"
         }
         let locked = try PdfFile.open(file, password: "abc")
+        let before = tell(locked)
         try PdfFile.write(PdfFile.unlocked(locked), to: free)
         let whole = try tell(PdfFile.open(free))
-        try need(whole == "Third 2 Fourth 3 link 1", "locked: \(tell(locked)); free: \(whole)")
+        try need(before == "Third 2 Fourth 3 link 1" && whole == before, "locked: \(before); free: \(whole)")
+        try need(tell(locked) == before, "the locked PDF has changed: \(tell(locked))")
         let less = fresh()
         try PdfFile.write(PdfBinder.bind([PdfRaw(free)], [PagePlan(page: 3), PagePlan(page: 0), PagePlan(page: 1)], .first), to: less)
         let part = try tell(PdfFile.open(less))
@@ -219,6 +230,69 @@ enum ToolChecks {
         try need(order == ["charlie", "alpha"] + words, order.joined(separator: " "))
         let apart = try Look(image(joined, 3)).apart(Look(image(PdfFile.open(sample()), 1)))
         try need(apart < 0.5, "looks different: \(apart)")
+    }
+
+    /// Its table has the place of page two's text wrong. Whatever PDFKit makes of that and shows, the tools have to keep.
+    private static func damaged() throws {
+        let file = fresh(), new = fresh()
+        let pages = words.prefix(3).enumerated().flatMap { i, word -> [String] in
+            let text = "BT /F 20 Tf 40 200 Td (Some \(word) words) Tj ET"
+            return ["<< /Type /Page /Parent 2 0 R /Contents \(5 + 2 * i) 0 R >>", "<< /Length \(text.count) >>\nstream\n\(text)\nendstream"]
+        }
+        var out = "%PDF-1.4\n", rows = ""
+        for (i, object) in (["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 3 /Kids [4 0 R 6 0 R 8 0 R] /MediaBox [0 0 300 300] /Resources << /Font << /F 3 0 R >> >> >>", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"] + pages).enumerated() {
+            rows += String(format: "%010d 00000 n \n", out.count + (i == 6 ? 3 : 0))
+            out += "\(i + 1) 0 obj\n\(object)\nendobj\n"
+        }
+        try Data("\(out)xref\n0 10\n0000000000 65535 f \n\(rows)trailer\n<< /Size 10 /Root 1 0 R >>\nstartxref\n\(out.count)\n%%EOF\n".utf8).write(to: file)
+        do {
+            _ = try PdfRaw(file)
+            throw Wrong(what: "nothing noticed")
+        } catch is OddPdf {}
+        let doc = try PdfFile.open(file)
+        try PdfFile.write(PdfBinder.join([PdfFile.raw(doc)]), to: new)
+        let kept = try PdfFile.open(new), shown = (0..<doc.pageCount).map { words(doc, $0) }, now = (0..<kept.pageCount).map { words(kept, $0) }
+        try need(now == shown && now.first == "alpha" && now.last == "charlie", "shown: \(shown), kept: \(now)")
+    }
+
+    private static func unfinished() async throws {
+        let good = fresh("jpg"), bad = fresh("jpg"), file = fresh(), there = { FileManager.default.fileExists(atPath: file.path) }
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 90, height: 60)).jpegData(withCompressionQuality: 0.8) { $0.fill(CGRect(x: 10, y: 10, width: 20, height: 20)) }
+        try picture.write(to: good)
+        try Data("no picture".utf8).write(to: bad)
+        do {
+            try PdfFile.write(pictures: [good, bad, good], to: file)
+            throw Wrong(what: "a picture that can't be read is missing without a word")
+        } catch let e as LibraryError { try need(e.errorDescription?.hasPrefix("Picture 2 ") == true && !there(), "\(e.errorDescription ?? "-"), a file stays: \(there())") }
+        try PdfFile.write(pictures: [good, good], to: file)
+        try need(PdfFile.open(file).pageCount == 2, "two pictures aren't two pages")
+        try FileManager.default.removeItem(at: file)
+        let from = try PdfRaw(sample()), writing = Task { try PdfFile.write(PdfBinder.join([from]), to: file) }
+        writing.cancel()
+        do {
+            try await writing.value
+            throw Wrong(what: "it isn't stopped")
+        } catch is CancellationError { try need(!there(), "stopped, a part of the file stays") }
+    }
+
+    private static func opening() async throws {
+        let files = PdfFiles(single: false), locked = fresh(), broken = fresh()
+        try PdfFile.write(PdfFile.open(sample(2)), to: locked, password: "abc")
+        try Data("no PDF".utf8).write(to: broken)
+        func settled() async throws {
+            for _ in 0..<200 where files.isOpening { try await Task.sleep(for: .milliseconds(50)) }
+            try need(!files.isOpening, "still opening")
+        }
+        try files.add([sample(1), broken, locked, sample(3)].map { ToolFile(url: $0) })
+        try await settled()
+        try need(files.files.map(\.pages) == [1] && files.locked?.url == locked && !files.wrong && files.problem == nil, "before the password: \(files.files.map(\.pages)), \(files.problem ?? "no problem")")
+        files.unlock("other")
+        try await settled()
+        try need(files.locked?.url == locked && files.wrong, "a wrong password isn't told")
+        files.unlock("abc")
+        try await settled()
+        let name = broken.deletingPathExtension().lastPathComponent
+        try need(files.files.map(\.pages) == [1, 2, 3] && files.locked == nil && files.problem?.contains("“\(name)") == true, "after it: \(files.files.map(\.pages)), \(files.problem ?? "no problem")")
     }
 
     private static func arranged() throws {
@@ -348,7 +422,9 @@ enum ToolChecks {
             let plain = PdfPicture(data: samples(parts), isJpeg: false, width: w, height: h, parts: parts)
             guard let small = PictureShrinker.pack(plain, 300, 200, 0.7) else { throw Wrong(what: "\(parts) parts: not packed") }
             try need(small.width == 300 && small.height == 200 && small.parts == parts, "\(parts) parts: \(small.width)x\(small.height) of \(small.parts)")
-            try need(small.data.count < plain.data.count / 4, "\(parts) parts: \(small.data.count) bytes")
+            // Pixels that aren't a JPEG are packed when they are written, as here.
+            let written = small.isJpeg ? small.data.count : PdfPacking.pack(small.data)?.count ?? small.data.count
+            try need(written < plain.data.count / 4, "\(parts) parts: \(written) bytes, JPEG \(small.isJpeg)")
             guard small.isJpeg, let again = PictureShrinker.pack(small, 150, 100, 0.7) else { continue }
             try need(again.width == 150 && again.parts == parts, "\(parts) parts, again: \(again.width) of \(again.parts)")
         }

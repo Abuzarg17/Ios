@@ -1,5 +1,6 @@
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 import VisionKit
 
 /// Where a tool's document can come from. [camera] finds the page and straightens it; [photo] takes a photo as it is.
@@ -23,6 +24,7 @@ private struct FilePicking: ViewModifier {
     var kinds: Set<DocKind>
     var many: Bool
     var onPick: ([ToolFile]) -> Void
+    @Environment(\.pickableEndings) private var endings
     @State private var photos: [PhotosPickerItem] = []
     @State private var opening = false
     @State private var problem: String?
@@ -41,7 +43,7 @@ private struct FilePicking: ViewModifier {
                 }
                 .themedPresentation()
             }
-            .fileImporter(isPresented: shows(.files), allowedContentTypes: DocKind.allCases.filter(kinds.contains).flatMap(\.types), allowsMultipleSelection: many) { result in
+            .fileImporter(isPresented: shows(.files), allowedContentTypes: endings?.compactMap { UTType(filenameExtension: $0) } ?? DocKind.allCases.filter(kinds.contains).flatMap(\.types), allowsMultipleSelection: many) { result in
                 switch result {
                 case .success(let urls): open { try await ToolImport.files(urls) }
                 case .failure(let error): problem = error.localizedDescription
@@ -146,6 +148,7 @@ struct DocPicker: View {
     var many = false
     var onPick: ([Doc]) -> Void
     @ObservedObject private var library = Library.shared
+    @Environment(\.pickableEndings) private var endings
     @Environment(\.dismiss) private var dismiss
     @State private var folders: [String] = []
     @State private var chosen: [String] = []
@@ -177,8 +180,9 @@ struct DocPicker: View {
             }
             .overlay {
                 if rows.isEmpty {
-                    EmptyStateView(symbol: "folder", title: words.isEmpty ? "No documents yet" : "Nothing found",
-                                   message: words.isEmpty ? "My files has no document this tool can work on." : "No document has this name.")
+                    let inside = words.isEmpty && !folders.isEmpty
+                    EmptyStateView(symbol: "folder", title: inside ? "This folder is empty" : words.isEmpty ? "No documents yet" : "Nothing found",
+                                   message: inside ? "It has no document this tool can work on." : words.isEmpty ? "My files has no document this tool can work on." : "No document has this name.")
                 }
             }
             .searchable(text: $words, prompt: "Search your documents")
@@ -198,7 +202,7 @@ struct DocPicker: View {
     /// Locked folders and documents aren't offered here.
     private var rows: [Doc] {
         let tree = library.tree
-        let fit = { (doc: Doc) in doc.lock == nil && kinds.contains(doc.kind) }
+        let fit = { (doc: Doc) in doc.lock == nil && kinds.contains(doc.kind) && endings?.contains(doc.ext) != false }
         if !words.isEmpty { return DocSort.recent.of(tree.open(nil).filter { !$0.isFolder && fit($0) && $0.name.localizedCaseInsensitiveContains(words) }) }
         let here = tree.children(folders.last)
         return here.filter { $0.isFolder && $0.lock == nil } + DocSort.recent.of(here.filter { !$0.isFolder && fit($0) })
@@ -259,6 +263,7 @@ struct ToolStartView: View {
     var camera = PickSource.camera
     var onPick: ([ToolFile]) -> Void
     @ObservedObject private var library = Library.shared
+    @Environment(\.pickableEndings) private var endings
     @State private var source: PickSource?
     @ScaledMetric(relativeTo: .headline) private var narrowest: CGFloat = 150
 
@@ -303,7 +308,7 @@ struct ToolStartView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                let recent = library.tree.recent().filter { $0.lock == nil && takes.contains($0.kind) }.prefix(5)
+                let recent = library.tree.recent().filter { $0.lock == nil && takes.contains($0.kind) && endings?.contains($0.ext) != false }.prefix(5)
                 if !recent.isEmpty {
                     SectionTitle(text: "Recent documents")
                     Card {

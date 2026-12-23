@@ -123,7 +123,7 @@ final class WebPagePDF: NSObject, WKNavigationDelegate {
         }
 
         if options.images {
-            _ = try? await web.callAsyncJavaScript(Self.loadImagesJS, arguments: [:], in: nil, in: .page)
+            _ = try? await web.callAsyncJavaScript(Self.loadImagesJS, arguments: [:], in: nil, contentWorld: .page)
         }
         if options.simplify {
             _ = try? await web.evaluateJavaScript(Self.simplifyJS)

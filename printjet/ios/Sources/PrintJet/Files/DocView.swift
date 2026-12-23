@@ -25,7 +25,7 @@ struct DocView: View {
         // The bar has a place of its own: over a white page it can't be read when the iPhone is dark.
         VStack(spacing: 0) {
             reader(doc)
-            if !Tool.on([doc.kind]).isEmpty {
+            if !Tool.on(doc).isEmpty {
                 Divider()
                 tools(doc)
             }
@@ -85,7 +85,7 @@ struct DocView: View {
     private func tools(_ doc: Doc) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
-                ForEach(Tool.on([doc.kind])) { tool in
+                ForEach(Tool.on(doc)) { tool in
                     Button { nav.open(tool, [ToolFile(doc)]) } label: { BarLabel(title: tool.title, symbol: tool.symbol).frame(width: 76) }
                 }
             }

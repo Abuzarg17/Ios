@@ -20,10 +20,9 @@ struct SplitView: View {
             }
         }
         .opensPdfs(files)
-        .picksFiles($source, kinds: Tool.split.takes) {
-            choice = SplitChoice(by: choice.by)
-            files.add($0)
-        }
+        .picksFiles($source, kinds: Tool.split.takes) { files.add($0) }
+        // Not before: the other file may need a password that nobody knows.
+        .onChange(of: files.files.first?.id) { choice = SplitChoice(by: choice.by) }
         .task {
             files.add(start.files)
             start.files = []
@@ -68,6 +67,8 @@ struct SplitView: View {
         .navigationBarTitleDisplayMode(.inline)
         .asksBeforeLeaving((!choice.picked.isEmpty || !choice.cuts.isEmpty) && !job.saved)
         .sensoryFeedback(.selection, trigger: choice)
+        .unsaves(job, choice)
+        .unsaves(job, file.id)
     }
 
     private func pages(_ n: Int) -> String { n == 1 ? "1 page" : "\(n) pages" }
@@ -160,11 +161,17 @@ struct SplitView: View {
         let dir = ToolFolder.new(), doc = file.doc, job = job
         let out = PdfNames.split(file.name, groups).map { dir.appendingPathComponent($0 + ".pdf") }
         try await aside {
-            let whole = try PdfFile.raw(doc)
-            for (i, pages) in groups.enumerated() {
-                try Task.checkCancellation()
-                try autoreleasepool { try PdfFile.write(PdfBinder.take(pages, from: whole), to: out[i]) }
-                job.far(Double(i + 1) / Double(groups.count))
+            do {
+                let whole = try PdfFile.raw(doc)
+                for (i, pages) in groups.enumerated() {
+                    try Task.checkCancellation()
+                    try autoreleasepool { try PdfFile.write(PdfBinder.take(pages, from: whole), to: out[i]) }
+                    job.far(Double(i + 1) / Double(groups.count))
+                }
+            } catch {
+                // Some without the others are of no use.
+                try? FileManager.default.removeItem(at: dir)
+                throw error
             }
         }
         return out

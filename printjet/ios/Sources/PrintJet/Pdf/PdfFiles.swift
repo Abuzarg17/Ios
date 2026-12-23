@@ -7,9 +7,10 @@ struct OpenPdf: Identifiable {
     var name: String
     var doc: PDFDocument
     var from: Doc?
-    /// It was opened with a password.
-    var hadPassword = false
+    /// What was typed to open it; empty if it needs none.
+    var password = ""
 
+    var hadPassword: Bool { !password.isEmpty }
     var pages: Int { doc.pageCount }
 }
 
@@ -21,7 +22,11 @@ final class PdfFiles: ObservableObject {
     @Published private(set) var locked: ToolFile?
     @Published private(set) var wrong = false
     @Published var problem: String?
+    /// One of them is being opened.
+    @Published private(set) var isOpening = false
     private var waiting: [ToolFile] = []
+    /// What went wrong with which file, told once all have had their turn.
+    private var failed: [String] = []
     /// One file at a time: another takes its place.
     let single: Bool
 
@@ -34,30 +39,43 @@ final class PdfFiles: ObservableObject {
 
     func add(_ new: [ToolFile]) {
         waiting += single ? Array(new.prefix(1)) : new
-        next()
+        if locked == nil { next() }
     }
 
+    /// Opens what waits, one after the other, until one needs a password. A large PDF takes a while, so it isn't done here on the main thread.
     private func next(password: String = "") {
-        while let file = waiting.first {
+        guard !isOpening else { return }
+        guard let file = waiting.first else {
+            if !failed.isEmpty { problem = failed.joined(separator: "\n") }
+            failed = []
+            return
+        }
+        isOpening = true
+        Task {
             do {
-                let doc = try PdfFile.open(file.url, password: password)
-                if doc.isEncrypted, doc.permissionsStatus != .owner, !(doc.allowsDocumentChanges && doc.allowsDocumentAssembly) {
-                    throw LibraryError("The owner of “\(file.name)” doesn't allow changing it.")
-                }
-                let open = OpenPdf(name: file.name, doc: doc, from: file.doc, hadPassword: !password.isEmpty)
+                let doc = try await aside { try Self.open(file, password) }, open = OpenPdf(name: file.name, doc: doc, from: file.doc, password: password)
                 if single { files = [open] } else { files.append(open) }
             } catch let needs as LockedPdf {
                 wrong = needs.wrong
                 locked = file
-                return
-            } catch { problem = ToolJob.sentence(error) }
+            } catch { failed.append("“\(file.name)”: \(ToolJob.sentence(error))") }
+            isOpening = false
+            if locked != nil { return }
             waiting.removeFirst()
-            locked = nil
-            if !password.isEmpty { return next() }
+            next()
         }
     }
 
-    func unlock(_ password: String) { next(password: password) }
+    nonisolated private static func open(_ file: ToolFile, _ password: String) throws -> PDFDocument {
+        let doc = try PdfFile.open(file.url, password: password)
+        if doc.isEncrypted, doc.permissionsStatus != .owner, !(doc.allowsDocumentChanges && doc.allowsDocumentAssembly) { throw LibraryError("Its owner doesn't allow changing it.") }
+        return doc
+    }
+
+    func unlock(_ password: String) {
+        locked = nil
+        next(password: password)
+    }
 
     func skipLocked() {
         locked = nil
@@ -80,6 +98,7 @@ private struct PdfQuestions: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .overlay { if files.isOpening { ProgressView().controlSize(.large).accessibilityLabel("Opening the PDF") } }
             .alert("Enter password", isPresented: Binding(get: { files.locked != nil }, set: { _ in }), presenting: files.locked) { _ in
                 SecureField("Password", text: $typed)
                 Button("Open") {
@@ -95,7 +114,7 @@ private struct PdfQuestions: ViewModifier {
             } message: { file in
                 Text(files.wrong ? "That password doesn't open “\(file.name)”. Try again." : "“\(file.name)” is locked.")
             }
-            .alert("Can't use this PDF", isPresented: Binding(get: { files.problem != nil }, set: { if !$0 { files.problem = nil } })) {
+            .alert("That didn't work", isPresented: Binding(get: { files.problem != nil }, set: { if !$0 { files.problem = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(files.problem ?? "") }
     }

@@ -1,9 +1,216 @@
 import SwiftUI
 
+/// Pages: their order, new ones, cropping, numbers, footer and backgrounds.
 struct PagesView: View {
-    var start: ToolStart
+    @StateObject private var model = PagesModel()
+    @State private var start: ToolStart
 
-    init(start: ToolStart) { self.start = start }
+    init(start: ToolStart) { _start = State(initialValue: start) }
 
-    var body: some View { NotHereYet(start: start) }
+    var body: some View { PagesWork(model: model, files: model.files, job: model.job, start: $start) }
+}
+
+private struct PagesWork: View {
+    @ObservedObject var model: PagesModel
+    @ObservedObject var files: PdfFiles
+    @ObservedObject var job: ToolJob
+    @Binding var start: ToolStart
+    @EnvironmentObject private var nav: Navigator
+    @State private var ask: Ask?
+    /// Where new pages come from, once the sheet that asked has gone.
+    @State private var next: PickSource?
+    @State private var source: PickSource?
+    @State private var screen: Screen?
+    /// The page that shows on the screen of single pages, and the first one to be seen in the grid.
+    @State private var one = 0
+    @State private var top: Int?
+    @State private var isDragging = false
+    @State private var sharing: MadeFiles?
+    /// How many screens were open with this one on top.
+    @State private var depth = 0
+
+    private enum Ask: Hashable, Identifiable {
+        case add, split, send(move: Bool)
+        var id: Self { self }
+    }
+
+    private enum Screen: Identifiable {
+        case one, numbers, footer
+        var id: Self { self }
+    }
+
+    var body: some View {
+        Group {
+            if let edit = model.edit { frame(edit) } else if job.isBusy { ProgressView("Opening the PDF").frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.page) } else {
+                ToolStartView(tool: .pages, title: start.title, message: message) { files.add($0) }
+            }
+        }
+        .opensPdfs(files)
+        // The camera and Photos give pictures, each a page; the others PDFs, with all of their pages.
+        .picksFiles($source, kinds: source == .camera || source == .photos ? [.picture] : [.pdf], many: true) { model.add($0) }
+        .task {
+            files.add(start.files)
+            start.files = []
+        }
+        .onChange(of: files.files.map(\.id), initial: true) { model.take() }
+        .onChange(of: model.edit == nil) { if model.edit != nil { open(start.part) } }
+        .onChange(of: model.isGone) { if model.isGone { leave() } }
+        .onAppear { depth = nav.path.count }
+        .onDisappear { if nav.path.count < depth { model.isLeft = true } }
+    }
+
+    private var message: String {
+        switch start.part {
+        case .addPage: "Add pages from the camera, your photos or another PDF, or blank ones."
+        case .numbering: "Put page numbers on every page of a PDF."
+        case .footer: "Put a line of text at the bottom of every page of a PDF."
+        default: "Put the pages of a PDF in order, add and remove some, crop, turn and number them."
+        }
+    }
+
+    /// The part whose tile was tapped, now that there is a document.
+    private func open(_ part: Shortcut?) {
+        switch part {
+        case .addPage: ask = .add
+        case .numbering: number()
+        case .footer: show(.footer)
+        default: if DemoMode.screen == "tool-pages-one" || DemoMode.screen == "tool-pages-crop", let first = model.pages.first { show(.one, first.id) }
+        }
+    }
+
+    private func show(_ new: Screen, _ page: Int = 0) {
+        model.pause()
+        model.notice = nil
+        one = page
+        screen = new
+    }
+
+    private func number() {
+        model.startNumbers()
+        show(.numbers)
+    }
+
+    /// Back, past the screen of a document that isn't there any more.
+    private func leave() {
+        (screen, ask) = (nil, nil)
+        if let id = files.files.first?.from?.id { nav.back(to: .doc(id)) }
+        if !nav.path.isEmpty { nav.path.removeLast() }
+    }
+
+    // MARK: - The pages
+
+    private func frame(_ edit: PagesEdit) -> some View {
+        let count = edit.pages.count, chosen = model.ticked.count, own = model.own
+        return ToolFrame(
+            job: job, keeping: Keeping(from: model.sources, replaces: own, lost: lost(own)), ready: !isDragging,
+            summary: chosen == 0 ? PagesModel.count(count) : "\(chosen) chosen",
+            detail: files.hadPassword ? "A new file has no password" : model.isChanged && !job.saved ? "Not saved yet" : model.name,
+            doing: "Writing the PDF", make: { try await model.make() }
+        ) {
+            VStack(spacing: 0) {
+                if !model.hintSeen && count > 1 { hint }
+                PagesGrid(model: model, isDragging: $isDragging, top: $top) { show(.one, $0) }
+                    .overlay(alignment: .bottom) { PagesNoticeBar(model: model) }
+                Divider()
+                actions(edit).disabled(isDragging)
+            }
+        }
+        .navigationTitle("Pages")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Group {
+                    PagesUndo(model: model)
+                    Button { model.tickAll(chosen < count) } label: { Image(systemName: chosen < count ? "checklist.unchecked" : "checklist.checked") }
+                        .accessibilityLabel(chosen < count ? "Select all" : "Deselect all")
+                }
+                .disabled(job.isBusy || isDragging)
+            }
+        }
+        .asksBeforeLeaving(model.isChanged && !job.saved, title: "Leave without saving?", message: model.isComing ? "The new pages are still being added." : "The changes to these pages are lost. The document stays as it is.")
+        .asks($model.question)
+        .sensoryFeedback(.selection, trigger: model.ticked)
+        .sheet(item: $ask, onDismiss: { (source, next) = (next, nil) }) { sheet($0, edit).themedPresentation() }
+        .sheet(item: $sharing) { ScanShareSheet(items: $0.urls).ignoresSafeArea().presentationDetents([.medium, .large]) }
+        .fullScreenCover(item: $screen, onDismiss: { model.look = one }) { screen in
+            Group {
+                switch screen {
+                case .one: PagesOne(model: model, id: $one)
+                case .numbers: PagesNumbering(model: model)
+                case .footer: PagesFooting(model: model)
+                }
+            }
+            .themedPresentation()
+        }
+    }
+
+    /// What goes with the old file when the new one takes its place.
+    private func lost(_ own: Doc?) -> String? {
+        var said: [String] = []
+        if own?.scanned == true { said.append("With these changes it becomes an ordinary PDF: its pages can't be cropped or filtered as a scan any more. To keep the scan, save as a new file.") }
+        if files.files.first?.doc.isEncrypted == true { said.append("The new file opens without a password.") }
+        return said.isEmpty ? nil : said.joined(separator: " ")
+    }
+
+    private var hint: some View {
+        HStack(spacing: 12) {
+            Text("Hold a page and drag it to change the order.").font(.subheadline)
+            Spacer(minLength: 0)
+            Button("Got it") { model.gotHint() }.font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+        }
+        .padding(.horizontal, 16)
+        .background(Color.card)
+    }
+
+    @ViewBuilder
+    private func actions(_ edit: PagesEdit) -> some View {
+        let chosen = model.ticked, all = edit.ids
+        if chosen.isEmpty {
+            PagesRow {
+                PagesButton("Add page", "plus") { ask = .add }
+                PagesButton("Numbering", "number") { number() }
+                PagesButton("Footer", "text.append") { show(.footer) }
+                PagesButton("Page by page", "doc") { show(.one, edit.pages[top.flatMap(edit.at) ?? 0].id) }
+                PagesButton("Split", "scissors") { ask = .split }.disabled(all.count < 2)
+                PagesButton("Share", "square.and.arrow.up") { share(all) }
+            }
+        } else {
+            PagesRow {
+                PagesButton("Open", "doc") { if let first = edit.pages.first(where: { chosen.contains($0.id) }) { show(.one, first.id) } }
+                PagesButton("Turn", "rotate.right") { model.turn(chosen) }
+                Menu {
+                    // It stays open: One place later is often tapped several times.
+                    ForEach(PagesOrder.allCases) { way in Button { way.move(chosen, in: model) } label: { Label(way.title, systemImage: way.symbol) }.menuActionDismissBehavior(way == .first || way == .last ? .automatic : .disabled) }
+                } label: { BarLabel(title: "Order", symbol: "arrow.up.arrow.down").frame(width: 76) }
+                PagesButton("Duplicate", "plus.square.on.square") { model.duplicate(chosen) }
+                PagesButton("Share", "square.and.arrow.up") { share(chosen) }
+                PagesButton("Move to", "folder") { ask = .send(move: true) }
+                PagesButton("Copy to", "doc.on.doc") { ask = .send(move: false) }
+                PagesButton("Split off", "scissors") { ask = .split }.disabled(all.count < 2)
+                PagesButton("Delete", "trash", role: .destructive) { model.question = model.delete(chosen) }
+            }
+        }
+    }
+
+    private func share(_ ids: Set<Int>) { model.share(ids) { sharing = MadeFiles(urls: $0) } }
+
+    @ViewBuilder
+    private func sheet(_ which: Ask, _ edit: PagesEdit) -> some View {
+        let chosen = model.ticked
+        switch which {
+        case .add:
+            PagesAdd(onSource: { next = $0; ask = nil }, onBlank: { ask = nil; model.addBlank($0) })
+        case .split:
+            PagesSplit(chosen: chosen.count, count: edit.pages.count, canRemove: model.own != nil) { each, remove in
+                ask = nil
+                let ids = edit.pages.map(\.id).filter { chosen.isEmpty || chosen.contains($0) }
+                model.split(each ? ids.map { [$0] } : [Set(ids)], remove: remove)
+            }
+        case .send(let move):
+            PagesTargets(count: chosen.count, move: move, own: model.own) { target in
+                ask = nil
+                model.send(chosen, to: target, move: move)
+            }
+        }
+    }
 }

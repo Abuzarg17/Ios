@@ -124,6 +124,10 @@ do {
     same("content", text(l.file(of: new)), "newer")
     check("changed", new.signed && new.size == 5 && new.changed > d.changed)
     check("what was read from the old one is gone", !fm.fileExists(atPath: l.side(of: new).path))
+    let kept = try l.add([NewDoc(made("Same pages.pdf", "large"))])[0]
+    try l.beside(kept) { try Data("t".utf8).write(to: $0.appendingPathComponent("text.json")) }
+    let smaller = try l.replace(kept.id, with: made("other.pdf", "small"), side: l.side(of: kept))!
+    same("what still fits can stay beside it", text(l.side(of: smaller).appendingPathComponent("text.json")), "t")
     do { try l.replace(d.id, with: made("x.txt")); check("another type fails", false) } catch { same("message", error.localizedDescription, "This is another type of file.") }
     same("and leaves it as it was", text(l.file(of: l.tree[d.id]!)), "newer")
     try l.beside(d) { _ in check("nothing is written beside a file that changed", false) }

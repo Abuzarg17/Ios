@@ -79,6 +79,11 @@ struct RootView: View {
         .webTextComposer()
         // A Word file being converted covers the tabs (Word/WordViews.swift).
         .wordConversion()
+        // How a conversion ended whose screen was left (Convert/ConvertView.swift).
+        .convertNotice(isFree: state.document == nil) { doc in
+            if tab != .home { tab = .files }
+            (tab == .home ? home : files).open(.doc(doc.id))
+        }
         .tabAccessory(isEnabled: printHidden && state.document != nil) {
             JobAccessory(job: state.job, title: state.document?.title ?? "", printer: state.selected?.displayName,
                          isShowing: printHidden, onOpen: { printHidden = false }, onClose: { state.closeDocument() })
@@ -112,10 +117,10 @@ struct RootView: View {
         }
         .onChange(of: phase) { _, now in
             guard !DemoMode.isOn else { return }
-            if now == .active { state.scan() } else if now == .background { state.stopScan() }
+            if now == .active { state.scan(); TextBackground.wake() } else if now == .background { state.stopScan(); TextBackground.pause() }
         }
         .onAppear {
-            if DemoMode.isOn { DemoMode.apply(to: state) } else { state.scan() }
+            if DemoMode.isOn { DemoMode.apply(to: state) } else { state.scan(); TextBackground.wake() }
         }
     }
 

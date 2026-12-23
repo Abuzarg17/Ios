@@ -1,15 +1,6 @@
 import UIKit
 
-/// A saved signature: black ink on nothing, in a PNG; [color] is what it is shown in.
-struct Signature: Hashable, Identifiable {
-    var file: URL
-    var color: Argb
-    /// In pixels.
-    var width: Int
-    var height: Int
-
-    var id: URL { file }
-
+extension Signature {
     /// The ink in its colour, or in [other]; nil if the file can't be read. Off the main thread.
     func picture(_ other: Argb? = nil) -> UIImage? {
         guard let ink = UIImage(contentsOfFile: file.path(percentEncoded: false))?.cgImage else { return nil }

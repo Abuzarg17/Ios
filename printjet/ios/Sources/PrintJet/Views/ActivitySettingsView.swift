@@ -88,6 +88,8 @@ struct SettingsView: View {
                         Label("Local network access", systemImage: "wifi")
                     }
                 }
+                SignatureSettings()
+                TextBackgroundSection()
                 Section {
                     LabeledContent("Version", value: version)
                     Link(destination: URL(string: "https://printjet-sable.vercel.app")!) {

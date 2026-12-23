@@ -68,18 +68,18 @@ jobs:
             xcrun simctl launch "$DEVICE" app.printjet.ios -PJScreen "$1"
             # The passport screens load a photo and scroll first; give them longer. The Live
             # Activity screens measure and scale their drawing once laid out.
-            case "$1" in passport-*) sleep 12 ;; web-preview) sleep 25 ;; tool-checks) sleep 45 ;; word-*|defaults-word) sleep 15 ;; live-activity*|docscan*|viewer*) sleep 8 ;; *) sleep 6 ;; esac
+            case "$1" in passport-*) sleep 12 ;; web-preview) sleep 25 ;; tool-checks) sleep 80 ;; word-*|defaults-word) sleep 15 ;; live-activity*|docscan*|viewer*) sleep 8 ;; *) sleep 6 ;; esac
             xcrun simctl io "$DEVICE" screenshot "shots/$2.png"
           }
           xcrun simctl ui "$DEVICE" appearance light
           n=1
           # Feature branch (tools, My files, Ask AI): only the screens it adds or changes, to spare
           # Mac minutes. tool-checks tries what only an iPhone can run, and says what failed.
-          for s in tool-checks home-new home tools tools-ai files files-folder doc-pdf doc-word doc-picture ask ask-chat ask-task tool-merge tool-split tool-compress tool-protect document viewer; do
+          for s in tool-checks home tools doc-pdf doc-picture tool-pages tool-pages-one tool-pages-crop tool-sign tool-sign-list tool-sign-draw tool-sign-type tool-watermark tool-edit tool-edit-objects tool-edit-typing tool-edit-options tool-edit-covers tool-text tool-text-table tool-text-details tool-text-languages tool-text-save tool-listen tool-listen-language tool-listen-summary tool-translate tool-translate-original tool-convert tool-convert-running tool-convert-done tool-convert-failed tool-split tool-compress web-preview; do
             shoot "$s" "$(printf %02d $n)-$s"; n=$((n+1))
           done
           xcrun simctl ui "$DEVICE" appearance dark
-          for s in home tools files doc-pdf ask-chat tool-merge tool-split tool-compress; do
+          for s in tools tool-pages tool-sign tool-edit-objects tool-text tool-listen tool-translate tool-convert-done; do
             shoot "$s" "$(printf %02d $n)-$s-dark"; n=$((n+1))
           done
           ls -la shots

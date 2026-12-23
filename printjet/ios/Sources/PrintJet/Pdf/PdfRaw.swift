@@ -18,7 +18,8 @@ enum PdfObject: Equatable {
     /// Anything else between spaces: "obj", "stream", what a page's content does.
     case word(String)
 
-    var int: Int? { if case .int(let n) = self { n } else { number.map(Int.init) } }
+    /// Nil for a number that nothing in a PDF can have.
+    var int: Int? { if case .int(let n) = self { n } else { number.flatMap { abs($0) < 1e15 ? Int($0) : nil } } }
     var number: Double? {
         switch self {
         case .int(let n): Double(n)
@@ -54,12 +55,22 @@ struct PdfReader {
     init(_ data: Data, at: Int = 0) {
         // Counted from 0, whatever part of a bigger one it is.
         self.data = data.startIndex == 0 ? data : Data(data)
-        self.at = at
+        self.at = min(max(0, at), data.count)
         end = data.count
     }
 
     static func isSpace(_ c: UInt8) -> Bool { c == 32 || c == 10 || c == 13 || c == 9 || c == 12 || c == 0 }
     static func isMark(_ c: UInt8) -> Bool { [40, 41, 60, 62, 91, 93, 123, 125, 47, 37].contains(c) }
+
+    /// Every name in [text], wherever it stands: also one that is there by chance, in a picture or between brackets.
+    static func names(in text: Data) -> Set<String> {
+        var r = PdfReader(text), out: Set<String> = []
+        while let slash = r.data[r.at...].firstIndex(of: 47) {
+            r.at = slash
+            out.insert(r.name())
+        }
+        return out
+    }
 
     mutating func space() {
         while at < end {
@@ -167,14 +178,23 @@ struct PdfReader {
 /**
  A PDF object by object, for what PDFKit has no way to do, such as packing its pictures anew. It
  reads what is in the file's own table of objects, and writes all that is still used. A PDF with a
- password, or a damaged one, throws OddPdf: PDFKit writes such a file anew first (PdfFile.write).
+ password throws OddPdf, and so does a damaged one, also if only one object isn't where the table
+ says: PDFKit writes such a file anew first (PdfFile.raw).
  */
 final class PdfRaw {
-    private enum Place { case at(Int), inside(Int, Int) }
+    private enum Place { case at(Int), inside(Int, Int), free }
+
+    /// The most objects a PDF can have, as the format itself says it.
+    private static let mostObjects = 8_388_607
 
     private let data: Data
     private var places: [Int: Place] = [:]
-    private var bundles: [Int: [PdfObject]] = [:]
+    private var bundles: [Int: [(number: Int, object: PdfObject)]] = [:]
+    /// Where it is reading just now: a stream's length can stand in another object, and that one mustn't lead back here.
+    private var reading: Set<Int> = []
+    /// Something isn't where the table says, or a page can't be read that was to be changed. Written like this,
+    /// the PDF would lack it without a word, so `write` throws OddPdf.
+    var isBroken = false
     private var changed: [Int: PdfEntry] = [:] { didSet { tree = nil } }
     /// The pages, and what holds them together, as long as nothing changes.
     private var tree: (pages: [(number: Int, dict: [String: PdfObject])], parts: Set<Int>)?
@@ -201,22 +221,27 @@ final class PdfRaw {
         guard var at = r.next()?.int else { throw OddPdf() }
         var seen: Set<Int> = []
         while seen.insert(at).inserted {
-            let more = try table(at)
+            var free: [Int] = []
+            let more = try table(at, &free)
             if trailer.isEmpty { trailer = more }
-            // A table for older readers, and a second one with the rest.
-            if let hidden = more["XRefStm"]?.int { _ = try table(hidden) }
+            // A table for older readers, and a second one with the rest: the first one calls that free.
+            if let hidden = more["XRefStm"]?.int { _ = try table(hidden, &free) }
+            for n in free where places[n] == nil { places[n] = .free }
             guard let older = more["Prev"]?.int else { break }
             at = older
         }
         guard trailer["Encrypt"] == nil, root["Pages"] != nil else { throw OddPdf() }
         last = places.keys.max() ?? 0
+        _ = used()
+        if isBroken { throw OddPdf() }
     }
 
     var root: [String: PdfObject] { trailer["Root"].map { self[$0].dict } ?? [:] }
 
     // MARK: - The table of objects
 
-    private func table(_ at: Int) throws -> [String: PdfObject] {
+    /// [free]: the numbers it has no object for.
+    private func table(_ at: Int, _ free: inout [Int]) throws -> [String: PdfObject] {
         guard (0..<data.count).contains(at) else { throw OddPdf() }
         var r = PdfReader(data, at: at)
         guard let first = r.next() else { throw OddPdf() }
@@ -226,11 +251,11 @@ final class PdfRaw {
                     guard let dict = r.next()?.dict else { throw OddPdf() }
                     return dict
                 }
-                guard case .int(let from) = start, case .int(let count) = r.next(), count >= 0 else { throw OddPdf() }
+                guard case .int(let from) = start, case .int(let count) = r.next(), from >= 0, count >= 0, from <= Self.mostObjects, count <= Self.mostObjects - from else { throw OddPdf() }
                 for n in from..<(from + count) {
                     guard case .int(let place) = r.next(), r.next() != nil, case .word(let kind) = r.next() else { throw OddPdf() }
                     // The newest table comes first: what it says counts.
-                    if kind == "n", places[n] == nil { places[n] = .at(place) } else if places[n] == nil { places[n] = .inside(-1, 0) }
+                    if kind != "n" { free.append(n) } else if places[n] == nil { places[n] = .at(place) }
                 }
             }
             throw OddPdf()
@@ -249,13 +274,16 @@ final class PdfRaw {
             return v
         }
         let bytes = widths.reduce(0, +)
+        guard bytes > 0 else { throw OddPdf() }
         for part in stride(from: 0, to: index.count - 1, by: 2) {
-            for n in index[part]..<(index[part] + max(0, index[part + 1])) {
-                guard i + bytes <= rows.count else { break }
+            let from = index[part], count = min(index[part + 1], (rows.count - i) / bytes)
+            guard count > 0 else { continue }
+            guard from >= 0, from <= Self.mostObjects, count <= Self.mostObjects - from else { throw OddPdf() }
+            for n in from..<(from + count) {
                 let next = i + bytes
                 let kind = widths[0] == 0 ? 1 : field(widths[0]), a = field(widths[1]), b = field(widths[2])
                 i = next
-                if places[n] == nil { places[n] = kind == 1 ? .at(a) : kind == 2 ? .inside(a, b) : .inside(-1, 0) }
+                if kind != 1 && kind != 2 { free.append(n) } else if places[n] == nil { places[n] = kind == 1 ? .at(a) : .inside(a, b) }
             }
         }
         return entry.dict
@@ -263,7 +291,8 @@ final class PdfRaw {
 
     /// The object that begins at this place, with its stream.
     private func read(_ at: Int, _ number: Int? = nil) throws -> PdfEntry {
-        guard (0..<data.count).contains(at) else { throw OddPdf() }
+        guard (0..<data.count).contains(at), reading.insert(at).inserted else { throw OddPdf() }
+        defer { reading.remove(at) }
         var r = PdfReader(data, at: at)
         guard case .int(let n) = r.next(), number == nil || n == number, case .int = r.next(), r.next() == .word("obj"), let object = r.next() else { throw OddPdf() }
         guard case .dict(let dict) = object else { return PdfEntry(object: object) }
@@ -273,7 +302,7 @@ final class PdfRaw {
         if r.at < r.end, data[r.at] == 10 { r.at += 1 }
         let start = r.at
         // Some programs count wrongly: what is right is where it says that the stream ends.
-        if let length = dict["Length"].flatMap({ self[$0].object.int }), length >= 0, start + length <= data.count {
+        if let length = dict["Length"].flatMap({ self[$0].object.int }), length >= 0, length <= data.count - start {
             var after = PdfReader(data, at: start + length)
             if after.next() == .word("endstream") { return PdfEntry(object: object, stream: data[start..<(start + length)]) }
         }
@@ -294,19 +323,25 @@ final class PdfRaw {
 
     subscript(_ number: Int) -> PdfEntry {
         get {
-            if let new = changed[number] { return new }
-            switch places[number] {
-            case .at(let at): return (try? read(at, number)) ?? PdfEntry(object: .null)
-            case .inside(let bundle, let i):
-                guard bundle >= 0 else { break }
-                let list = bundles[bundle] ?? unpacked(bundle)
-                bundles[bundle] = list
-                if list.indices.contains(i) { return PdfEntry(object: list[i]) }
-            case nil: break
-            }
+            if let there = changed[number] ?? there(number) { return there }
+            isBroken = true
             return PdfEntry(object: .null)
         }
         set { changed[number] = newValue }
+    }
+
+    /// What the file has under this number: null if it has nothing, nil if it isn't where the table says.
+    private func there(_ number: Int) -> PdfEntry? {
+        switch places[number] {
+        case .at(let at): return try? read(at, number)
+        case .inside(let bundle, let i):
+            let list = bundles[bundle] ?? unpacked(bundle)
+            bundles[bundle] = list
+            // Some programs count wrongly here, too.
+            let one = list.indices.contains(i) && list[i].number == number ? list[i] : list.first { $0.number == number }
+            return one.map { PdfEntry(object: $0.object) }
+        case .free, nil: return PdfEntry(object: .null)
+        }
     }
 
     /// Another object, and the number it gets.
@@ -316,15 +351,15 @@ final class PdfRaw {
         return last
     }
 
-    /// The objects in a stream full of them.
-    private func unpacked(_ bundle: Int) -> [PdfObject] {
+    /// The objects in a stream full of them, with their numbers.
+    private func unpacked(_ bundle: Int) -> [(number: Int, object: PdfObject)] {
         guard case .at(let at) = places[bundle], let entry = try? read(at, bundle), let text = decoded(entry), let count = entry.dict["N"]?.int, let first = entry.dict["First"]?.int else { return [] }
         var head = PdfReader(text)
-        var list: [PdfObject] = []
-        for _ in 0..<count {
-            guard head.next() != nil, let at = head.next()?.int, first + at <= text.count else { break }
+        var list: [(number: Int, object: PdfObject)] = []
+        while list.count < count {
+            guard let number = head.next()?.int, let at = head.next()?.int, first >= 0, at >= 0, at <= text.count - first else { break }
             var body = PdfReader(text, at: first + at)
-            list.append(body.next() ?? .null)
+            list.append((number, body.next() ?? .null))
         }
         return list
     }
@@ -360,14 +395,21 @@ final class PdfRaw {
     func pageTree() -> (pages: [(number: Int, dict: [String: PdfObject])], parts: Set<Int>) {
         if let tree { return tree }
         var out: [(Int, [String: PdfObject])] = [], seen: Set<Int> = []
-        func add(_ ref: PdfObject, _ above: [String: PdfObject]) {
-            guard let n = ref.ref, seen.insert(n).inserted else { return }
+        // Not one within the other: some files are built to be deeper than there is room for that.
+        var todo: [(PdfObject, [String: PdfObject])] = root["Pages"].map { [($0, [:])] } ?? []
+        while let (ref, above) = todo.popLast() {
+            guard let n = ref.ref else { continue }
             let dict = self[n].dict
             var own = above
             for key in ["Resources", "MediaBox", "CropBox", "Rotate"] { if let v = dict[key] { own[key] = v } }
-            if let kids = dict["Kids"].flatMap({ self[$0].object.array }) { kids.forEach { add($0, own) } } else { out.append((n, dict.merging(own) { a, _ in a })) }
+            if let kids = dict["Kids"].flatMap({ self[$0].object.array }) {
+                if seen.insert(n).inserted { todo += kids.reversed().map { ($0, own) } }
+            } else if !dict.isEmpty {
+                // A page can stand there more than once.
+                seen.insert(n)
+                out.append((n, dict.merging(own) { a, _ in a }))
+            }
         }
-        root["Pages"].map { add($0, [:]) }
         tree = (out, seen)
         return (out, seen)
     }
@@ -393,14 +435,14 @@ final class PdfRaw {
     /// The fields for digital signatures, with one in them or not.
     func signatures() -> [Int] {
         var out: [Int] = [], seen: Set<Int> = []
-        func add(_ field: PdfObject, _ kind: String?) {
-            guard let n = field.ref, seen.insert(n).inserted else { return }
-            let dict = self[n].dict
-            let kind = dict["FT"]?.name ?? kind
+        let top = root["AcroForm"].flatMap { self[$0].dict["Fields"] }.flatMap { self[$0].object.array } ?? []
+        var todo: [(PdfObject, String?)] = top.reversed().map { ($0, nil) }
+        while let (field, above) = todo.popLast() {
+            guard let n = field.ref, seen.insert(n).inserted else { continue }
+            let dict = self[n].dict, kind = dict["FT"]?.name ?? above
             if kind == "Sig" { out.append(n) }
-            dict["Kids"].flatMap { self[$0].object.array }?.forEach { add($0, kind) }
+            todo += (dict["Kids"].flatMap { self[$0].object.array } ?? []).reversed().map { ($0, kind) }
         }
-        if let form = root["AcroForm"], let fields = self[form].dict["Fields"] { self[fields].object.array?.forEach { add($0, nil) } }
         return out
     }
 
@@ -422,8 +464,9 @@ final class PdfRaw {
 
     // MARK: - Writing
 
-    /// Writes all that is used, small objects packed together, as Word and LaTeX do it (PDF 1.5).
+    /// Writes all that is used, small objects packed together, as Word and LaTeX do it (PDF 1.5). If it throws, a part of the file is there.
     func write(to file: URL, step: () throws -> Void = {}) throws {
+        if isBroken { throw OddPdf() }
         try Data().write(to: file)
         let out = try FileHandle(forWritingTo: file)
         defer { try? out.close() }
@@ -539,7 +582,7 @@ extension PdfObject {
 
     static func digits(_ n: Double) -> String {
         guard n.isFinite else { return "0" }
-        let whole = Int((n * 100_000).rounded()), rest = String(abs(whole) % 100_000)
+        let whole = Int((min(max(n, -1e12), 1e12) * 100_000).rounded()), rest = String(abs(whole) % 100_000)
         return whole % 100_000 == 0 ? "\(whole / 100_000)" : (whole < 0 ? "-" : "") + "\(abs(whole) / 100_000)." + String(repeating: "0", count: 5 - rest.count) + rest
     }
 
@@ -601,6 +644,8 @@ enum PdfPacking {
         case "FlateDecode", "Fl": return inflate(data).flatMap { predicted($0, how) }
         case "ASCII85Decode", "A85": return ascii85(data)
         case "ASCIIHexDecode", "AHx": return hex(data)
+        case "LZWDecode", "LZW": return lzw(data, early: how["EarlyChange"]?.int ?? 1).flatMap { predicted($0, how) }
+        case "RunLengthDecode", "RL": return runs(data)
         default: return nil
         }
     }
@@ -650,6 +695,62 @@ enum PdfPacking {
             }
         }
         return Data(out)
+    }
+
+    /// As TIFF pictures and older PDFs are packed: each code stands for a byte, or for the bytes of the code
+    /// before it and one more. [early]: codes grow by a bit one sooner than they must.
+    private static func lzw(_ data: Data, early: Int) -> Data? {
+        // What a code stands for came out before, so its place there is enough.
+        var out: [UInt8] = [], known: [(at: Int, count: Int)] = [], last: (at: Int, count: Int)?
+        var held = 0, bits = 0, width = 9
+        for byte in data {
+            held = held << 8 | Int(byte)
+            bits += 8
+            guard bits >= width else { continue }
+            bits -= width
+            let code = held >> bits
+            held &= 1 << bits - 1
+            if code == 257 { return Data(out) }
+            if code == 256 {
+                known.removeAll(keepingCapacity: true)
+                last = nil
+                width = 9
+                continue
+            }
+            let at = out.count
+            // The byte that this ends with comes out just now.
+            if let last, known.count < 4096 - 258 { known.append((last.at, last.count + 1)) }
+            if code < 256 { out.append(UInt8(code)) } else {
+                guard last != nil, code - 258 < known.count else { return nil }
+                let there = known[code - 258]
+                for i in there.at..<(there.at + there.count) { out.append(out[i]) }
+            }
+            guard out.count <= most else { return nil }
+            last = (at, out.count - at)
+            let next = 258 + known.count + early
+            width = next >= 2048 ? 12 : next >= 1024 ? 11 : next >= 512 ? 10 : 9
+        }
+        return out.isEmpty && !data.isEmpty ? nil : Data(out)
+    }
+
+    /// So many bytes as they are, or one so many times.
+    private static func runs(_ data: Data) -> Data? {
+        var out = Data(), at = data.startIndex
+        while at < data.endIndex, data[at] != 128 {
+            let n = Int(data[at])
+            at += 1
+            if n < 128 {
+                guard data.endIndex - at > n else { return nil }
+                out.append(data[at...(at + n)])
+                at += n + 1
+            } else {
+                guard at < data.endIndex else { return nil }
+                out.append(contentsOf: repeatElement(data[at], count: 257 - n))
+                at += 1
+            }
+            guard out.count <= most else { return nil }
+        }
+        return out
     }
 
     private static func ascii85(_ data: Data) -> Data? {

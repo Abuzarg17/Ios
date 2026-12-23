@@ -1,0 +1,159 @@
+import ImageIO
+import PDFKit
+import UIKit
+import UniformTypeIdentifiers
+
+/// A page to take a picture of; its size is in points.
+struct ConvertPage {
+    var width: Double
+    var height: Double
+    /// It has only its own pixels, where a page of a PDF is sharp at any size.
+    var isPicture: Bool
+    /// Its picture on white, this many pixels to a point.
+    var draw: (Double) throws -> CGImage
+}
+
+/// The pages of PDFs and pictures, one file after the other: as pictures, or as words with their places.
+enum ConvertReader {
+    /// With fewer letters and digits than this a page of a PDF has no text of its own.
+    private static let few = 12
+    /// On paper the short side of a picture is as wide as A4.
+    private static let paper = 595.0
+    /// How high letters are in the box around a line that was read in a picture.
+    private static let letters = 0.8
+
+    static func isPicture(_ file: URL) -> Bool { DocKind.of(file.pathExtension) == .picture }
+
+    // MARK: - As pictures
+
+    /// Hands on one page after the other, with its place and how many there are; [only] these of each file. Away from the main thread.
+    static func pages(_ files: [URL], only: Range<Int>? = nil, _ take: (_ page: ConvertPage, _ index: Int, _ of: Int) throws -> Void) throws {
+        let docs = try files.map { try isPicture($0) ? nil : PdfFile.open($0) }
+        let count = docs.reduce(0) { $0 + ($1?.pageCount ?? 1) }
+        var n = 0
+        for (file, doc) in zip(files, docs) {
+            for i in only ?? 0..<(doc?.pageCount ?? 1) {
+                try Task.checkCancellation()
+                try autoreleasepool { try take(try doc.map { try page($0, i) } ?? picture(file), n, count) }
+                n += 1
+            }
+        }
+    }
+
+    private static func page(_ doc: PDFDocument, _ i: Int) throws -> ConvertPage {
+        guard let page = doc.page(at: i) else { throw LibraryError("Page \(i + 1) can't be read. The file may be damaged.") }
+        let size = shown(page)
+        return ConvertPage(width: size.width, height: size.height, isPicture: false) { scale in
+            let edge = max(size.width, size.height) * scale
+            // Half as large where the memory isn't enough.
+            guard let image = DocText.image(of: page, edge: edge) ?? DocText.image(of: page, edge: edge / 2), let white = onWhite(image) else { throw LibraryError("Page \(i + 1) can't be drawn. The file may be damaged.") }
+            return white
+        }
+    }
+
+    private static func picture(_ file: URL) throws -> ConvertPage {
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil), let about = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = (about[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue, let h = (about[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue, w > 0, h > 0 else { throw unreadable }
+        // 5 to 8 stand for a picture that lies on its side.
+        let lies = ((about[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1) > 4
+        return ConvertPage(width: (lies ? h : w) * ConvertScale.picture, height: (lies ? w : h) * ConvertScale.picture, isPicture: true) { scale in
+            try picture(file, edge: min(max(w, h), max(w, h) * ConvertScale.picture * scale))
+        }
+    }
+
+    /// Upright, on white, its long side no longer than [edge].
+    static func picture(_ file: URL, edge: Double) throws -> CGImage {
+        guard let image = ScanImaging.load(file, maxPixels: max(1, Int(edge))), let white = onWhite(image) else { throw unreadable }
+        return white
+    }
+
+    private static let unreadable = LibraryError("This picture can't be read.")
+
+    /// What shows through becomes white, as on paper; a JPEG would make it black.
+    private static func onWhite(_ image: CGImage) -> CGImage? {
+        if [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo) { return image }
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let paper = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        let all = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        paper.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        paper.fill(all)
+        paper.draw(image, in: all)
+        return paper.makeImage()
+    }
+
+    static func write(_ image: CGImage, to file: URL, quality: Double = 0.85) throws {
+        let data = NSMutableData()
+        guard let out = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { throw unreadable }
+        CGImageDestinationAddImage(out, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        guard CGImageDestinationFinalize(out) else { throw unreadable }
+        try (data as Data).write(to: file)
+    }
+
+    /// A page's size as it is shown, turned and cropped.
+    private static func shown(_ page: PDFPage) -> CGSize {
+        let box = page.bounds(for: .cropBox)
+        return page.rotation % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
+    }
+
+    /// The paper for a document made from [file]: that of its first page, or the usual one here.
+    static func paper(_ file: URL) -> ConvertDocx.Paper {
+        let usual = HtmlPdf.paper(), size = isPicture(file) ? usual : (PDFDocument(url: file)?.page(at: 0)).map(shown) ?? usual
+        // Odd sizes, such as a till receipt or a poster, aren't paper to write on.
+        let fits = [size.width, size.height].allSatisfy { 280...1300 ~= $0 }
+        return ConvertDocx.Paper(width: fits ? size.width : usual.width, height: fits ? size.height : usual.height)
+    }
+
+    // MARK: - As words
+
+    /**
+     The words of every page. A PDF gives its own; pages without any and pictures are read on the
+     iPhone. A page that can't be read stays empty, unless it is all of them.
+     */
+    static func words(_ files: [URL], progress: @escaping (Double) -> Void) async throws -> [ConvertWords] {
+        var docs: [PDFDocument?] = []
+        for file in files { docs.append(try await aside { try isPicture(file) ? nil : PdfFile.open(file) }) }
+        let count = docs.reduce(0) { $0 + ($1?.pageCount ?? 1) }
+        var out: [ConvertWords] = [], problem: (any Error)?
+        for (file, doc) in zip(files, docs) {
+            for i in 0..<(doc?.pageCount ?? 1) {
+                progress(Double(out.count) / Double(count))
+                do {
+                    let (own, image) = try await aside { () -> (ConvertWords?, CGImage?) in
+                        try Task.checkCancellation()
+                        guard let doc else { return (nil, try picture(file, edge: DocText.edge)) }
+                        let page = try page(doc, i)
+                        if let own = doc.page(at: i).flatMap(ConvertPdfWords.of) { return (own, nil) }
+                        return (nil, try page.draw(DocText.edge / max(page.width, page.height, 1)))
+                    }
+                    if let own { out.append(own) } else if let image { out.append(try await read(image)) }
+                } catch let stop as CancellationError { throw stop } catch {
+                    problem = problem ?? error
+                    out.append(ConvertWords(words: [], exact: false))
+                    if out.count == count, out.allSatisfy(\.words.isEmpty) { throw problem ?? error }
+                }
+            }
+        }
+        progress(1)
+        return out
+    }
+
+    private static func read(_ image: CGImage) async throws -> ConvertWords {
+        let w = Double(image.width), h = Double(image.height), points = paper / max(1, min(w, h))
+        return ConvertWords(words: try await lines(image).compactMap { line in
+            let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines), box = line.box
+            if text.isEmpty { return nil }
+            return ConvertWord(text: text, left: box.minX * w * points, right: box.maxX * w * points, middle: box.midY * h * points, size: box.height * h * points * letters)
+        }, exact: false)
+    }
+
+    /// iOS can refuse this while another app is in front: then once more when PrintJet is back.
+    private static func lines(_ image: CGImage) async throws -> [OcrLine] {
+        do { return try await Ocr.lines(in: image) } catch let stop as CancellationError { throw stop } catch {
+            while await UIApplication.shared.applicationState == .background { try await Task.sleep(for: .milliseconds(500)) }
+            return try await Ocr.lines(in: image)
+        }
+    }
+
+    /// Whether it is more than a stamp on a scan.
+    static func enough(_ text: String) -> Bool { text.lazy.filter { $0.isLetter || $0.isNumber }.prefix(few).count == few }
+}

@@ -1,0 +1,282 @@
+import PDFKit
+import UIKit
+import Vision
+
+extension Ocr {
+    /**
+     The lines in a picture, each cut where there is as much room as between columns. [languages] are
+     what to look for, as Vision names them, the first before the others; empty: it finds that out.
+     */
+    static func pieces(in image: CGImage, languages: [String], priority: TaskPriority = .userInitiated) async throws -> [[OcrLine]] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        request.automaticallyDetectsLanguage = languages.isEmpty
+        if !languages.isEmpty { request.recognitionLanguages = languages }
+        let work = Task.detached(priority: priority) {
+            do { try VNImageRequestHandler(cgImage: image).perform([request]) } catch {
+                try Task.checkCancellation()
+                throw LibraryError("The text couldn't be read. Try again.")
+            }
+            let ratio = CGFloat(image.width) / CGFloat(max(1, image.height))
+            return (request.results ?? []).compactMap { seen -> [OcrLine]? in
+                guard let best = seen.topCandidates(1).first else { return nil }
+                func piece(_ text: Substring, _ b: CGRect) -> OcrLine { OcrLine(text: String(text), box: CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height), sure: best.confidence) }
+                let words = best.string.split(whereSeparator: \.isWhitespace)
+                let placed = words.compactMap { word in (try? best.boundingBox(for: word.startIndex..<word.endIndex)).map { piece(word, $0.boundingBox) } }
+                // Without a place for every word the line stays whole.
+                return words.count > 1 && placed.count == words.count ? TextLayout.pieces(placed, ratio: ratio) : [piece(best.string[...], seen.boundingBox)]
+            }
+        }
+        return try await withTaskCancellationHandler { try await work.value } onCancel: {
+            work.cancel()
+            request.cancel()
+        }
+    }
+}
+
+extension TextLanguages {
+    /// All that can be chosen on this iPhone.
+    static let offered = TextLanguage.offered(phone: (try? VNRecognizeTextRequest().supportedRecognitionLanguages()) ?? [], ai: Claude.isAvailable)
+
+    private static let key = "textLanguages"
+
+    static var now: TextLanguages {
+        get { TextLanguages(kept: UserDefaults.standard.string(forKey: key), offered: offered) }
+        set { UserDefaults.standard.set(newValue.kept, forKey: key) }
+    }
+}
+
+/**
+ Reads the pages of one PDF, away from the main thread: what a page says itself, or what the iPhone's
+ reader or Claude sees on it. The PDF is opened for this alone, as PDFKit works on one thing at a time.
+ */
+actor TextReader {
+    private let doc: PDFDocument
+    /// The same object by object; nil for a PDF that isn't as it should be.
+    private let raw: PdfRaw?
+    private let dicts: [[String: PdfObject]]
+
+    /// With fewer letters and digits than this a page counts as a picture, such as a scan with a stamp.
+    private static let fewLetters = 12
+
+    init(_ file: URL) throws {
+        doc = try PdfFile.open(file)
+        raw = try? PdfRaw(file)
+        dicts = raw?.pages().map(\.dict) ?? []
+    }
+
+    var pages: Int { doc.pageCount }
+
+    func picture(_ n: Int, edge: CGFloat) -> CGImage? { autoreleasepool { doc.page(at: n).flatMap { DocText.image(of: $0, edge: edge) } } }
+
+    // MARK: - The page's own text
+
+    /// What the PDF says on page [n]; nil if that is next to nothing.
+    func own(_ n: Int) -> TextPage? {
+        guard let page = doc.page(at: n), let text = page.string, text.filter({ $0.isLetter || $0.isNumber }).count >= Self.fewLetters else { return nil }
+        let box = page.bounds(for: .cropBox), turn = page.rotation, size = turn % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
+        guard size.width > 0, size.height > 0 else { return nil }
+        let lines = (Self.words(text, on: page) ?? Self.lines(on: page)).map { line in
+            TextLayout.pieces(line.map { OcrLine(text: $0.text, box: TextBox($0.box, on: box, turn: turn).rect, sure: 1) }, ratio: size.width / size.height)
+        }
+        let unseen = raw.map { dicts.indices.contains(n) && TextUnseen.isUnseen(dicts[n], in: $0) } ?? false
+        let out = TextLayout.page(lines, size: size, source: unseen ? .unseen : .seen)
+        return out.isEmpty ? nil : out
+    }
+
+    private typealias Word = (text: String, box: CGRect)
+
+    /// Every word with its place, line by line; nil if PDFKit doesn't find one of them again.
+    private static func words(_ text: String, on page: PDFPage) -> [[Word]]? {
+        var out: [[Word]] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            var words: [Word] = []
+            for word in line.split(whereSeparator: \.isWhitespace) {
+                let at = NSRange(word.startIndex..<word.endIndex, in: text), breaks = text[..<word.startIndex].reduce(0) { $0 + ($1.isNewline ? $1.utf16.count : 0) }
+                // Some versions of iOS don't count the line breaks.
+                let found = [0, breaks].lazy.compactMap { page.selection(for: NSRange(location: at.location - $0, length: at.length)) }
+                    .first { $0.string?.trimmingCharacters(in: .whitespacesAndNewlines) == String(word) }
+                guard let box = found?.bounds(for: page), box.width > 0, box.height > 0 else { return nil }
+                words.append((String(word), box))
+            }
+            if !words.isEmpty { out.append(words) }
+        }
+        return out
+    }
+
+    /// Whole lines with their places.
+    private static func lines(on page: PDFPage) -> [[Word]] {
+        (page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine() ?? []).compactMap { line in
+            guard let text = line.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, case let box = line.bounds(for: page), box.width > 0, box.height > 0 else { return nil }
+            return [(text, box)]
+        }
+    }
+
+    // MARK: - What is seen on it
+
+    func read(_ n: Int, _ languages: TextLanguages, priority: TaskPriority = .userInitiated) async throws -> TextPage {
+        guard let image = picture(n, edge: DocText.edge) else { throw LibraryError("This page can't be shown, so it can't be read.") }
+        return TextLayout.page(try await Ocr.pieces(in: image, languages: languages.phone(), priority: priority), size: CGSize(width: image.width, height: image.height), source: .phone)
+    }
+
+    /// The page's picture goes to Anthropic: only after the user said so.
+    func ask(_ n: Int, _ languages: TextLanguages) async throws -> TextPage {
+        guard let image = picture(n, edge: 2576) else { throw LibraryError("This page can't be shown, so it can't be read.") }
+        let folder = ToolFolder.new()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sent = try AIPictures.of(image, in: folder)
+        let answer = try await Claude.new.extract(TextAI.question(languages, width: sent.width, height: sent.height), files: [sent.attachment], form: TextAI.form)
+        guard let page = TextAI.page(answer, width: sent.width, height: sent.height) else { throw Self.unclear }
+        return page
+    }
+
+    /// The people and businesses named in [text], which goes to Anthropic.
+    static func names(in text: String) async throws -> [TextDetail] {
+        guard let names = TextAI.names(try await Claude.new.extract(TextAI.namesQuestion(text), form: TextAI.namesForm)) else { throw unclear }
+        return names
+    }
+
+    private static let unclear = AIError(message: "The AI's answer couldn't be read. Try again.", thisOnly: true)
+}
+
+// MARK: - Typed letters in the place of handwriting
+
+extension TextTyped {
+    /// 300 dots an inch on A4.
+    private static let edge: CGFloat = 3508
+
+    /// Writes the pages of [file] to [out], those with handwriting as pictures with typed letters. [text] is what all of them say. Blocking.
+    static func write(_ file: URL, _ text: [TextPage?], to out: URL, step: (_ done: Int, _ of: Int) -> Void) throws {
+        let doc = try PdfFile.open(file), pdf = try PdfFile.raw(doc), hand = text.indices.filter { text[$0]?.handwritten == true }
+        for (i, n) in hand.enumerated() {
+            try Task.checkCancellation()
+            step(i, hand.count)
+            try autoreleasepool {
+                guard let page = doc.page(at: n), let said = text[n], let image = DocText.image(of: page, edge: edge) ?? DocText.image(of: page, edge: edge / 2), let picture = drawn(image, said) else {
+                    throw LibraryError("Page \(n + 1) can't be drawn. The text is still here.")
+                }
+                show(picture, on: n, in: pdf)
+            }
+        }
+        let unseen = text.enumerated().compactMap { n, page in page.flatMap { $0.source != .seen || $0.handwritten ? (n, $0) : nil } }
+        try TextUnseen.write(Dictionary(uniqueKeysWithValues: unseen), in: pdf) { try Task.checkCancellation() }
+        try PdfFile.write(pdf, to: out)
+    }
+
+    /// [image] with every handwritten line covered in the paper's colour, and written again.
+    private static func drawn(_ image: CGImage, _ page: TextPage) -> PdfPicture? {
+        let (w, h) = (image.width, image.height), typed = TextTyped(page, width: w, height: h), all = CGRect(x: 0, y: 0, width: w, height: h)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+              let bytes = c.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        c.setFillColor(UIColor.white.cgColor)
+        c.fill(all)
+        c.draw(image, in: all)
+        let row = c.bytesPerRow
+        /// Its first row is the picture's upper one.
+        func point(_ x: CGFloat, _ y: CGFloat) -> (red: UInt8, green: UInt8, blue: UInt8) {
+            let i = min(h - 1, max(0, Int(y))) * row + min(w - 1, max(0, Int(x))) * 4
+            return (bytes[i], bytes[i + 1], bytes[i + 2])
+        }
+        let papers = typed.lines.map { line in
+            let r = line.cover
+            return paper((0...40).flatMap { i in
+                let part = CGFloat(i) / 40, x = r.minX + r.width * part, y = r.minY + r.height * part
+                return [point(x, r.minY), point(x, r.maxY), point(r.minX, y), point(r.maxX, y)]
+            })
+        }
+        // UIKit writes from the top.
+        c.translateBy(x: 0, y: CGFloat(h))
+        c.scaleBy(x: 1, y: -1)
+        UIGraphicsPushContext(c)
+        defer { UIGraphicsPopContext() }
+        for (line, paper) in zip(typed.lines, papers) {
+            c.setFillColor(red: CGFloat(paper.red) / 255, green: CGFloat(paper.green) / 255, blue: CGFloat(paper.blue) / 255, alpha: 1)
+            c.fill(line.cover)
+        }
+        for (line, paper) in zip(typed.lines, papers) {
+            let ink = isDark(paper) ? UIColor.white : UIColor(white: 0.07, alpha: 1)
+            for row in line.rows where !row.text.isEmpty {
+                func written(_ size: Double) -> NSAttributedString { NSAttributedString(string: row.text, attributes: [.font: UIFont.systemFont(ofSize: size), .foregroundColor: ink]) }
+                let text = written(typed.size(of: row, wide: written(100).size().width / 100)), size = text.size()
+                text.draw(at: CGPoint(x: row.text.isRightToLeft ? row.place.maxX - size.width : row.place.minX, y: row.place.midY - size.height / 2))
+            }
+        }
+        guard let out = c.makeImage(), let data = UIImage(cgImage: out).jpegData(compressionQuality: 0.9) else { return nil }
+        return PdfPicture(data: data, isJpeg: true, width: w, height: h, parts: 3)
+    }
+}
+
+// MARK: - What is open
+
+/// The document that is open: always a PDF of PrintJet's own, whatever was chosen, without a password.
+struct TextWork {
+    var name: String
+    /// Alone in its folder.
+    var file: URL
+    var pages: Int
+    /// What it was made from.
+    var files: [ToolFile]
+    /// A password was typed for one of them: nothing of it is kept, and what is saved has none.
+    var typed: Bool
+    /// Whether the owner of each PDF allows changing it.
+    var mayChange: Bool
+
+    /// The one file it was made from, if it was one.
+    var from: ToolFile? { files.count == 1 ? files[0] : nil }
+
+    /// Such as a photo, larger than its text needs it to be.
+    private static let edge = 4000
+
+    struct Locked: Error {
+        var file: ToolFile
+        var wrong: Bool
+    }
+
+    /// Makes one PDF of [files], in their order. Throws Locked, or a sentence for the user. Blocking.
+    static func open(_ files: [ToolFile], name: String, passwords: [UUID: String] = [:]) throws -> TextWork {
+        let folder = ToolFolder.new(), all = folder.appendingPathComponent("pages.pdf")
+        var mayChange = true
+        do {
+            let parts = try files.enumerated().map { i, file in
+                try Task.checkCancellation()
+                let part = folder.appendingPathComponent("\(i).pdf")
+                try autoreleasepool { if file.kind == .pdf { try pdf(file, passwords[file.id] ?? "", to: part, &mayChange) } else { try picture(file, to: part) } }
+                return part
+            }
+            if parts.count == 1 {
+                try FileManager.default.moveItem(at: parts[0], to: all)
+            } else {
+                try PdfFile.write(PdfBinder.join(parts.map { try PdfFile.raw(PdfFile.open($0)) }) { try Task.checkCancellation() }, to: all)
+                parts.forEach { try? FileManager.default.removeItem(at: $0) }
+            }
+            return TextWork(name: name, file: all, pages: try PdfFile.open(all).pageCount, files: files, typed: !passwords.isEmpty, mayChange: mayChange)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    private static func pdf(_ file: ToolFile, _ password: String, to part: URL, _ mayChange: inout Bool) throws {
+        let doc: PDFDocument
+        do { doc = try PdfFile.open(file.url, password: password) } catch let needs as LockedPdf { throw Locked(file: file, wrong: needs.wrong) }
+        guard doc.isEncrypted else { return try FileManager.default.copyItem(at: file.url, to: part) }
+        if doc.permissionsStatus != .owner {
+            guard doc.allowsCopying else { throw LibraryError("The owner of “\(file.name)” doesn't allow copying from it.") }
+            if !(doc.allowsDocumentChanges && doc.allowsDocumentAssembly) { mayChange = false }
+        }
+        try PdfFile.write(PdfFile.unlocked(doc), to: part)
+    }
+
+    /// Its page has the picture's shape, with nothing white around it.
+    private static func picture(_ file: ToolFile, to part: URL) throws {
+        guard let image = ScanImaging.load(file.url, maxPixels: edge) else { throw LibraryError("“\(file.name)” can't be opened. It may be damaged, or not a picture.") }
+        let photo = part.appendingPathExtension("jpg")
+        try AIPictures.jpeg(image, width: image.width, height: image.height, quality: 0.9, to: photo)
+        defer { try? FileManager.default.removeItem(at: photo) }
+        try PdfFile.write(TextTyped.pdf(PdfPicture(data: Data(contentsOf: photo), isJpeg: true, width: image.width, height: image.height, parts: 3)), to: part)
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+}

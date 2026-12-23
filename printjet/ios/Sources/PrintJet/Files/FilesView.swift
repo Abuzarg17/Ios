@@ -156,8 +156,6 @@ struct FilesView: View {
             }
             .padding(.vertical, 4)
         }
-        // From the edge of the list to the edge of the screen.
-        .scrollClipDisabled()
     }
 
     @ViewBuilder
@@ -395,23 +393,28 @@ struct FilesSearchView: View {
     @ObservedObject private var library = Library.shared
     @State private var words = ""
     @State private var typing = true
+    @StateObject private var texts = TextSearch()
 
     var body: some View {
         let text = words.trimmingCharacters(in: .whitespaces)
-        let found = DocSort.recent.of(library.tree.open(nil).filter { text.isEmpty ? !$0.isFolder : $0.name.localizedCaseInsensitiveContains(text) })
+        let found = DocSort.recent.of(library.tree.open(nil).filter { text.isEmpty ? !$0.isFolder : $0.name.localizedCaseInsensitiveContains(text) || texts.found[$0.id] != nil })
         List(found) { doc in
             Button { nav.open(doc.isFolder ? .folder(doc.id) : .doc(doc.id)) } label: {
                 HStack(spacing: 14) {
                     DocThumbnail(doc: doc)
-                    DocNameAndDetail(doc: doc)
+                    VStack(alignment: .leading, spacing: 2) {
+                        DocNameAndDetail(doc: doc)
+                        if let said = texts.found[doc.id] { Text(said).font(.footnote).lineLimit(3) }
+                    }
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
+        .task(id: text) { await texts.look(for: text) }
         .overlay {
-            if found.isEmpty { EmptyStateView(symbol: "magnifyingglass", title: text.isEmpty ? "No documents yet" : "Nothing found", message: text.isEmpty ? "What you scan or add to My files can be found here." : "No document has “\(text)” in its name.") }
+            if found.isEmpty { EmptyStateView(symbol: "magnifyingglass", title: text.isEmpty ? "No documents yet" : "Nothing found", message: text.isEmpty ? "What you scan or add to My files can be found here." : "No document has “\(text)” in its name or in the text that was read from it.") }
         }
         .searchable(text: $words, isPresented: $typing, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search your documents")
         .navigationTitle("Search")

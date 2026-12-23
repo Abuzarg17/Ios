@@ -78,21 +78,58 @@ extension PdfRaw {
         return out
     }
 
-    /// Takes PrintJet's watermarks off page [n]: their drawings are empty then.
+    /// Takes PrintJet's watermarks off page [n], and off no other: pages share these drawings, so this one gets empty ones in their place.
     func removeWatermarks(on n: Int) {
-        eachDrawing(self[n].dict["Resources"]) { number, dict in
-            if dict[Self.watermark] != nil { self[number] = PdfEntry(object: .dict(["Type": .name("XObject"), "Subtype": .name("Form"), "BBox": .array([.int(0), .int(0), .int(1), .int(1)])]), stream: Data()) }
+        var known: [Int: Int] = [:]
+        if let bare = unmarked(self[n].dict["Resources"], &known) { self[n].dict["Resources"] = bare }
+    }
+
+    /// [resources] without a watermark in any of their drawings; nil if there is none. [known]: the drawings seen, and what stands in their place.
+    private func unmarked(_ resources: PdfObject?, _ known: inout [Int: Int], _ depth: Int = 0) -> PdfObject? {
+        guard let resources, depth < 12 else { return nil }
+        var all = self[resources].dict, objects = self[all["XObject"] ?? .null].dict, states = self[all["ExtGState"] ?? .null].dict, found = false
+        func bare(_ drawing: PdfObject) -> PdfObject? {
+            guard let n = drawing.ref else { return nil }
+            if let there = known[n] { return there == n ? nil : .ref(there) }
+            known[n] = n
+            var entry = self[n]
+            if entry.dict[Self.watermark] != nil {
+                entry = PdfEntry(object: .dict(["Type": .name("XObject"), "Subtype": .name("Form"), "BBox": .array([.int(0), .int(0), .int(1), .int(1)])]), stream: Data())
+            } else if let own = unmarked(entry.dict["Resources"], &known, depth + 1) { entry.dict["Resources"] = own } else { return nil }
+            let new = add(entry)
+            known[n] = new
+            return .ref(new)
         }
+        for (name, drawing) in objects {
+            guard let new = bare(drawing) else { continue }
+            objects[name] = new
+            found = true
+        }
+        // The paper behind a page has the page once more, as its mask.
+        for (name, state) in states {
+            var dict = self[state].dict, mask = self[dict["SMask"] ?? .null].dict
+            guard let new = mask["G"].flatMap(bare) else { continue }
+            mask["G"] = new
+            dict["SMask"] = .dict(mask)
+            states[name] = .dict(dict)
+            found = true
+        }
+        guard found else { return nil }
+        if !objects.isEmpty { all["XObject"] = .dict(objects) }
+        if !states.isEmpty { all["ExtGState"] = .dict(states) }
+        return .dict(all)
     }
 
     /// Every drawing, also one inside another: a page on another paper is one drawing.
-    private func eachDrawing(_ resources: PdfObject?, _ depth: Int = 0, _ work: (Int, [String: PdfObject]) -> Void) {
-        guard let resources, depth < 5 else { return }
-        for object in (self[resources].dict["XObject"].map { self[$0].dict } ?? [:]).values {
-            guard let n = object.ref else { continue }
-            let dict = self[n].dict
-            work(n, dict)
-            eachDrawing(dict["Resources"], depth + 1, work)
+    private func eachDrawing(_ resources: PdfObject?, _ work: (Int, [String: PdfObject]) -> Void) {
+        var todo = [resources], seen: Set<Int> = []
+        while let next = todo.popLast() {
+            for object in (next.flatMap { self[$0].dict["XObject"] }.map { self[$0].dict } ?? [:]).values {
+                guard let n = object.ref, seen.insert(n).inserted else { continue }
+                let dict = self[n].dict
+                work(n, dict)
+                todo.append(dict["Resources"])
+            }
         }
     }
 
@@ -100,10 +137,13 @@ extension PdfRaw {
 
     /// Puts them on page [n], with [note] on how they were set up. [words] is a drawing for the page as it
     /// is shown; the paper shows where the page is white, or nearly so.
+    /// See `isBroken` for a page that can't be read.
     func dress(_ n: Int, note: String, paper: PdfPaper?, words: Int?) {
         let m = place(self[n].dict).fromShown.words
         var after = "Q\n"
-        if let paper, let behind = behind(n, paper) { after += "q /\(name(behind, "PJBack", on: n, always: true)) Do Q\n" }
+        if let paper {
+            if let behind = behind(n, paper) { after += "q /\(name(behind, "PJBack", on: n, always: true)) Do Q\n" } else { isBroken = true }
+        }
         if let words { after += "q \(m) /\(name(words, "PJStamp", on: n, always: true)) Do Q\n" }
         wrap(n, Self.begin + Data("q\n".utf8) + Self.end, Self.begin + Data(after.utf8) + Self.end)
         self[n].dict[Self.dress] = .text(note)

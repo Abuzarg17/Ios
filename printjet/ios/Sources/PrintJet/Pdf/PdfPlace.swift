@@ -74,7 +74,8 @@ extension PdfRaw {
     /// Four numbers that are a box with something in it.
     func box(_ object: PdfObject?) -> PdfBox? {
         let n = list(object).compactMap(\.number)
-        guard n.count == 4 else { return nil }
+        // No paper is that large: something is wrong with these.
+        guard n.count == 4, n.allSatisfy({ abs($0) < 1e7 }) else { return nil }
         let b = PdfBox(x0: min(n[0], n[2]), y0: min(n[1], n[3]), x1: max(n[0], n[2]), y1: max(n[1], n[3]))
         return b.width > 0 && b.height > 0 ? b : nil
     }
@@ -99,7 +100,7 @@ extension PdfRaw {
         if let box = place.fromScreen(part).within(place.box) { show(n, box) }
     }
 
-    /// Puts the page on another paper: what it draws becomes one drawing, stretched to fill it, or centred with its own shape.
+    /// Puts the page on another paper: what it draws becomes one drawing, stretched to fill it, or centred with its own shape. See `isBroken` for what can't be read.
     func put(_ n: Int, on paper: PdfSize, fit: Bool) {
         var page = self[n].dict
         let place = place(page), box = place.box
@@ -112,7 +113,10 @@ extension PdfRaw {
         let m = PdfMatrix(a: x, d: y, x: (w - box.width * x) / 2 - box.x0 * x, y: (h - box.height * y) / 2 - box.y0 * y)
         var drawing: [String: PdfObject] = ["Type": .name("XObject"), "Subtype": .name("Form"), "BBox": box.object, "Matrix": m.object, "Resources": page["Resources"] ?? .dict([:])]
         drawing["Group"] = page["Group"]
-        guard let made = made(drawing, content(page)) else { return }
+        guard let made = made(drawing, content(page)) else {
+            isBroken = true
+            return
+        }
         page["Resources"] = .dict(["XObject": .dict(["PJPage": .ref(add(made))])])
         page["Contents"] = .ref(add(packed([:], Data("/PJPage Do".utf8))))
         page["MediaBox"] = PdfBox(x0: 0, y0: 0, x1: w, y1: h).object

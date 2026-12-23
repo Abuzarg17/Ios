@@ -12,22 +12,58 @@ func same<T: Equatable>(_ what: String, _ got: T, _ want: T, line: Int = #line) 
     check("\(what): got \(got), want \(want)", got == want, line: line)
 }
 
+// "try <file>": all that the tools do with a PDF, with no more room for calls within calls than iOS gives. See `survives`.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "try" {
+    let file = URL(fileURLWithPath: CommandLine.arguments[2]), out = file.appendingPathExtension("out")
+    let work = Thread {
+        for one: () throws -> Void in [
+            { try PdfShrinker(file).shrink(to: out, level: .high, scan: false, pack: { _, _, _, _ in nil }) { _, _ in } },
+            { try PdfBinder.join([PdfRaw(file), PdfRaw(file)]).write(to: out) },
+            { try PdfBinder.bind([PdfRaw(file)], [PagePlan(page: 0, turn: 90, paper: PdfSize(width: 100, height: 100), fit: true)], .first).write(to: out) },
+        ] { do { try one() } catch {} }
+        exit(0)
+    }
+    work.stackSize = 512 << 10
+    work.start()
+    while true { sleep(1) }
+}
+
+/// Whether the tools come through this file: some are built, or damaged, so that a program ends or never stops. It has a process of its own.
+func survives(_ file: URL) throws -> String {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    process.arguments = ["try", file.path]
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    let late = Date() + 20
+    while process.isRunning, Date() < late { usleep(20_000) }
+    if process.isRunning {
+        process.terminate()
+        return "hangs"
+    }
+    return process.terminationStatus == 0 && process.terminationReason == .exit ? "yes" : "crashes"
+}
+
 let root = FileManager.default.temporaryDirectory.appendingPathComponent("pdf-checks-\(UUID().uuidString)", isDirectory: true)
 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 defer { try? FileManager.default.removeItem(at: root) }
 
 func latin(_ s: String) -> Data { s.data(using: .isoLatin1)! }
 
-/// A PDF of these objects, the first one its root, with the table that says where each begins.
-func made(_ objects: [Data], trailer: String = "") -> URL {
-    var out = latin("%PDF-1.4\n"), places: [Int] = []
+/// A PDF of these objects, the first one its root, with the table that says where each begins. [wrong]: one
+/// whose place it has wrong. [start]: where the table is said to be. [last]: the number of the last object.
+func made(_ objects: [Data], trailer: String = "", wrong: Int? = nil, start: String? = nil, last: Int? = nil) -> URL {
+    var out = latin("%PDF-1.4\n"), rows: [String] = []
     for (i, o) in objects.enumerated() {
-        places.append(out.count)
-        out.append(latin("\(i + 1) 0 obj\n") + o + latin("\nendobj\n"))
+        let place = "\(out.count + (wrong == i + 1 ? 3 : 0))"
+        rows.append(String(repeating: "0", count: 10 - place.count) + "\(place) 00000 n \n")
+        out.append(latin("\(i + 1 == objects.count ? last ?? i + 1 : i + 1) 0 obj\n") + o + latin("\nendobj\n"))
     }
-    let table = out.count
-    out.append(latin("xref\n0 \(objects.count + 1)\n0000000000 65535 f \n" + places.map { String(repeating: "0", count: 10 - String($0).count) + "\($0) 00000 n \n" }.joined()))
-    out.append(latin("trailer\n<< /Size \(objects.count + 1) /Root 1 0 R \(trailer) >>\nstartxref\n\(table)\n%%EOF\n"))
+    let table = out.count, end = last ?? objects.count
+    if last != nil { rows.insert("\(end) 1\n", at: objects.count - 1) }
+    out.append(latin("xref\n0 \(last == nil ? objects.count + 1 : objects.count)\n0000000000 65535 f \n" + rows.joined()))
+    out.append(latin("trailer\n<< /Size \(end + 1) /Root 1 0 R \(trailer) >>\nstartxref\n\(start ?? "\(table)")\n%%EOF\n"))
     let url = root.appendingPathComponent(UUID().uuidString + ".pdf")
     try! out.write(to: url)
     return url
@@ -122,7 +158,7 @@ do {
     let looks = stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /P 5 0 R >> >>", latin("/P Do"))
     same("in a note", size(try shrunk(picturePage(content: "", more: [looks], page: "/Annots [<< /Type /Annot /Subtype /Stamp /Rect [10 10 28 19] /AP << /N 6 0 R >> >>]"))), [18, 9])
     let small = "q 18 0 0 9 0 0 cm /Im Do Q"
-    same("not a page that can't be followed", size(try shrunk(picturePage(content: small + " /Fm Do", more: [stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Filter /LZWDecode", latin("x"))]))), [40, 20])
+    same("not a page that can't be followed", size(try shrunk(picturePage(content: small + " /Fm Do", more: [stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Filter /Unheard", latin("x"))]))), [40, 20])
     same("a picture in the page's own text doesn't end it", size(try shrunk(picturePage(content: "BI /W 4 /H 1 /CS /G /BPC 8 ID ]EI( EI Q " + small))), [18, 9])
     same("not a mask", size(try shrunk(picturePage("/ColorSpace /DeviceGray /BitsPerComponent 8 /ImageMask true", content: small))), [40, 20])
     same("not where one colour means nothing", size(try shrunk(picturePage("/ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [0 0]", content: small))), [40, 20])
@@ -166,7 +202,7 @@ do {
 
 // Pages put together anew. Three pages: "one" with links to both others, an address and a field that is also on "three"; chapters; a layer.
 func threePages(_ word: String = "") -> URL {
-    let text = ["one", "two", "three"].map { stream("", latin("BT /F 20 Tf 30 150 Td (\(word)\($0)) Tj ET")) }
+    let text = ["one", "two", "three"].map { stream("", latin("BT /F 20 Tf 30 150 Td (\(word)\($0)) Tj ET /OC /L BDC EMC")) }
     let link = { (what: String) in latin("<< /Type /Annot /Subtype /Link /Rect [0 0 50 20] \(what) >>") }
     let box = { (page: Int) in latin("<< /Type /Annot /Subtype /Widget /Rect [20 20 80 40] /P \(page) 0 R /Parent 15 0 R /F 4 >>") }
     return made([
@@ -274,6 +310,42 @@ do {
     } catch { check("no such page", error is OddPdf) }
 }
 
+// Pages with one list of what they draw with: a page taken out has only what is on it, however that is drawn.
+do {
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 9 9]"
+    func shared(_ filter: String = "") throws -> PdfRaw {
+        try PdfRaw(made([
+            latin("<< /Type /Catalog /Pages 2 0 R >>"), latin("<< /Type /Pages /Kids [4 0 R 5 0 R 6 0 R] /Count 3 /MediaBox [0 0 200 300] /Resources 3 0 R >>"),
+            latin("<< /ProcSet [/PDF] /ColorSpace 23 0 R /Font << /T 17 0 R >> /ExtGState << /G << /SMask << /S /Alpha /G 16 0 R >> >> >> /XObject << \((1...5).map { "/P#3\($0) \($0 + 17) 0 R" }.joined(separator: " ")) /A 14 0 R /B 15 0 R >> >>"),
+            latin("<< /Type /Page /Parent 2 0 R /Contents [7 0 R 8 0 R] >>"), latin("<< /Type /Page /Parent 2 0 R /Contents 9 0 R >>"), latin("<< /Type /Page /Parent 2 0 R /Contents 10 0 R /Annots [11 0 R] >>"),
+            stream(filter, latin("/A")), stream("", latin("Do")), stream("", latin("BT /T 9 Tf (x) Tj ET")), stream("", latin("BI /W 1 ID (( EI /B Do")),
+            latin("<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /AP << /N << /On 12 0 R /Off 13 0 R >> >> >>"), stream(form, latin("/P5 Do")), stream(form, latin("")),
+            stream(form, latin("/P1 Do /G gs")), stream(form + " /Resources 3 0 R", latin("/P4 Do")), stream(form, latin("/P2 Do")),
+            latin("<< /Type /Font /Subtype /Type3 /CharProcs << /x 24 0 R >> >>"),
+        ] + (1...5).map { stream("/Type /XObject /Subtype /Image", latin("dots\($0)")) } + [latin("<< /DefaultRGB [/CalRGB << /Gamma [1 1 1] >>] /Mine [/CalRGB << /Gamma [2 2 2] >>] >>"), stream("", latin("/P3 Do"))]))
+    }
+    func dots(_ p: PdfRaw) -> [Int] { let text = all(p); return (1...5).filter { text.contains("dots\($0)") } }
+    let from = try shared()
+    same("a drawing without a list of its own, and a mask", dots(try bound(PdfBinder.take([0], from: from))), [1, 2])
+    same("the letters of a font", dots(try bound(PdfBinder.take([1], from: from))), [3])
+    same("a drawing with the same list, and a stamp", dots(try bound(PdfBinder.take([2], from: from))), [4, 5])
+    same("two of three pages", dots(try bound(PdfBinder.bind([from], [PagePlan(page: 1), PagePlan(page: 0)], .first))), [1, 2, 3])
+    let one = try bound(PdfBinder.take([0], from: from)), list = one[one.pages()[0].dict["Resources"] ?? .null].dict
+    same("colours that count without being named", list["ColorSpace"]?.dict.map { Array($0.keys) }, ["DefaultRGB"])
+    same("and what isn't a list of names", list["ProcSet"], .array([.name("PDF")]))
+    same("everything, if a part can't be read", dots(try bound(PdfBinder.take([0], from: shared("/Filter /Unheard")))), [1, 2, 3, 4, 5])
+    // iPhones look for what a drawing's own list lacks in that of whoever uses it. Two drawings use each other, which is wrong but mustn't matter.
+    let lacking = try PdfRaw(made([
+        latin("<< /Type /Catalog /Pages 2 0 R >>"), latin("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] /Resources << /XObject << /C 6 0 R /E 8 0 R /P1 9 0 R /P2 10 0 R /P3 11 0 R /P4 12 0 R /P5 13 0 R >> >> >>"),
+        latin("<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>"), latin("<< /Type /Page /Parent 2 0 R >>"), stream("", latin("/C Do /E Do")),
+        stream(form + " /Resources << /XObject << /D 7 0 R /P4 11 0 R >> >>", latin("/D Do /P1 Do /P4 Do")), stream(form, latin("/P2 Do /C Do")), stream(form + " /Resources << /XObject << /C 6 0 R /E 8 0 R >> >>", latin("/C Do /E Do")),
+    ] + (1...5).map { stream("/Type /XObject /Subtype /Image", latin("dots\($0)")) }))
+    let page = try bound(PdfBinder.take([0], from: lacking)), kept = page[page[page.pages()[0].dict["Resources"] ?? .null].dict["XObject"] ?? .null].dict
+    same("what a drawing's own list lacks", kept.keys.sorted(), ["C", "E", "P1", "P2"])
+    same("and what it has, under the same name", dots(page), [1, 2, 3])
+    same("all pages keep the list as it is", try bound(PdfBinder.join([from])).pages().map { $0.dict["Resources"]?.ref != nil }, [true, true, true])
+}
+
 // Changed pages: page two is turned by 90 and shows 190 by 260 points from 10, 20.
 do {
     let from = try PdfRaw(threePages())
@@ -308,11 +380,92 @@ do {
     same("their note", p.undress(n[1]), said)
     p.removeWatermarks(on: n[0])
     let bare = try bound(p)
+    // Pages of one size share their watermark: it comes off where it is asked for.
+    do {
+        let new = try PdfBinder.bind([from], (0..<3).map { PagePlan(page: $0) }, .first), pages = new.pages().map(\.number), drawing = try new.drawing(of: mark, watermark: said)
+        for n in pages { new.draw(drawing, over: n) }
+        new.dress(pages[1], note: said, paper: .plain(1, 0.5, 0), words: nil)
+        let p = try bound(PdfBinder.bind([bound(new)], [PagePlan(page: 0), PagePlan(page: 1), PagePlan(page: 2, paper: PdfSize(width: 100, height: 100))], .first)), n = p.pages().map(\.number)
+        p.removeWatermarks(on: n[1])
+        same("a watermark taken off one page only", n.map { p.watermarks(on: $0).count }, [1, 0, 1])
+        let paper = try bound(PdfBinder.bind([bound(p)], [PagePlan(page: 1)], .nothing))
+        check("nor is it left in the paper behind the page", !all(paper).contains("% mark") && paper.isDressed(paper.pages()[0].number))
+        p.removeWatermarks(on: n[2])
+        same("one within a page on another paper", n.map { p.watermarks(on: $0).count }, [1, 0, 0])
+        same("the pages stay", words(try bound(p)).prefix(2), ["one", "two"])
+    }
     check("both have gone", !all(bare).contains("% mark") && !all(bare).contains("PrintJet") && words(bare) == ["one", "two", "three"])
     same("a sheet that was put on another paper keeps its watermark", { () -> [String] in
         let small = try! PdfBinder.bind([bound(new)], [PagePlan(page: 0, paper: PdfSize(width: 100, height: 100), fit: true)], .first)
         return small.watermarks(on: small.pages()[0].number)
     }(), [said])
+}
+
+/// Packed as in older PDFs: [early] is 1 if codes grow a bit sooner than they must.
+func lzw(_ data: Data, early: Int) -> Data {
+    var out = Data(), held = 0, bits = 0, known: [Int: Int] = [:], last: Int?
+    func put(_ code: Int) {
+        let next = 257 + known.count + early
+        let width = next >= 2048 ? 12 : next >= 1024 ? 11 : next >= 512 ? 10 : 9
+        held = held << width | code
+        bits += width
+        while bits >= 8 {
+            bits -= 8
+            out.append(UInt8(held >> bits & 255))
+        }
+        held &= 1 << bits - 1
+    }
+    put(256)
+    for byte in data.map(Int.init) {
+        guard let before = last else { last = byte; continue }
+        if let there = known[before << 8 | byte] { last = there; continue }
+        put(before)
+        known[before << 8 | byte] = 258 + known.count
+        if known.count == 3837 {
+            put(256)
+            known = [:]
+        }
+        last = byte
+    }
+    if let last { put(last); known[-1] = 0 }
+    put(257)
+    out.append(UInt8(held << (8 - bits) & 255))
+    return out
+}
+
+// The older ways to pack what a page draws.
+do {
+    same("the example in the PDF's own description", PdfPacking.unpack(Data([0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01]), "LZWDecode", [:]).map([UInt8].init), [45, 45, 45, 45, 45, 65, 45, 45, 45, 66])
+    var seed = 7
+    // Enough of it that the codes grow to 12 bits, and begin anew.
+    let long = Data((0..<60_000).map { i -> UInt8 in
+        seed = (seed * 1103 + 12345) % 65536
+        return UInt8(i % 3 == 0 ? 65 : 97 + seed / 64 % 20)
+    })
+    for early in [0, 1] { check("long, early \(early)", PdfPacking.unpack(lzw(long, early: early), "LZWDecode", early == 1 ? [:] : ["EarlyChange": .int(0)]) == long) }
+    check("a code that nothing stands for", PdfPacking.unpack(Data([0x80, 0x7F, 0xFF]), "LZWDecode", [:]) == nil)
+    same("runs", PdfPacking.unpack(Data([2, 97, 98, 99, 254, 120, 128, 7]), "RunLengthDecode", [:]).map { String(decoding: $0, as: UTF8.self) }, "abcxxx")
+    check("runs that break off", PdfPacking.unpack(Data([9, 97]), "RunLengthDecode", [:]) == nil)
+
+    // A page that is packed like this can go on another paper, and get one.
+    func page(_ filter: String, _ body: Data) -> URL { made([latin("<< /Type /Catalog /Pages 2 0 R >>"), latin("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"), latin("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 50 50] /Contents 4 0 R >>"), stream("/Filter /\(filter)", body)]) }
+    let plan = PagePlan(page: 0, paper: PdfSize(width: 100, height: 100), fit: true), text = latin("(old) Tj")
+    let old = try PdfRaw(page("LZWDecode", lzw(text, early: 1)))
+    let put = try bound(PdfBinder.bind([old], [plan], .first))
+    same("on another paper", put.place(put.pages()[0].dict).shown, PdfSize(width: 100, height: 100))
+    let new = try PdfBinder.bind([old], [PagePlan(page: 0)], .first)
+    new.dress(new.pages()[0].number, note: "{}", paper: .plain(1, 0.5, 0), words: nil)
+    check("with a colour behind it", try all(bound(new)).contains("1 0.50000 0 rg"))
+    // One that can't be read mustn't stay as it is without a word.
+    let unheard = try PdfRaw(page("Unheard", text)), to = root.appendingPathComponent("unheard.pdf")
+    func odd(_ work: () throws -> Void) -> Bool { do { try work(); return false } catch { return error is OddPdf } }
+    check("no other paper for a page that can't be read", odd { try PdfBinder.bind([unheard], [plan], .first).write(to: to) })
+    check("no colour either", odd {
+        let new = try PdfBinder.bind([unheard], [PagePlan(page: 0)], .first)
+        new.dress(new.pages()[0].number, note: "{}", paper: .plain(1, 0.5, 0), words: nil)
+        try new.write(to: to)
+    })
+    check("but it can be moved", !odd { try PdfBinder.bind([unheard], [PagePlan(page: 0, turn: 90)], .first).write(to: to) })
 }
 
 // Files that aren't as they should be.
@@ -326,11 +479,85 @@ do {
     check("a password", odd(picturePage(trailer: "/Encrypt 6 0 R")))
     try Data("no PDF at all, only text that is long enough to be looked at, and that says startxref 5, and then more".utf8).write(to: wrong)
     check("no PDF", odd(wrong))
+    // PdfFile.raw has PDFKit write such a file anew; as it is, a page would be empty, or missing.
+    check("a page's text isn't where the table says", odd(textPages(wrong: 5)))
+    check("a page isn't", odd(textPages(wrong: 6)))
+    check("what nothing leads to doesn't matter", !odd(textPages(more: [latin("(nobody)")], wrong: 10)))
+}
+
+/// Three pages, "page 1" to "page 3", as the objects 4, 6 and 8, each followed by its text.
+func textPages(kids: String = "4 0 R 6 0 R 8 0 R", count: Int = 3, catalog: String = "", page: String = "", length: String? = nil, more: [Data] = [], wrong: Int? = nil, start: String? = nil) -> URL {
+    let pages = (0..<3).flatMap { i -> [Data] in
+        let text = latin("BT /F 20 Tf 40 200 Td (page \(i + 1)) Tj ET")
+        return [latin("<< /Type /Page /Parent 2 0 R /Contents \(5 + 2 * i) 0 R \(page) >>"), latin("<< /Length \(i == 0 ? length ?? "\(text.count)" : "\(text.count)") >>\nstream\n") + text + latin("\nendstream")]
+    }
+    return made([
+        latin("<< /Type /Catalog /Pages 2 0 R \(catalog) >>"), latin("<< /Type /Pages /Count \(count) /Kids [\(kids)] /MediaBox [0 0 300 300] /Resources << /Font << /F 3 0 R >> >> >>"),
+        latin("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+    ] + pages + more, wrong: wrong, start: start)
+}
+
+/// One page whose object is packed into object 5, with a table that is packed, too. [table]: what stands for the rows.
+func bundledPage(_ bundle: String = "/N 1 /First 4", number: Int = 3, at: Int = 0, widths: String = "[1 4 2]", index: String = "[0 7]") -> URL {
+    var out = latin("%PDF-1.5\n"), places: [Int: Int] = [:]
+    func add(_ n: Int, _ body: Data) {
+        places[n] = out.count
+        out.append(latin("\(n) 0 obj\n") + body + latin("\nendobj\n"))
+    }
+    add(1, latin("<< /Type /Catalog /Pages 2 0 R >>"))
+    add(2, latin("<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 300 300] /Resources << >> >>"))
+    add(4, stream("", latin("(bundled) Tj")))
+    add(5, stream("/Type /ObjStm \(bundle)", latin("\(number) 0 << /Type /Page /Parent 2 0 R /Contents 4 0 R >>")))
+    let start = out.count
+    func row(_ kind: UInt8, _ a: Int, _ b: Int) -> Data { Data([kind] + [24, 16, 8, 0].map { UInt8(a >> $0 & 255) } + [UInt8(b >> 8), UInt8(b & 255)]) }
+    let rows = row(0, 0, 65535) + row(1, places[1]!, 0) + row(1, places[2]!, 0) + row(2, 5, at) + row(1, places[4]!, 0) + row(1, places[5]!, 0) + row(1, start, 0)
+    add(6, stream("/Type /XRef /Size 7 /W \(widths) /Index \(index) /Root 1 0 R", rows))
+    out.append(latin("startxref\n\(start)\n%%EOF\n"))
+    let url = root.appendingPathComponent(UUID().uuidString + ".pdf")
+    try! out.write(to: url)
+    return url
+}
+
+do {
+    same("a page in a bundle", words(try PdfRaw(bundledPage())), ["bundled"])
+    same("the table counts wrongly in the bundle", words(try PdfRaw(bundledPage(at: 9))), ["bundled"])
+    check("it isn't in the bundle", { do { _ = try PdfRaw(bundledPage(number: 9)); return false } catch { return error is OddPdf } }())
+    same("a page that stands there twice is two pages", words(try bound(PdfBinder.join([PdfRaw(textPages(kids: "4 0 R 4 0 R 6 0 R 8 0 R", count: 4))]))), ["page 1", "page 1", "page 2", "page 3"])
+    same("and the third is the second", words(try bound(PdfBinder.take([2], from: PdfRaw(textPages(kids: "4 0 R 4 0 R 6 0 R 8 0 R", count: 4))))), ["page 2"])
+    same("a list of pages that leads back to itself", try PdfRaw(textPages(kids: "4 0 R 2 0 R 6 0 R")).pages().map(\.number), [4, 6])
+
+    // A table for older readers, which calls object 6 free, and the rest of it in object 8: there it is.
+    do {
+        let url = made([
+            latin("<< /Type /Catalog /Pages 2 0 R >>"), latin("<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 300 300] >>"), latin("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [6 0 R] >>"),
+            stream("", latin("(hybrid) Tj")), stream("/Type /ObjStm /N 1 /First 4", latin("6 0 << /Type /Annot /Subtype /Link /Rect [0 0 9 9] /A << /S /URI /URI (https://example.com) >> >>")),
+        ])
+        var out = latin(String(decoding: try Data(contentsOf: url), as: UTF8.self).components(separatedBy: "xref\n0 6")[0])
+        let table = String(decoding: try Data(contentsOf: url), as: UTF8.self).components(separatedBy: "xref\n0 6\n")[1].components(separatedBy: "trailer")[0], hidden = out.count
+        out.append(latin("8 0 obj\n") + stream("/Type /XRef /Size 9 /W [1 1 1] /Index [6 1] /Root 1 0 R", Data([2, 5, 0])) + latin("\nendobj\n"))
+        let start = out.count
+        out.append(latin("xref\n0 7\n\(table)0000000000 00000 f \ntrailer\n<< /Size 9 /Root 1 0 R /XRefStm \(hidden) >>\nstartxref\n\(start)\n%%EOF\n"))
+        try out.write(to: url)
+        same("what a table for older readers leaves out", links(try PdfRaw(url), 0), ["https://example.com"])
+    }
+
+    // Built or damaged so that a careless program ends, or never does.
+    let digits = String(repeating: "9", count: 25), deep = (0..<3000).map { latin("<< /Type /Pages /Count 1 /Kids [\($0 + 11) 0 R] >>") }
+    for (what, file) in [
+        ("a place with 25 digits", textPages(start: digits)), ("a turn with 25 digits", textPages(page: "/Rotate \(digits)")), ("a box with 25 digits", textPages(page: "/MediaBox [0 0 \(digits) \(digits)] /CropBox [0 0 \(digits) \(digits)]")),
+        ("a stream longer than anything", textPages(length: "\(Int.max)")), ("a stream that has its own length", textPages(length: "5 0 R")),
+        ("a bundle of less than nothing", bundledPage("/N -1 /First 4")), ("a bundle that begins before it begins", bundledPage("/N 1 /First -9")),
+        ("numbers up to the last there is", bundledPage(index: "[\(Int.max) 7]")), ("rows without width", bundledPage(widths: "[0 0 0]", index: "[0 2000000000]")),
+        ("pages 3000 deep", textPages(kids: "10 0 R", count: 1, more: deep + [latin("<< /Type /Page /Parent 2 0 R >>")])),
+        ("fields 3000 deep", textPages(catalog: "/AcroForm << /Fields [10 0 R] >>", more: deep + [latin("<< /FT /Tx >>")])),
+        ("a picture larger than any", picturePage(content: "/Fm Do", more: [stream("/Type /XObject /Subtype /Image /Width \(Int.max) /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray", latin("xx"))])),
+        ("an object with a number no PDF can have", made([latin("<< /Type /Catalog /Pages 2 0 R >>"), latin("<< /Type /Pages /Count 1 /Kids [3 0 R] >>"), latin("<< /Type /Page /Parent 2 0 R /Contents 900000005 0 R >>"), stream("", latin("(far) Tj"))], last: 900_000_005)),
+    ] { same(what, try survives(file), "yes") }
 }
 
 // What it will come to, as on Android.
 do {
-    same("a scan", CompressLevel.optimal.estimate(1_000_000, pages: 3, scan: true), 367_200)
+    same("a scan", CompressLevel.optimal.estimate(1_000_000, pages: 3, scan: true), 183_600)
     same("light pages", CompressLevel.optimal.estimate(40_000, pages: 1, scan: false), 34_400)
     same("heavy pages", CompressLevel.high.estimate(5_000_000, pages: 2, scan: false), 1_600_000)
 }

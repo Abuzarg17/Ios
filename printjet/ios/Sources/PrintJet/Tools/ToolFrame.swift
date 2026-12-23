@@ -55,6 +55,8 @@ struct Keeping {
     var replaces: Doc?
     /// What is asked before that, if something goes with it.
     var lost: String?
+    /// What My files keeps beside that document still fits the new file, as its pages look the same: it stays.
+    var keepsBeside = false
     /// Notes something about the new documents, such as that they are signed.
     var set: (inout Doc) -> Void = { _ in }
 }
@@ -197,8 +199,10 @@ struct ToolFrame<Content: View>: View {
         guard let doc = keeping.replaces else { return }
         start { files in
             guard let file = files.first else { return }
-            let new = try Library.shared.change { try $0.replace(doc.id, with: file, set: keeping.set) }
+            let new = try Library.shared.change { try $0.replace(doc.id, with: file, side: keeping.keepsBeside ? $0.side(of: doc) : nil, set: keeping.set) }
             guard let new else { throw LibraryError("This document is gone. Save it as a new one.") }
+            // My files has its own copy.
+            try? FileManager.default.removeItem(at: file)
             job.saved = true
             onKept([new])
             if !nav.back(to: .doc(new.id)) { nav.replace(with: .doc(new.id)) }
@@ -271,6 +275,9 @@ extension View {
     func asksBeforeLeaving(_ when: Bool, title: String = "Nothing saved yet", message: String = "If you leave now, you have to set this up again. Your own files stay as they are.") -> some View {
         modifier(AskBeforeLeaving(on: when, title: title, message: message))
     }
+
+    /// What [job] saved isn't what [made] would give now, once that has changed: leaving asks again.
+    func unsaves(_ job: ToolJob, _ made: some Equatable) -> some View { onChange(of: made) { job.saved = false } }
 }
 
 private struct AskBeforeLeaving: ViewModifier {
