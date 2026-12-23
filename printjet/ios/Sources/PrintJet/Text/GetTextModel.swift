@@ -85,7 +85,10 @@ final class GetTextModel: ObservableObject {
     }
     /// Something to know that isn't a problem.
     @Published var note: String?
-    @Published var question: TextQuestion?
+    @Published var question: TextQuestion? { didSet { if question == nil { closed = .now } } }
+    /// When the last question was answered.
+    private var closed = ContinuousClock.now - .seconds(1)
+    let passwordAsker = ToolQuestions()
     @Published private(set) var languages = TextLanguages.now
     @Published private(set) var details: [TextDetail] = []
     /// Names and businesses, once the AI was asked for them.
@@ -93,12 +96,9 @@ final class GetTextModel: ObservableObject {
     @Published private(set) var converted: Converted?
     /// Whether the page stands beside its text; remembered with a document of My files.
     @Published private(set) var showsPage = true
-    /// The file that waits for its password.
-    @Published private(set) var locked: TextWork.Locked?
 
     /// Draws the pages, and reads them.
     private(set) var reader: TextReader?
-    private var waiting: (files: [ToolFile], passwords: [UUID: String]) = ([], [:])
     /// Which version of the document of My files is open (Doc.changed): another tool may change it meanwhile.
     private var version: Date?
     /// What else than corrections is saved nowhere: a sentence for the user.
@@ -112,18 +112,23 @@ final class GetTextModel: ObservableObject {
 
     var isFree: Bool { !job.isBusy && reading == nil }
 
+    /// One alert at a time: the next one comes when the last has gone from the screen.
+    func ask(_ new: TextQuestion) {
+        Task {
+            let gone = closed + .milliseconds(400)
+            if gone > .now { try? await Task.sleep(until: gone, clock: .continuous) }
+            question = new
+        }
+    }
+
     // MARK: - Opening
 
-    func open(_ files: [ToolFile], passwords: [UUID: String] = [:]) {
+    func open(_ files: [ToolFile]) {
         guard !files.isEmpty else { return }
         job.run("Opening") { [self] in
             let library = Library.shared, doc = files.count == 1 ? library[files[0].doc?.id] : nil
             let name = files[0].isPhoto ? DocNames.next(in: library.tree.docs) : LibraryStore.clean(files[0].name)
-            let made: TextWork
-            do { made = try await aside { try TextWork.open(files, name: name, passwords: passwords) } } catch let needs as TextWork.Locked {
-                (waiting, locked) = ((files, passwords), needs)
-                return
-            }
+            let made = try await opened(files, name)
             do {
                 let reader = try await aside { try TextReader(made.file) }, side = made.typed ? nil : doc.map(library.store.side)
                 var pages: [TextPage?] = Array(repeating: nil, count: made.pages), hides = false
@@ -149,14 +154,16 @@ final class GetTextModel: ObservableObject {
         }
     }
 
-    /// The password typed for [locked].
-    func unlock(_ password: String) {
-        guard let file = locked?.file else { return }
-        locked = nil
-        open(waiting.files, passwords: waiting.passwords.merging([file.id: password]) { _, new in new })
+    /// Asks for the password of each file that needs one, until all are open.
+    private func opened(_ files: [ToolFile], _ name: String) async throws -> TextWork {
+        var passwords: [UUID: String] = [:]
+        while true {
+            do { return try await aside { [passwords] in try TextWork.open(files, name: name, passwords: passwords) } } catch let needs as TextWork.Locked {
+                guard let typed = await passwordAsker.password(of: needs.file.name, wrong: needs.wrong) else { throw CancellationError() }
+                passwords[needs.file.id] = typed
+            }
+        }
     }
-
-    func skipLocked() { (locked, waiting) = (nil, ([], [:])) }
 
     /// The document of My files that is open, as long as it is still the same.
     var doc: Doc? { Library.shared[work?.from?.doc?.id].flatMap { $0.changed == version ? $0 : nil } }
@@ -205,7 +212,7 @@ final class GetTextModel: ObservableObject {
         guard !which.isEmpty, always || lost else { return act() }
         let what: String
         if which.count > 1 { what = "\(which.count) pages are read again." } else { what = edits.pages.count > 1 ? "Page \(which[0] + 1) is read again." : "The page is read again." }
-        question = TextQuestion(title: title, text: what + (lost ? " Your corrections there are lost." : ""), yes: "Read again", act: act)
+        ask(TextQuestion(title: title, text: what + (lost ? " Your corrections there are lost." : ""), yes: "Read again", loses: lost, act: act))
     }
 
     func choose(_ new: TextLanguages) {
@@ -219,16 +226,16 @@ final class GetTextModel: ObservableObject {
             read(which)
         }
         guard edits.isCorrected(which) else { return take() }
-        question = TextQuestion(title: "Read again?", text: "The text is read in the new language. Your corrections are lost.", yes: "Read again", act: take)
+        ask(TextQuestion(title: "Read again?", text: "The text is read in the new language. Your corrections are lost.", yes: "Read again", loses: true, act: take))
     }
 
     private func askToSend(_ which: [Int]) {
         guard !which.isEmpty else { return }
-        question = TextQuestion(
+        ask(TextQuestion(
             title: which.count == 1 ? "Send this page to Anthropic?" : "Send \(which.count) pages to Anthropic?",
             text: "The AI also reads handwriting and languages that the iPhone can’t. Pictures of the pages go to Anthropic over the internet and are read there.",
             yes: "Send"
-        ) { [self] in start(which, ai: true) }
+        ) { [self] in start(which, ai: true) })
     }
 
     private func start(_ which: [Int], ai: Bool = false) {
@@ -281,7 +288,7 @@ final class GetTextModel: ObservableObject {
             note = "No text was found. If there is some, choose its language."
         }
         guard found else { return }
-        if ai, canType, which.contains(where: { edits.read[$0]?.handwritten == true }) { askToType() } else { TextBackground.offer { question = $0 } }
+        if ai, canType, which.contains(where: { edits.read[$0]?.handwritten == true }) { askToType() } else { TextBackground.offer { ask($0) } }
     }
 
     /// "Page 3" or "Pages 3, 5".
@@ -348,11 +355,11 @@ final class GetTextModel: ObservableObject {
     var canType: Bool { work?.mayChange == true && edits.handwritten }
 
     func askToType() {
-        question = TextQuestion(
+        ask(TextQuestion(
             title: "Type the handwriting?",
             text: "PrintJet can replace the handwriting on the pages with typed letters. Tables stay as they are. You see the result before anything is saved.",
             yes: "Convert", no: "Keep as it is"
-        ) { [self] in type() }
+        ) { [self] in type() })
     }
 
     private func type() {

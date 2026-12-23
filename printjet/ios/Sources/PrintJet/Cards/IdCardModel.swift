@@ -60,6 +60,9 @@ final class IdCardModel: ObservableObject {
         note = nil
     }
 
+    /// The side that is taken again.
+    var again: IdSpot? { target.flatMap { state[$0] == nil ? nil : $0 } }
+
     /// How many photos fit now: one for each side that is wanted, or as many cards as there are.
     var room: Int? { target != nil || state.needsBack ? 1 : state.both && state.pages.isEmpty ? 2 : state.both ? 0 : nil }
 

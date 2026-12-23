@@ -198,6 +198,22 @@ do {
     let p = try shrunk(file)
     check("no signature any more", p[6].dict["V"] == nil && p.root["Perms"] == nil && p.root["AcroForm"]?.dict?["SigFlags"] == nil)
     same("but its place", p[6].dict["T"], .string(latin("(Name)")))
+    for rest in [PdfBinder.Rest.first, .nothing] {
+        let new = try bound(PdfBinder.bind([PdfRaw(file)], [PagePlan(page: 0)], rest)), form = new.root["AcroForm"].map { new[$0].dict }
+        check("nor in pages put together anew", !new.isSigned && new.root["Perms"] == nil && form != nil && form?["SigFlags"] == nil && !all(new).contains("ByteRange"))
+    }
+}
+
+// As many "q" as "Q", or what is drawn over a page lands anywhere.
+do {
+    func even(_ s: String) -> String? { PdfReader.even(latin(s)).map { String(decoding: $0, as: UTF8.self) } }
+    same("even as it is", even("q 1 0 0 1 5 5 cm q Q Q"), nil)
+    same("one is missing", even("q q 1 0 0 1 5 5 cm Q"), "q q 1 0 0 1 5 5 cm Q\nQ")
+    same("one too many does nothing", even("Q 2 0 0 2 0 0 cm q Q Q (a) Tj"), "  2 0 0 2 0 0 cm q Q   (a) Tj")
+    same("both", even("Q q"), "  q\nQ")
+    for other in ["(q \\( q) Tj", "<71 20 q> Tj", "% q q", "/q gs", "/Span <</ActualText (> q ) /q 1>> BDC", "[(q) 1 (Q)] TJ", "qq QQ", "/a#20q gs", "BI /W 1 /H 1 ID q q Q\u{1} q EI Tj"] { same("no q: \(other)", even(other + "\n"), nil) }
+    same("after a picture in the content", even("BI /W 1 ID \u{80} q EIx q\nEI q"), "BI /W 1 ID \u{80} q EIx q\nEI q\nQ".data(using: .isoLatin1).map { String(decoding: $0, as: UTF8.self) })
+    same("nothing at all", even(""), nil)
 }
 
 // Pages put together anew. Three pages: "one" with links to both others, an address and a field that is also on "three"; chapters; a layer.
@@ -359,6 +375,31 @@ do {
     let (wide, place) = try plan(PagePlan(page: 1, paper: PdfSize(width: 520, height: 380)))
     same("on paper twice as large", place.shown, PdfSize(width: 520, height: 380))
     same("its comment moved along", wide.box(wide.list(wide.pages()[0].dict["Annots"])[0].dict?["Rect"]), PdfBox(x0: -20, y0: -40, x1: -2, y1: -22))
+    // Three pages of 200 by 300 points, of which the first has all kinds of links.
+    let kinds = ["/XYZ 50 250 null", "/XYZ null 100 2", "/Fit", "/FitH 250", "/FitBH null", "/FitV 50", "/FitBV 50", "/FitR 20 40 60 80"]
+    let notes = kinds.map { latin("<< /Type /Annot /Subtype /Link /Rect [0 0 9 9] /Dest [4 0 R \($0)] >>") } + [latin("<< /Type /Annot /Subtype /Link /Rect [0 0 9 9] /A << /S /GoTo /D [5 0 R /XYZ 50 250 0] >> >>")]
+    let refs = notes.indices.map { "\($0 + 9) 0 R" }.joined(separator: " ")
+    let leads = made([
+        latin("<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R /OpenAction [4 0 R /XYZ 50 250 null] >>"), latin("<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] /MediaBox [0 0 200 300] >>"),
+        latin("<< /Type /Page /Parent 2 0 R /Annots [\(refs)] >>"), latin("<< /Type /Page /Parent 2 0 R /UserUnit 2 >>"), latin("<< /Type /Page /Parent 2 0 R >>"),
+        latin("<< /First 7 0 R /Last 7 0 R /Count 1 >>"), latin("<< /Title (Part) /Parent 6 0 R /First 8 0 R /Last 8 0 R /Count 1 /Dest [5 0 R /FitH 250] >>"), latin("<< /Title (Chapter) /Parent 7 0 R /A << /S /GoTo /D [4 0 R /XYZ 0 300 null] >> >>"),
+    ] + notes)
+    func places(_ paper: PdfSize, fit: Bool) throws -> [String] {
+        let p = try bound(PdfBinder.bind([PdfRaw(leads)], [PagePlan(page: 0), PagePlan(page: 1, paper: paper, fit: fit), PagePlan(page: 2)], .first)), pages = p.pages()
+        func said(_ place: PdfObject?) -> String {
+            let a = place.flatMap { p[$0].object.array } ?? [], page = pages.firstIndex { $0.number == a.first?.ref }.map { "\($0 + 1)" } ?? "?"
+            return ([page] + a.dropFirst().map { $0.name ?? $0.number.map(PdfObject.digits) ?? "-" }).joined(separator: " ")
+        }
+        let part = p[p[p.root["Outlines"] ?? .null].dict["First"] ?? .null].dict, chapter = p[part["First"] ?? .null].dict
+        check("its points are usual ones", pages[1].dict["UserUnit"] == nil)
+        same("on the paper", p.place(pages[1].dict).shown, paper)
+        return (pages[0].dict["Annots"].flatMap { p[$0].object.array } ?? []).map { note in said(p[note].dict["Dest"] ?? p[note].dict["A"]?.dict?["D"]) } + [part, chapter].map { said($0["Dest"]) } + [said(p.root["OpenAction"])]
+    }
+    same("links lead to where they led, on paper twice as large", try places(PdfSize(width: 400, height: 600), fit: false), ["2 XYZ 100 500 -", "2 XYZ - 200 2", "2 Fit", "2 FitH 500", "2 FitBH -", "2 FitV 100", "2 FitBV 100", "2 FitR 40 80 120 160", "3 XYZ 50 250 0", "3 FitH 250", "2 XYZ 0 600 -", "2 XYZ 100 500 -"])
+    same("and with white beside the page", try places(PdfSize(width: 400, height: 300), fit: true).prefix(8).joined(separator: ", "), "2 XYZ 150 250 -, 2 XYZ - 100 2, 2 Fit, 2 FitH 250, 2 FitBH -, 2 FitV 150, 2 FitBV 150, 2 FitR 120 40 160 80")
+    let cut = try bound(PdfBinder.bind([PdfRaw(leads)], [PagePlan(page: 1, crop: PdfBox(x0: 0, y0: 0, x1: 50, y1: 50))], .first))
+    same("a page on its own paper keeps its points", cut.pages()[0].dict["UserUnit"], .int(2))
+
     for turn in [0, 90, 180, 270] {
         let p = PdfPlace(box: PdfBox(x0: 10, y0: 20, x1: 110, y1: 220), turn: turn), upper = p.fromScreen(0, 0), lower = p.fromShown(0, 0)
         let corners = [0: (10, 220, 10, 20), 90: (10, 20, 110, 20), 180: (110, 20, 110, 220), 270: (110, 220, 10, 220)][turn]!

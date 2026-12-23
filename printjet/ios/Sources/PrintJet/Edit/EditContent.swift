@@ -47,7 +47,7 @@ final class EditContent {
     private struct State {
         var to = PdfMatrix()
         var font: EditPdfFont?
-        var size = 0.0, letter = 0.0, word = 0.0, wide = 1.0, lead = 0.0, rise = 0.0, mode = 0
+        var size = 0.0, letter = 0.0, word = 0.0, wide = 1.0, lead = 0.0, rise = 0.0, mode = 0, stroke = 1.0
         var fill = Ink(), line = Ink()
     }
 
@@ -64,6 +64,17 @@ final class EditContent {
     private let hidden: Set<Int>
     private var fonts: [Int: EditPdfFont] = [:]
     private var runs: [Run] = []
+    /// Where text is seen, and in which font, also if its letters can't be read.
+    struct Written {
+        var at: CGPoint
+        var end: CGPoint
+        var angle: CGFloat
+        var size: CGFloat
+        var font: EditPdfFont
+        /// Its edges are drawn as well, so that it looks bold.
+        var isThick: Bool
+    }
+    private(set) var written: [Written] = []
     private var pictures: [EditPiece] = []
     /// How far each text command moves on, in the units of TJ; missing if that isn't known.
     private(set) var moves: [EditPlace: Double] = [:]
@@ -105,6 +116,7 @@ final class EditContent {
             case "q": kept.append(s)
             case "Q": if let last = kept.popLast() { s = last }
             case "cm" where v.count == 6: s.to = PdfMatrix(a: v[0], b: v[1], c: v[2], d: v[3], x: v[4], y: v[5]).then(s.to)
+            case "w" where v.count == 1: s.stroke = v[0]
             case "BT": (text, row) = (PdfMatrix(), PdfMatrix())
             case "Tf": (s.font, s.size) = (font(from("Font", all.first?.name)), v.last ?? 0)
             case "gs":
@@ -215,7 +227,10 @@ final class EditContent {
         guard let old = text else { return }
         text = PdfMatrix(x: way * s.wide).then(old)
         // Unseen text, mirrored text, and letters that can't be read are left alone.
-        guard shows, s.mode != 3, s.mode != 7, let letters, let first = letters.first, let last = letters.last, along.x * up.y - along.y * up.x < 0 else { return }
+        guard shows, s.mode != 3, s.mode != 7, along.x * up.y - along.y * up.x < 0 else { return }
+        let thick = s.mode % 4 == 2 && s.fill.colour == s.line.colour && s.stroke * point(s.to, 1, 0).far(point(s.to)) > high * 0.01
+        written.append(Written(at: from, end: start.map { point($0, way / s.size, 0) } ?? from, angle: angle, size: high, font: font, isThick: thick))
+        guard let letters, let first = letters.first, let last = letters.last else { return }
         var run = Run(place: here, text: out, at: first.at, end: last.end, angle: angle, size: high, colour: (s.mode % 4 == 1 ? s.line : s.fill).colour, font: font)
         if out.runsLeft {
             let placed = letters.sorted { $0.at.from(first.at).turned(-angle).x < $1.at.from(first.at).turned(-angle).x }

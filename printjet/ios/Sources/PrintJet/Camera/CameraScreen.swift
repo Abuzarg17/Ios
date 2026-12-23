@@ -31,8 +31,15 @@ struct CameraScreen: View {
         .id(mode)
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
-        .onAppear { eyes.start() }
-        .onDisappear { eyes.stop() }
+        .onAppear {
+            eyes.start()
+            // Auto needs no touch, and the iPhone would lock itself.
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
+        .onDisappear {
+            eyes.stop()
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
     }
 }
 
@@ -57,11 +64,15 @@ final class CameraEyes: ObservableObject {
     struct Look: Equatable {
         var number = 0
         var paper: Corners?
+        /// What is drawn, and meant by a photo now.
+        var held = CameraHeld()
     }
 
     @Published private(set) var look = Look()
     @Published private(set) var can: CameraSession.Can?
     @Published private(set) var isBroken = false
+    /// Something else has the camera; it comes back by itself.
+    @Published private(set) var rests = false
     let camera = CameraSession()
 
     init() {
@@ -69,12 +80,22 @@ final class CameraEyes: ObservableObject {
         camera.onReady = { [weak self] can in MainActor.assumeIsolated {
             self?.can = can
             self?.isBroken = false
+            self?.rests = false
+        } }
+        camera.onRest = { [weak self] other in MainActor.assumeIsolated {
+            self?.can = nil
+            self?.isBroken = false
+            self?.rests = other
         } }
         camera.onBroken = { [weak self] in MainActor.assumeIsolated { self?.isBroken = true } }
-        if let demo = CameraDemo.paper { look = Look(number: 1, paper: demo) }
+        if let demo = CameraDemo.paper { saw(demo) }
     }
 
-    private func saw(_ paper: Corners?) { look = Look(number: look.number + 1, paper: paper) }
+    private func saw(_ paper: Corners?) {
+        var new = Look(number: look.number + 1, paper: paper, held: look.held)
+        new.held.see(paper, Int(ProcessInfo.processInfo.systemUptime * 1000))
+        look = new
+    }
 
     func start() {
         guard !CameraDemo.isOn else { return can = CameraSession.Can(light: true, least: 0.5, most: 10) }
@@ -84,10 +105,10 @@ final class CameraEyes: ObservableObject {
 
     func stop() { camera.stop() }
 
-    /// Another use of the camera begins: nothing was seen for it yet.
+    /// Whether edges are looked for from now on: nothing was seen yet.
     func looks(_ on: Bool) {
         camera.look(on)
-        if !CameraDemo.isOn { saw(nil) }
+        if !CameraDemo.isOn { look = Look(number: look.number + 1) }
     }
 }
 
@@ -109,6 +130,8 @@ private struct CameraDesk: View {
     @State private var exercise = CameraRules.exercise
     @State private var quality = ScanHabits().quality
     @State private var choosing = false
+    /// The choice of quality is open.
+    @State private var picking = false
     @State private var chosen: [PhotosPickerItem] = []
     /// Chosen photos are on their way.
     @State private var loading = false
@@ -132,12 +155,18 @@ private struct CameraDesk: View {
     private var frame: CGRect? { CameraRules.frame(mode.outline, area) }
     private var ready: Bool { eyes.can != nil && !eyes.isBroken && !loading && !model.taking && !model.finishing && !model.isFull && !model.isClosed }
     /// Auto is at work: not under a question, and not behind another app.
-    private var watches: Bool { mode.looks && model.auto && ready && question == nil && !choosing && !model.noRoom && phase == .active }
+    private var watches: Bool { mode.looks && model.auto && ready && question == nil && !choosing && !picking && !model.noRoom && phase == .active }
 
     // In parts: all of it at once is too much for the compiler.
     var body: some View {
         asking
-            .onAppear { eyes.looks(mode.looks) }
+            .onAppear {
+                eyes.looks(mode.looks && model.auto)
+                eyes.camera.unfocus()
+            }
+            // Manual takes the photo without them.
+            .onChange(of: model.auto) { _, auto in eyes.looks(mode.looks && auto) }
+            .onChange(of: phase) { _, now in if now == .active { eyes.start() } }
             .onChange(of: eyes.look) { _, look in saw(look.paper) }
             .task(id: watches) { await watch() }
             .onChange(of: model.flash, initial: true) { _, flash in eyes.camera.shine(flash) }
@@ -203,7 +232,7 @@ private struct CameraDesk: View {
 
     private func saw(_ paper: Corners?) {
         guard mode.looks, area.width > 0 else { return }
-        let seen = paper?.on(area)
+        let seen = eyes.look.held.paper?.on(area)
         fit = frame.map { CameraRules.fit(seen, in: $0) } ?? CameraRules.fit(seen, area)
         // A picture 640 long, upright.
         if watches { shutter.see(paper.map { CGPoint(x: $0.middle.x * 480, y: $0.middle.y * 640) }, fit, Self.now) }
@@ -231,12 +260,17 @@ private struct CameraDesk: View {
     }
 
     private func take() {
-        guard ready, question == nil, !choosing else { return }
+        guard ready, question == nil, !choosing, !picking else { return }
         // What lies beside the frame isn't what is meant.
-        let live = frame != nil && fit != .good ? nil : eyes.look.paper
+        let live = frame != nil && fit != .good ? nil : eyes.look.held.paper
         shutter.took(Self.now)
         step.count = nil
         model.take(eyes.camera, live: live, frame: mode == .maths ? Corners(exercise) : frame.map { Corners($0).parts(of: area) })
+    }
+
+    private func choose(_ new: ScanQuality) {
+        quality = new
+        ScanHabits().quality = new
     }
 
     private func leave() { if model.shots.isEmpty, !model.taking { model.close() } else { question = .leave } }
@@ -259,7 +293,7 @@ private struct CameraDesk: View {
     }
 
     private var hint: String {
-        if eyes.isBroken { return "" }
+        if eyes.isBroken || eyes.rests { return "" }
         if model.finishing || loading { return "Making the pages ready…" }
         if let message = model.message { return message }
         guard mode.looks, model.auto else { return mode.hint }
@@ -292,10 +326,12 @@ private struct CameraDesk: View {
         ZStack {
             if CameraDemo.isOn { CameraDemo.table } else { CameraPicture(camera: eyes.camera) { take() }.accessibilityHidden(true) }
             GeometryReader { space in
-                CameraDrawings(paper: mode.looks ? eyes.look.paper : nil, fit: fit, frame: frame, folds: mode.outline == .passport, grid: model.grid && mode.zooms, focus: focus)
-                    .accessibilityHidden(true)
+                ZStack {
+                    CameraDrawings(paper: mode.looks ? eyes.look.held.paper : nil, fit: fit, frame: frame, folds: mode.outline == .passport, grid: model.grid && mode.zooms, focus: focus).accessibilityHidden(true)
+                    if mode == .maths { CameraExercise(frame: $exercise, size: space.size) }
+                }
                     .contentShape(Rectangle())
-                    .gesture(SpatialTapGesture().onEnded { tap in
+                    .simultaneousGesture(SpatialTapGesture().onEnded { tap in
                         focus = tap.location
                         eyes.camera.focus(tap.location)
                     })
@@ -306,10 +342,9 @@ private struct CameraDesk: View {
                         model.zoom = CameraRules.zoom(from * pinch.magnification, least: can.least, most: can.most)
                     }.onEnded { _ in pinched = nil })
                     .onChange(of: space.size, initial: true) { _, size in area = size }
-                if mode == .maths { CameraExercise(frame: $exercise, size: space.size) }
             }
             Color.white.opacity(white).allowsHitTesting(false)
-            if eyes.isBroken { broken }
+            if eyes.isBroken { broken } else if eyes.rests { resting }
         }
         .overlay(alignment: .top) { words }
         .aspectRatio(3 / 4, contentMode: .fit)
@@ -333,13 +368,26 @@ private struct CameraDesk: View {
             if let side { CameraSideLabel(text: side.label) }
         }
         .padding(8)
+        // Larger, it would cover what is photographed; VoiceOver reads it out.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .allowsHitTesting(false)
+    }
+
+    private var resting: some View {
+        VStack(spacing: 12) {
+            Text("The camera is resting").font(.headline)
+            Text("Another app is using it, or the iPhone is too warm. It goes on by itself.").font(.subheadline)
+        }
+        .multilineTextAlignment(.center)
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.black)
     }
 
     private var broken: some View {
         VStack(spacing: 12) {
             Text("The camera can't be opened").font(.headline)
-            Text("Another app may be using it.").font(.subheadline)
+            Text("Try it once more. If that doesn't help, restart the iPhone.").font(.subheadline)
             Button("Try again") { eyes.start() }.buttonStyle(.bordered).controlSize(.large)
         }
         .multilineTextAlignment(.center)
@@ -357,11 +405,11 @@ private struct CameraDesk: View {
                     chip(CameraRules.zoomText(model.zoom), "Zoom \(CameraRules.zoomText(model.zoom))") { model.zoom = CameraRules.zoom(CameraRules.nextZoom(model.zoom), least: can.least, most: can.most) }
                 }
                 if mode.quality {
-                    Menu {
-                        Picker("Quality", selection: $quality) { ForEach(ScanQuality.allCases) { Text($0.label).tag($0) } }
-                    } label: { pill(quality == .hd ? "HD" : quality.label) }
+                    Button { picking = true } label: { pill(quality == .hd ? "HD" : quality.label) }
                         .accessibilityLabel("Quality of the document, \(quality.label)")
-                        .onChange(of: quality) { _, new in ScanHabits().quality = new }
+                        .confirmationDialog("Quality of the document: \(quality.label)", isPresented: $picking, titleVisibility: .visible) {
+                            ForEach(ScanQuality.allCases) { new in Button(new.label) { choose(new) } }
+                        }
                 }
             }
             .frame(minHeight: 44)

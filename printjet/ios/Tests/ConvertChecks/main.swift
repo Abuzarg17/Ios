@@ -255,6 +255,23 @@ func value(_ t: [String], _ locale: String = "en_GB") -> Double? { ConvertNumber
 same("the document tells which sign is which", [value(["Price", "12,50", "1.234"]), value(["1.234,56"]), value(["1,234.56"], "de_DE")], [1234, 1234, 1.234])
 same("nothing to go by: as in this country", [value(["1.234"], "de_DE"), value(["1.234"])], [1234, 1.234])
 
+/// What [amount] comes to beside [others]; the same is checked on Android (CellsTest.kt).
+func amount(_ amount: String, _ others: String..., locale: String = "de_DE") -> Double? { ConvertNumbers.of(others + [amount], locale: Locale(identifier: locale)).cell(amount).number }
+same("a date in every row", amount("1.250 €", "12.05.26", "13.05.26"), 1250)
+same("elsewhere too", amount("1.250 €", "12.05.2026", "13.05.2026", locale: "en_GB"), 1250)
+same("days without a year", amount("1.250 €", "12.05", "13.05", "14.05", locale: "en_GB"), 1250)
+same("sections", amount("1.250 €", "1.1", "1.2", "1.3", locale: "en_GB"), 1250)
+same("other amounts tell", amount("2.500", "12.05.2026", "13.05.2026", "-850,00", "-49,50", locale: "en_GB"), 2500)
+same("and the amount itself", amount("-850,00", "12.05.2026", "13.05.2026", "14.05.2026", locale: "en_GB"), -850)
+same("one number against sections", amount("2.500", "1.1", "1.2", "1.3", "7,5", locale: "en_GB"), 2500)
+same("times and versions", amount("2.500", "1.2.3", "10.15.7", "192.168.0.1"), 2500)
+same("a sign that comes twice parts thousands", [amount("1.234.567", locale: "en_GB"), amount("1,234,567")], [1_234_567, 1_234_567])
+same("no thousands begin with a nought", amount("0.125"), 0.125)
+same("money has no three decimals", amount("$1,250"), 1250)
+same("the price of a litre, next to what it came to", amount("1,459 €", "58,36 €", locale: "en_GB"), 1.459)
+same("an English list of small numbers stays one", amount("3.5", "2.1", "12.05"), 3.5)
+same("with one that is sure", amount("12.05", "8.99", "1,459.00"), 12.05)
+
 // MARK: - Turned pages
 
 // A word 30 wide and 10 high near the left upper corner of what shows of a page, 200 by 300, as it lies in the page's own points.
@@ -289,6 +306,8 @@ same("a typed cell is as large as text, not as its cell", known.words[6].size, 1
 same("nor as wide", known.words[6].right < 340, true)
 same("read before means not exact", known.exact, false)
 same("the table stays one", ConvertLayout.plain(known).contains("Apples\t12\nPears\ttyped"), true)
+
+fonts()
 
 // MARK: - What can become what
 

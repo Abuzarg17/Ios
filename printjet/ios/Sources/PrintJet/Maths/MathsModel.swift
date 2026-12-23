@@ -55,9 +55,12 @@ final class MathsModel: ObservableObject {
     }
 
     func open(_ file: ToolFile) {
-        guard !job.isBusy else { return }
+        // The photo, if it was a copy made for this: it isn't needed once it is taken in.
+        let drop = { if file.doc == nil { try? FileManager.default.removeItem(at: file.url) } }
+        guard !job.isBusy else { return drop() }
         forget()
         job.run("Opening") { [self, store] in
+            defer { drop() }
             do { try await aside { try store.take(file.url) } } catch { throw Library.isFull(error) ? error : Self.unreadable }
             from = file.current
             try await show(turns: 0, frame: nil, seen: file.corners)

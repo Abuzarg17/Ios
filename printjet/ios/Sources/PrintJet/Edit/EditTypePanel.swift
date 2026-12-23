@@ -5,8 +5,15 @@ struct EditTypePanel: View {
     @ObservedObject var model: EditModel
     var item: EditItem
     /// What is marked in the field, or where the cursor is; counted in UTF-16.
-    @State private var marked = 0..<0
+    @State private var marked: Range<Int>
     @State private var choosing = false
+
+    init(model: EditModel, item: EditItem) {
+        self.model = model
+        self.item = item
+        let end = item.look.words?.count ?? 0
+        _marked = State(initialValue: end..<end)
+    }
 
     private var words: EditWords { item.look.words ?? EditWords() }
     /// Undo can have made the text shorter.
@@ -25,7 +32,6 @@ struct EditTypePanel: View {
         }
         .padding(.top, 10)
         .padding(.bottom, 4)
-        .onAppear { marked = words.count..<words.count }
         .sheet(isPresented: $choosing) {
             EditTemplatesView { saved in
                 choosing = false

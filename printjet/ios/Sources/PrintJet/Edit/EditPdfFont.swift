@@ -16,6 +16,12 @@ final class EditPdfFont {
     let font: PageFont
     let bold: Bool
     let italic: Bool
+    /// As the PDF calls it, "TimesNewRomanPS-BoldMT".
+    let name: String
+    /// How thick its upright strokes are, in thousandths of its size; 0 if the PDF doesn't say.
+    let stem: Double
+    /// Whether the PDF says how heavy it is, if only by a real name: "LiberationSans" isn't bold, "F1" could be.
+    let isTold: Bool
 
     private let pdf: PdfRaw
     private var known: [Int: String] = [:]
@@ -32,9 +38,11 @@ final class EditPdfFont {
         let about = value(own, "FontDescriptor")?.dict ?? [:], flags = value(about, "Flags")?.int ?? 0
         let full = value(dict, "BaseFont")?.name ?? "", plus = full.firstIndex(of: "+"), name = plus.map { String(full[full.index(after: $0)...]) } ?? full, low = name.lowercased()
         let font = Self.like(low, serif: flags & 2 != 0)
-        let bold = ["bold", "black", "heavy"].contains { low.contains($0) } || flags & 1 << 18 != 0 || (value(about, "FontWeight")?.number ?? 0) >= 600
+        let weight = value(about, "FontWeight")?.number, bold = Self.isBold(name) || Self.isBold(value(about, "FontName")?.name ?? "") || flags & 1 << 18 != 0 || (weight ?? 0) >= 600
         let italic = ["italic", "oblique"].contains { low.contains($0) } || flags & 64 != 0
-        (self.font, self.bold, self.italic) = (font, bold, italic)
+        (self.font, self.bold, self.italic, self.name) = (font, bold, italic, name)
+        stem = value(about, "StemV")?.number ?? 0
+        isTold = weight != nil || bold || italic || low.replacingOccurrences(of: "font", with: "").filter(\.isLetter).count > 3
 
         func number(_ d: [String: PdfObject], _ key: String) -> Double? { value(d, key)?.number }
         if isWide {
@@ -173,6 +181,18 @@ final class EditPdfFont {
     }()
 
     // MARK: - Which font it is
+
+    /// By its name: "Arial-BoldMT", "Lato-Heavy", "NimbusRomNo9L-Medi", "CMBX12". Fonts of any weight have theirs as a number, "SFUI-Regular_wght2BC0000" or "Inter_700wght".
+    static func isBold(_ name: String) -> Bool {
+        let low = name.lowercased()
+        if ["bold", "black", "heavy", "demi"].contains(where: low.contains) { return true }
+        if low.range(of: "[-_ ](bd|blk|medi)([^a-z]|ital|mt|$)|(^|\\+)(cm|sf|ec|la|t5)(ss)?bx", options: .regularExpression) != nil { return true }
+        guard let at = low.range(of: "wght") else { return false }
+        let after = low[at.upperBound...].prefix(while: \.isHexDigit), before = low[..<at.lowerBound].reversed().prefix(while: \.isNumber)
+        // Apple writes it as a number of 65,536 parts, in hexadecimal digits.
+        let weight = after.count > 4 ? (Int(after, radix: 16) ?? 0) >> 16 : Int(after) ?? Int(String(before.reversed())) ?? 0
+        return (600...1000).contains(weight)
+    }
 
     /// The font of ours that looks most like one of this name. "Roman" and "Book" only mean the normal weight in many families without serifs.
     static func like(_ name: String, serif: Bool) -> PageFont {

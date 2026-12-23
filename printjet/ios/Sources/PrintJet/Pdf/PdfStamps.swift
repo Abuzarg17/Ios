@@ -44,6 +44,7 @@ extension PdfRaw {
 
     /// Draws it over all that page [n] has; it was made for the page as it is shown.
     func draw(_ drawing: Int, over n: Int) {
+        even(n)
         let name = name(drawing, "PJMark", on: n)
         wrap(n, Data("q\n".utf8), Data("\nQ\nq \(place(self[n].dict).fromShown.words) /\(name) Do Q\n".utf8))
     }
@@ -63,7 +64,7 @@ extension PdfRaw {
         return name
     }
 
-    /// What a page draws may leave a changed state behind, so it stands between the two.
+    /// What a page draws may leave a changed state behind, so it stands between the two. First it has to be `even`.
     private func wrap(_ n: Int, _ before: Data, _ after: Data) {
         let old = streams(self[n].dict)
         self[n].dict["Contents"] = .array([.ref(add(packed([:], before)))] + old + [.ref(add(packed([:], after)))])
@@ -139,6 +140,7 @@ extension PdfRaw {
     /// is shown; the paper shows where the page is white, or nearly so.
     /// See `isBroken` for a page that can't be read.
     func dress(_ n: Int, note: String, paper: PdfPaper?, words: Int?) {
+        even(n)
         let m = place(self[n].dict).fromShown.words
         var after = "Q\n"
         if let paper {

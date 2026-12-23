@@ -632,6 +632,60 @@ do {
 }
 
 do {
+    /// Where the texts of a page stand, from its left lower corner as stored, and how large 1 is there: what is drawn is followed as readers do it.
+    func stand(_ p: PdfRaw, _ page: [String: PdfObject]) -> [String: [Double]] {
+        var out: [String: [Double]] = [:]
+        func draw(_ content: Data, _ resources: PdfObject?, _ start: PdfMatrix) {
+            var r = PdfReader(content), now = start, kept: [PdfMatrix] = [], given: [PdfObject] = [], at = (x: 0.0, y: 0.0)
+            while let next = r.next() {
+                guard case .word(let word) = next else {
+                    given.append(next)
+                    continue
+                }
+                let n = given.compactMap(\.number)
+                switch word {
+                case "q": kept.append(now)
+                case "Q": if let last = kept.popLast() { now = last }
+                case "cm": now = PdfMatrix(a: n[0], b: n[1], c: n[2], d: n[3], x: n[4], y: n[5]).then(now)
+                case "Td": at = (n[0], n[1])
+                case "Tj": if let said = given.last?.text { let there = now(at.x, at.y); out[said] = [there.x, there.y, abs(now.a) + abs(now.b)].map { ($0 * 10).rounded() / 10 } }
+                case "Do":
+                    let form = p[(p[p[resources ?? .null].dict["XObject"] ?? .null].dict)[given.last?.name ?? ""] ?? .null], m = p.list(form.dict["Matrix"]).compactMap(\.number)
+                    if form.dict["Subtype"]?.name == "Form" { draw(p.decoded(form)!, form.dict["Resources"], (m.count == 6 ? PdfMatrix(a: m[0], b: m[1], c: m[2], d: m[3], x: m[4], y: m[5]) : PdfMatrix()).then(now)) }
+                default: break
+                }
+                given = []
+            }
+        }
+        draw(p.content(page)!, page["Resources"], PdfMatrix())
+        return out
+    }
+    // Some programs leave "q" open, others have one "Q" too many; the last page is as it should be.
+    let contents = ["0.5 0 0 0.5 100 100 cm q q ", "Q Q 0.5 0 0 0.5 100 100 cm Q ", "q 0.5 0 0 0.5 100 100 cm (Q) Tj ", "q 0.5 0 0 0.5 100 100 cm "].enumerated().map { i, start in start + text("alpha", 0, 600, 40) + (i == 3 ? "Q" : "") }
+    let from = try written(pdf(contents.map { ($0, PdfSize(width: 600, height: 800), [:]) }), "uneven")
+    for (what, turn, size, back) in [("a footer", 0, nil, nil), ("turned", 90, nil, nil), ("on other paper", 0, .a5, nil), ("with paper behind", 0, nil, .plain(Argb(0xFFFFEECC)))] as [(String, Int, PagesSize?, PagesBack?)] {
+        var e = try opened(from)
+        e.footer = footer("Footer")
+        e.pages = e.pages.map { page in
+            var p = page
+            (p.turn, p.size, p.back) = (turn, size, back)
+            return p
+        }
+        let p = try PdfRaw(saved(e, "uneven-\(what)")), pages = p.pages().map { stand(p, $0.dict) }
+        same("\(what): the page is where it was", pages.map { $0["alpha"] }, Array(repeating: pages[3]["alpha"], count: 4))
+        same("\(what): what is put on it stands as on an even page", pages.map { $0["Footer"] }, Array(repeating: pages[3]["Footer"], count: 4))
+        check("\(what): and is there, in its own size", pages[3]["Footer"]?[2] == 1)
+    }
+    var bare = try opened(file("uneven-a footer"))
+    bare.footer = nil
+    same("it comes off again", try PdfRaw(saved(bare, "uneven-bare")).pages().count, 4)
+    check("without a trace", try !all(file("uneven-bare")).contains("Footer"))
+    let new = try PdfBinder.bind([PdfRaw(from)], (0..<4).map { PagePlan(page: $0) }, .first), look = new.add(new.packed(["Subtype": .name("Form"), "Resources": .dict([:])], Data(text("DRAFT", 50, 60, 20).utf8)))
+    for page in new.pages() { new.draw(look, over: page.number) }
+    same("a watermark, too", new.pages().map { stand(new, $0.dict)["DRAFT"] }, Array(repeating: [50, 60, 1], count: 4))
+}
+
+do {
     let p = pdf((0..<300).map { (text("page\($0)", 100, 700, 40), sheet, [:]) })
     var e = try opened(written(p, "many"))
     e.pages.reverse()

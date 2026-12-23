@@ -187,29 +187,11 @@ final class PdfShrinker {
                 let v = given.suffix(6).compactMap(\.number)
                 if v.count == 6 { now = PdfMatrix(a: v[0], b: v[1], c: v[2], d: v[3], x: v[4], y: v[5]).then(now) }
             case "Do": if let name = given.last?.name, let n = objects[name] { try draw(.ref(n), now, resources, page, depth) }
-            case "ID": try skipPicture(&r)
+            case "ID": r.skipPicture()
             default: break
             }
             given.removeAll(keepingCapacity: true)
         }
-    }
-
-    /// Past the bytes of a picture that stands in the content itself: up to "EI" between spaces.
-    private func skipPicture(_ r: inout PdfReader) throws {
-        var at = r.at + 1
-        while at + 2 < r.end {
-            if r.data[at] == 69, r.data[at + 1] == 73, PdfReader.isSpace(r.data[at - 1]), PdfReader.isSpace(r.data[at + 2]) {
-                // Not by chance within the picture: what follows is text.
-                let after = r.data[(at + 2)..<min(r.end, at + 12)]
-                if after.allSatisfy({ PdfReader.isSpace($0) && $0 != 0 || (32...126).contains($0) }) {
-                    r.at = at + 2
-                    return
-                }
-            }
-            at += 1
-        }
-        // It ends with the content.
-        r.at = r.end
     }
 
     // MARK: - One picture

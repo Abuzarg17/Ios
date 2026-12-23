@@ -142,6 +142,13 @@ t = Try().show(here, .good, 5000)
 for _ in 0..<100 { _ = t.auto.at(t.now); t.now += 50 }
 same("not again when no pictures came for a while", t.show(here, .good, 6000).taken.count, 1)
 
+var shown = CameraHeld()
+shown.see(box(0, 0, 1, 1), 1000)
+shown.see(nil, 1300)
+check("one look without it changes nothing", shown.paper != nil)
+shown.see(nil, 1301)
+check("then it goes", shown.paper == nil)
+
 // MARK: - Zoom, room, light
 
 same("2x", CameraRules.nextZoom(1), 2)

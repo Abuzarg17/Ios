@@ -101,7 +101,9 @@ extension PdfRaw {
     }
 
     /// Puts the page on another paper: what it draws becomes one drawing, stretched to fill it, or centred with its own shape. See `isBroken` for what can't be read.
-    func put(_ n: Int, on paper: PdfSize, fit: Bool) {
+    /// Back comes where things on it are now.
+    func put(_ n: Int, on paper: PdfSize, fit: Bool) -> PdfMatrix {
+        even(n)
         var page = self[n].dict
         let place = place(page), box = place.box
         let (w, h) = place.turn % 180 == 0 ? (paper.width, paper.height) : (paper.height, paper.width)
@@ -115,17 +117,35 @@ extension PdfRaw {
         drawing["Group"] = page["Group"]
         guard let made = made(drawing, content(page)) else {
             isBroken = true
-            return
+            return m
         }
         page["Resources"] = .dict(["XObject": .dict(["PJPage": .ref(add(made))])])
         page["Contents"] = .ref(add(packed([:], Data("/PJPage Do".utf8))))
         page["MediaBox"] = PdfBox(x0: 0, y0: 0, x1: w, y1: h).object
+        // Its points were larger than others; the paper is given in usual ones.
+        page["UserUnit"] = nil
         self[n].dict = page
         show(n, PdfBox(x0: 0, y0: 0, x1: w, y1: h))
         for note in (page["Annots"].flatMap { self[$0].object.array } ?? []).compactMap(\.ref) {
             for key in ["Rect", "QuadPoints", "Vertices", "L", "CL"] { if let there = moved(self[note].dict[key], m) { self[note].dict[key] = there } }
             if let lines = self[note].dict["InkList"].flatMap({ self[$0].object.array }) { self[note].dict["InkList"] = .array(lines.map { moved($0, m) ?? $0 }) }
         }
+        return m
+    }
+
+    /// A place that a link or a chapter leads to, once its page was put on another paper; [all] has what `put` gave back for each of these pages.
+    func moved(_ place: PdfObject, by all: [Int: PdfMatrix]) -> PdfObject {
+        guard var a = self[place].object.array, let m = a.first?.ref.flatMap({ all[$0] }), a.count > 2 else { return place }
+        // Whether each of the numbers is one across. "As it was" is no number, and stays.
+        let across: [Bool] = switch a[1].name {
+        case "XYZ": [true, false]
+        case "FitH", "FitBH": [false]
+        case "FitV", "FitBV": [true]
+        case "FitR": [true, false, true, false]
+        default: []
+        }
+        for (i, isAcross) in zip(a.indices.dropFirst(2), across) { if let old = self[a[i]].object.number { a[i] = .number(isAcross ? old * m.a + m.x : old * m.d + m.y) } }
+        return .array(a)
     }
 
     /// A list of points (x, y, x, y…) moved along; nil if it isn't one.
@@ -156,6 +176,11 @@ extension PdfRaw {
             out.append(10)
         }
         return out
+    }
+
+    /// Sees to it that what page [n] draws ends in the state it began with, so that something can be drawn over it. What can't be read stays as it is.
+    func even(_ n: Int) {
+        if let text = content(self[n].dict).flatMap(PdfReader.even) { self[n].dict["Contents"] = .ref(add(packed([:], text))) }
     }
 
     func packed(_ dict: [String: PdfObject], _ body: Data) -> PdfEntry {

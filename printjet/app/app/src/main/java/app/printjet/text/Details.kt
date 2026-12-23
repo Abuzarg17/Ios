@@ -90,7 +90,7 @@ object Details {
     }
 
     private val NUMBERS = Regex("(?<![\\d./-])(\\d{1,4})([./-])(\\d{1,2})\\2(\\d{4}|\\d{2})(?![\\d/-]|\\.\\d)")
-    private val DAY_FIRST = Regex("(?<!\\d)(\\d{1,2})(?:\\.|st|nd|rd|th|er)?(?: de| of)? ?(\\p{L}{3,12})\\.?(?: de|,)? ?(\\d{4})(?!\\d)")
+    private val DAY_FIRST = Regex("(?<!\\d)(\\d{1,2})(?:\\.|st|nd|rd|th|er)?(?: (?:de|of)(?= ))? ?(\\p{L}{3,12})\\.?(?: de|,)? ?(\\d{4})(?!\\d)")
     private val MONTH_FIRST = Regex("(?<!\\p{L})(\\p{L}{3,12})\\.? (\\d{1,2})(?:st|nd|rd|th)?,? (\\d{4})(?!\\d)")
     private val TIME = Regex("^(?:,? ?(?:at|um|à|a las|alle|om|,|-|–)?) ?(\\d{1,2})[:.](\\d{2})(?!\\d|[.,]\\d)(?: ?([AaPp])\\.?[Mm]\\b)?")
 

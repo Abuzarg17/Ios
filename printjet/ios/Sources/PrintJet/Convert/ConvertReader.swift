@@ -110,18 +110,26 @@ enum ConvertReader {
      is all of them.
      */
     static func words(_ files: [URL], kept: [[TextPage?]?] = [], progress: @escaping (Double) -> Void) async throws -> [ConvertWords] {
-        var docs: [PDFDocument?] = []
-        for file in files { docs.append(try await aside { try isPicture(file) ? nil : PdfFile.open(file) }) }
+        var docs: [PDFDocument?] = [], fonts: [ConvertFonts?] = []
+        for file in files {
+            let (doc, own) = try await aside { () -> (PDFDocument?, ConvertFonts?) in
+                guard !isPicture(file), case let doc = try PdfFile.open(file) else { return (nil, nil) }
+                return (doc, ConvertFonts(try? PdfRaw(file), pages: doc.pageCount, measure: EditLettering.wide))
+            }
+            docs.append(doc)
+            fonts.append(own)
+        }
         let count = docs.reduce(0) { $0 + ($1?.pageCount ?? 1) }
         var out: [ConvertWords] = [], problem: (any Error)?
         for (f, (file, doc)) in zip(files, docs).enumerated() {
+            let fonts = fonts[f]
             for i in 0..<(doc?.pageCount ?? 1) {
                 let known = kept.indices.contains(f) && kept[f]?.count == doc?.pageCount ?? 1 ? kept[f]?[i] : nil
                 progress(Double(out.count) / Double(count))
                 do {
                     let (own, image) = try await aside { () -> (ConvertWords?, CGImage?) in
                         try Task.checkCancellation()
-                        let page = try doc.map { try Self.page($0, i) } ?? Self.picture(file), own = doc?.page(at: i).flatMap(ConvertPdfWords.of)
+                        let page = try doc.map { try Self.page($0, i) } ?? Self.picture(file), own = try doc?.page(at: i).flatMap { ConvertPdfWords.of($0, try fonts?.page(i)) }
                         if let known, own?.exact != true { return (ConvertWords(known, on: page), nil) }
                         if let own { return (own, nil) }
                         return (nil, try page.draw(DocText.edge / max(page.width, page.height, 1)))

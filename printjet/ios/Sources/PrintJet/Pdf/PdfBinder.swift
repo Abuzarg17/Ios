@@ -43,6 +43,8 @@ final class PdfBinder {
     private let tagged: Bool
     /// The fields on pages that are there once more, for each file.
     private var copies: [[Int]]
+    /// The bookmarks.
+    private var marks: [Int] = []
 
     static func bind(_ files: [PdfRaw], _ plan: [PagePlan], _ rest: Rest, step: () throws -> Void = {}) throws -> PdfRaw { try PdfBinder(files, plan, rest, step: step).out }
 
@@ -95,11 +97,25 @@ final class PdfBinder {
         out.trailer["Root"] = .ref(root)
         for mover in movers { try mover.finish(step) }
         out.dropSignatures()
+        var moved: [Int: PdfMatrix] = [:]
         for (i, p) in plan.enumerated() {
             if let crop = p.crop { out.crop(pages[i], crop) }
             if p.turn % 360 != 0 { out[pages[i]].dict["Rotate"] = .int((out.place(out[pages[i]].dict).turn + p.turn % 360 + 360) % 360) }
-            if let paper = p.paper { out.put(pages[i], on: paper, fit: p.fit) }
+            if let paper = p.paper { moved[pages[i]] = out.put(pages[i], on: paper, fit: p.fit) }
         }
+        if !moved.isEmpty { lead(moved) }
+    }
+
+    /// Links and chapters lead to the same places as before on pages that are on another paper now.
+    private func lead(_ moved: [Int: PdfMatrix]) {
+        for n in marks + pages.flatMap({ out[out[$0].dict["Annots"] ?? .null].object.array?.compactMap(\.ref) ?? [] }) {
+            if let to = out[n].dict["Dest"] { out[n].dict["Dest"] = out.moved(to, by: moved) }
+            if case .dict(var action)? = out[n].dict["A"], action["S"]?.name == "GoTo", let to = action["D"] {
+                action["D"] = out.moved(to, by: moved)
+                out[n].dict["A"] = .dict(action)
+            }
+        }
+        if let to = out[root].dict["OpenAction"] { out[root].dict["OpenAction"] = out.moved(to, by: moved) }
     }
 
     // MARK: - Pages
@@ -316,6 +332,7 @@ final class PdfBinder {
         /// How many of them show.
         func write(_ list: [Chapter], _ parent: Int) -> (first: Int, last: Int, showing: Int) {
             let numbers = list.map { _ in out.add(PdfEntry(object: .null)) }
+            marks += numbers
             var showing = list.count
             for (i, one) in list.enumerated() {
                 var dict = one.dict

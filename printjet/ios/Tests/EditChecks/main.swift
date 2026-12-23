@@ -631,6 +631,32 @@ func fingers() {
     same("so does a long touch", d.panel, .type)
     d.finish()
     let text = d.one!
+    // On the screen of an iPhone a page is about half as large: the frame is no higher than the line, but a finger still finds it.
+    var small = ZoomPlace(most: 6)
+    small.resize(CGSize(width: 200, height: 300))
+    small.hold(page, margin: 0)
+    let line = CGRect.around(text.frame(small)), spot = small.toScreen(text.middle)
+    func off(_ y: CGFloat) -> Int? { d.object(at: small.toPicture(p(spot.x, spot.y + y)), near: EditDesk.near(small))?.id }
+    near("the frame of a text is as high as its line", line.height, text.h * small.scale + 4)
+    check("its handles stand clear of the letters", d.handles(small).filter { $0.hold != nil }.allSatisfy { abs($0.at.x - spot.x) >= text.w * small.scale / 2 + 12 - 0.01 })
+    check("44 points high to the finger", off(22) == text.id && off(-22) == text.id)
+    check("no further", off(30) == nil)
+    for y in [-22, 22] as [CGFloat] {
+        var pulled = d
+        var drag = EditDrag(p(spot.x, spot.y + y), &pulled, small, paper: none)
+        drag?.to(p(spot.x + 40, spot.y + y), &pulled, small)
+        same("a finger just \(y < 0 ? "above" : "below") it moves it and doesn't turn it", pulled.one!.angle, 0)
+        check("and it did move", pulled.one!.x > text.x + 20)
+    }
+    d.duplicate()
+    let copy = d.one!, beside = d.marks[text.id]!
+    d.edit([copy.id]) { var new = $0; new.middle = beside.middle.plus(p(0, 40)); return new }
+    d.done()
+    same("what lies right under the finger comes before the chosen one beside it", d.object(at: beside.middle, near: EditDesk.near(small))?.id, text.id)
+    d.undo()
+    d.undo()
+    d.select([text.id])
+    same("back to the one text", d.one, text)
     drag(d.handles(place).first { $0.hold == .right }!.at, p(110, 100))
     check("pulled at its side a text gets narrower and higher", d.one!.w < text.w && d.one!.h > text.h && d.one!.look.words!.fixed)
     // Drawing, blurring, a part of the page.

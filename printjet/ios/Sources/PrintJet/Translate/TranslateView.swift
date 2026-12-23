@@ -162,7 +162,7 @@ private struct TranslateSaved: View {
                         DocThumbnail(doc: doc, width: 36)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(doc.name).foregroundStyle(Color.primary)
-                            Text(doc.changed.formatted(date: .abbreviated, time: .omitted)).font(.footnote).foregroundStyle(.secondary)
+                            Text(doc.changed.formatted(date: .abbreviated, time: .omitted)).font(.footnote).foregroundStyle(Color.secondary)
                         }
                     }
                 }
@@ -243,7 +243,7 @@ private struct TranslateLanguageList: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(language.own).foregroundStyle(Color.primary)
-                        if language.own != language.name { Text(language.name).font(.footnote).foregroundStyle(.secondary) }
+                        if language.own != language.name { Text(language.name).font(.footnote).foregroundStyle(Color.secondary) }
                     }
                     Spacer(minLength: 0)
                     if language == desk.chosen { Image(systemName: "checkmark").foregroundStyle(Color.brand) }
@@ -309,7 +309,7 @@ private struct TranslateParts: View {
                     Button { model.desk?.choosePart(i) } label: {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
-                                if paged { Text("Page \(parts[i].page + 1)").font(.footnote).foregroundStyle(.secondary) }
+                                if paged { Text("Page \(parts[i].page + 1)").font(.footnote).foregroundStyle(Color.secondary) }
                                 if !parts[i].picture { Text(words(parts[i])).foregroundStyle(Color.primary).lineLimit(2) }
                             }
                             Spacer(minLength: 0)

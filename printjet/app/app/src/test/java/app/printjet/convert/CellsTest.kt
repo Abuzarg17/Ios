@@ -50,6 +50,32 @@ class CellsTest {
         assertEquals(1.234, of("1.234"))
     }
 
+    /** A statement in which every row has a date: "1.250 €" became 1.25. */
+    @Test
+    fun datesAndSectionsDontTellHowNumbersAreWritten() {
+        fun of(amount: String, vararg t: String, locale: Locale = Locale.GERMANY) = Numbers.of((t.toList() + amount).asSequence(), locale).cell(amount).number
+        assertEquals(1250.0, of("1.250 €", "12.05.26", "13.05.26"))
+        assertEquals(1250.0, of("1.250 €", "12.05.2026", "13.05.2026", locale = Locale.UK))
+        assertEquals("days without a year", 1250.0, of("1.250 €", "12.05", "13.05", "14.05", locale = Locale.UK))
+        assertEquals("sections", 1250.0, of("1.250 €", "1.1", "1.2", "1.3", locale = Locale.UK))
+        assertEquals(2500.0, of("2.500", "12.05.2026", "13.05.2026", "-850,00", "-49,50", locale = Locale.UK))
+        assertEquals(-850.0, of("-850,00", "12.05.2026", "13.05.2026", "14.05.2026", locale = Locale.UK))
+        assertEquals(2500.0, of("2.500", "1.1", "1.2", "1.3", "7,5", locale = Locale.UK))
+        assertEquals("times and versions", 2500.0, of("2.500", "1.2.3", "10.15.7", "192.168.0.1"))
+    }
+
+    @Test
+    fun aNumberCanTellByItself() {
+        fun of(amount: String, vararg t: String, locale: Locale) = Numbers.of((t.toList() + amount).asSequence(), locale).cell(amount).number
+        assertEquals("a sign that comes twice parts thousands", 1234567.0, of("1.234.567", locale = Locale.UK))
+        assertEquals(1234567.0, of("1,234,567", locale = Locale.GERMANY))
+        assertEquals("no thousands begin with a nought", 0.125, of("0.125", locale = Locale.GERMANY))
+        assertEquals(1250.0, of("$1,250", locale = Locale.GERMANY))
+        assertEquals("the price of a litre, next to what it came to", 1.459, of("1,459 €", "58,36 €", locale = Locale.UK))
+        assertEquals("an English list of small numbers stays one", 3.5, of("3.5", "2.1", "12.05", locale = Locale.GERMANY))
+        assertEquals(12.05, of("12.05", "8.99", "1,459.00", locale = Locale.GERMANY))
+    }
+
     @Test
     fun columnsHaveExcelsNames() = assertEquals(listOf("A", "Z", "AA", "AZ", "BA", "ZZ", "AAA"), listOf(0, 25, 26, 51, 52, 701, 702).map(XlsxWriter::column))
 

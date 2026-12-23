@@ -483,5 +483,26 @@ MainActor.assumeIsolated {
     }
 }
 
+do {
+    let answer = """
+    ## The agreement in short
+
+    A flat is let, for **living** only.
+    ---
+    - **Rent:** 740 a month
+    2. Notice: three months
+
+    | What | How much |
+    |---|:--:|
+    | Rent | 740 |
+    | Deposit | |
+
+    A | B, 2 * 3 and `code`.
+    """
+    same("a summary without its signs", ListenSummary.words(answer), ["The agreement in short", "A flat is let, for living only.", "Rent: 740 a month", "2. Notice: three months", "What, How much", "Rent, 740", "Deposit", "A | B, 2 * 3 and code."].joined(separator: "\n\n"))
+    same("plain sentences stay", ListenSummary.words("Two rooms are let.\nThe rent is 740.\n\nNotice is three months."), "Two rooms are let.\n\nThe rent is 740.\n\nNotice is three months.")
+    same("nothing", ListenSummary.words("---\n\n**"), "")
+}
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

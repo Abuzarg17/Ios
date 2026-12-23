@@ -49,22 +49,40 @@ internal class Numbers(private val comma: Boolean) {
         private val withPoint = Regex("(\\d{1,3}(?:[,'’ \\u00A0\\u202F]\\d{2,3})*[,'’ \\u00A0\\u202F]\\d{3}|\\d+)(?:\\.(\\d{1,10}))?")
         private val withComma = Regex("(\\d{1,3}(?:[.'’ \\u00A0\\u202F]\\d{3})+|\\d+)(?:,(\\d{1,10}))?")
 
-        /** How the numbers among [texts] are written; where they don't tell, as in this country. */
+        /**
+         * How the numbers among [texts] are written; where they don't tell, as in this country. What is surest
+         * decides alone: twelve section numbers such as "1.1" mustn't make 1.25 of one "1.250 €".
+         */
         fun of(texts: Sequence<String>, locale: Locale = Locale.getDefault()): Numbers {
-            var comma = 0
+            // For the comma as the decimal sign, against it below nought: sure, likely, and what may be a date or a section.
+            val votes = IntArray(3)
             for (t in texts) {
-                val digits = shape.matchEntire(t.trim())?.groupValues?.get(5) ?: continue
+                val m = shape.matchEntire(t.trim()) ?: continue
+                val digits = m.groupValues[5]
+                // Whole dates, versions and the like have such signs, too, and tell nothing about numbers.
+                if (!withPoint.matches(digits) && !withComma.matches(digits)) continue
+                val money = m.groupValues[3].isNotEmpty() || m.groupValues[6].isNotEmpty()
                 val c = digits.lastIndexOf(',')
                 val p = digits.lastIndexOf('.')
+                val last = maxOf(c, p)
+                if (last < 0) continue
+                val decimals = if (c > p) 1 else -1
                 when {
-                    c >= 0 && p >= 0 -> comma += if (c > p) 1 else -1
-                    // One sign with other than three digits after it can't part thousands.
-                    c >= 0 && digits.length - c - 1 != 3 -> comma++
-                    p >= 0 && digits.length - p - 1 != 3 -> comma--
+                    c >= 0 && p >= 0 -> votes[0] += decimals
+                    // One that comes twice parts thousands.
+                    digits.count { it == digits[last] } > 1 -> votes[0] -= decimals
+                    // No thousands begin with a nought, and one sign with other than three digits after it can't part them.
+                    last == 1 && digits[0] == '0' || digits.length - last - 1 != 3 -> votes[if (!money && inDate.matches(digits)) 2 else 0] += decimals
+                    // "1.250 €": hardly any money has three decimals.
+                    money -> votes[1] -= decimals
                 }
             }
-            return Numbers(if (comma == 0) DecimalFormatSymbols.getInstance(locale).decimalSeparator == ',' else comma > 0)
+            val comma = votes.firstOrNull { it != 0 } ?: return Numbers(DecimalFormatSymbols.getInstance(locale).decimalSeparator == ',')
+            return Numbers(comma > 0)
         }
+
+        /** "12.05" and "1.1": a price and a length, or a day of May and a section. */
+        private val inDate = Regex("(?:0?[1-9]|[12]\\d|3[01])\\.(?:0[1-9]|1[0-2]|\\d)")
     }
 }
 

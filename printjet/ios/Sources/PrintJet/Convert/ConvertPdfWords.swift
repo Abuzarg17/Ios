@@ -3,8 +3,6 @@ import UIKit
 
 /// The words that a page of a PDF has itself, with their places as the page is shown.
 enum ConvertPdfWords {
-    /// How high the box around letters is, for letters of size 1.
-    private static let height = 1.15
     /// Fonts of the unseen words that scanners lay over a page: their sizes are heights of boxes.
     private static let unseen = ["PrintJetText", "GlyphLessFont"]
 
@@ -14,10 +12,12 @@ enum ConvertPdfWords {
         /// The size its font says; 0 if it says none.
         var size: Double
         var bold: Bool
+        /// What the page itself writes there.
+        var run: ConvertFonts.Run?
     }
 
-    /// Nil if the page has hardly any words, as when it was scanned.
-    static func of(_ page: PDFPage) -> ConvertWords? {
+    /// Nil if the page has hardly any words, as when it was scanned. [fonts]: those the page itself is written in; without them PDFKit's count.
+    static func of(_ page: PDFPage, _ fonts: ConvertFonts.Page? = nil) -> ConvertWords? {
         guard let text = page.string, ConvertReader.enough(text) else { return nil }
         let all = text as NSString
         let looks = page.attributedString.flatMap { $0.length == all.length ? $0 : nil }
@@ -28,25 +28,26 @@ enum ConvertPdfWords {
             let words = word.matches(in: text, range: line).flatMap { found in
                 let font = looks?.attribute(.font, at: found.range.location, effectiveRange: nil) as? UIFont
                 return boxes(found.range, page, all, letters: font?.pointSize ?? 12).compactMap { range, box -> Found? in
-                    let box = ConvertWay.shown(box, paper, turns)
+                    let run = fonts?.run(at: box), box = ConvertWay.shown(box, paper, turns)
                     // What the page's edge cuts off isn't on it.
                     guard whole.contains(CGPoint(x: box.midX, y: box.midY)) else { return nil }
-                    return Found(range: range, box: box, size: font.map { Double($0.pointSize) } ?? 0, bold: font.map(isBold) ?? false)
+                    return Found(range: range, box: box, size: font.map { Double($0.pointSize) } ?? 0, bold: run?.bold ?? font.map(isBold) ?? false, run: run)
                 }
             }
             if !words.isEmpty { lines.append(words) }
         }
-        // Some PDFs write large letters with a small font, and only make them larger.
-        let ratios = lines.joined().filter { $0.size > 0 }.map { Double($0.box.height) / $0.size }.sorted()
-        let usual = ratios.isEmpty ? height : ratios[ratios.count / 2]
-        var ways: [ConvertWay: [ConvertWord]] = [:]
+        /// Each with its place as seen by one who reads along its line.
+        var placed: [(way: ConvertWay, words: [(Found, at: (left: Double, right: Double, middle: Double, high: Double))])] = []
         for line in lines {
             guard let longest = line.max(by: { $0.range.length < $1.range.length }) else { continue }
             let way = direction(longest, page, all) { ConvertWay.shown($0, paper, turns) }
-            for w in line {
-                let at = way.place(w.box, size), ratio = w.size > 0 ? at.high / w.size : 0
-                let isKnown = ratio > usual * 0.6 && ratio < usual * 1.6
-                let points = isKnown ? w.size * (0.9...1.6 ~= usual ? 1 : usual / height) : at.high / height
+            placed.append((way, line.map { ($0, way.place($0.box, size)) }))
+        }
+        let sizes = ConvertSizes(placed.flatMap { line in line.words.map { w, at in (high: at.high, said: w.size) } })
+        var ways: [ConvertWay: [ConvertWord]] = [:]
+        for (way, line) in placed {
+            for (w, at) in line {
+                let points = sizes.size(high: at.high, said: w.size, drawn: w.run?.size)
                 let text = letters(w.range, page, all)
                 if points > 0, !ConvertLayout.isBlank(text) { ways[way, default: []].append(ConvertWord(text: text, left: at.left, right: at.right, middle: at.middle, size: points, bold: w.bold)) }
             }
@@ -125,10 +126,7 @@ enum ConvertPdfWords {
         }))
     }
 
-    private static func isBold(_ font: UIFont) -> Bool {
-        let name = font.fontName.lowercased()
-        return font.fontDescriptor.symbolicTraits.contains(.traitBold) || ["bold", "black", "heavy"].contains(where: name.contains)
-    }
+    private static func isBold(_ font: UIFont) -> Bool { font.fontDescriptor.symbolicTraits.contains(.traitBold) || EditPdfFont.isBold(font.fontName) }
 
     private static func hasUnseen(_ page: PDFPage) -> Bool {
         var resources: CGPDFDictionaryRef?, fonts: CGPDFDictionaryRef?, found = false

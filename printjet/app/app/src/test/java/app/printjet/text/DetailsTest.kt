@@ -45,6 +45,8 @@ class DetailsTest {
         assertEquals(LocalDate.of(2026, 3, 12), one("12th March 2026").day)
         assertEquals(LocalDate.of(2026, 3, 12), one("Mar 12, 2026").day)
         assertEquals(LocalDate.of(2026, 5, 3), one("3 de mayo de 2026").day)
+        assertEquals("december, not de cember", LocalDate.of(2026, 12, 24), one("24 december 2026").day)
+        assertEquals(LocalDate.of(2026, 12, 24), one("24. desember 2026").day)
         one("22.12.26 um 14:30 Uhr").let { assertEquals(LocalDate.of(2026, 12, 22) to LocalTime.of(14, 30), it.day to it.time) }
         assertEquals(LocalTime.of(14, 5), one("Dec 22, 2026 at 2:05 pm").time)
         assertEquals(emptyList<String>(), find("version 1.2.3.4, 31/02/2026, 99.99.2026, part 3 of 2026", DetailKind.DATE))

@@ -5,5 +5,6 @@ set -e
 cd "$(dirname "$0")/.."
 out="${TMPDIR:-/tmp}/printjet-listen-checks"
 l=Sources/PrintJet/Listen
-swiftc -swift-version 5 -o "$out" $l/ListenScript.swift $l/ListenLanguage.swift $l/ListenVoices.swift $l/ListenPlayer.swift Tests/ListenChecks/main.swift
+swiftc -swift-version 5 -o "$out" $l/ListenScript.swift $l/ListenLanguage.swift $l/ListenVoices.swift $l/ListenPlayer.swift $l/ListenSummary.swift \
+  Sources/PrintJet/AI/Markdown.swift Sources/PrintJet/Word/DocxWriter.swift Tests/ListenChecks/main.swift
 "$out" "$@"

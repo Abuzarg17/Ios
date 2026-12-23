@@ -173,6 +173,55 @@ struct PdfReader {
         default: return .word(s)
         }
     }
+
+    // MARK: - What pages draw
+
+    /// Past the bytes of a picture that stands in a page's content itself, right after its "ID": up to "EI" between spaces.
+    mutating func skipPicture() {
+        var i = at + 1
+        while i + 2 < end {
+            if data[i] == 69, data[i + 1] == 73, Self.isSpace(data[i - 1]), Self.isSpace(data[i + 2]) {
+                // Not by chance within the picture: what follows is text.
+                let after = data[(i + 2)..<min(end, i + 12)]
+                if after.allSatisfy({ Self.isSpace($0) && $0 != 0 || (32...126).contains($0) }) {
+                    at = i + 2
+                    return
+                }
+            }
+            i += 1
+        }
+        // It ends with the content.
+        at = end
+    }
+
+    /// A page's content with a "Q" for every "q"; nil if it has that. What programs do with one "Q" too many is nothing, so it goes.
+    static func even(_ content: Data) -> Data? {
+        var r = PdfReader(content), open = 0, loose: [Int] = []
+        while r.at < r.end {
+            switch r.data[r.at] {
+            case 40: _ = r.text()
+            case 47: _ = r.name()
+            case 60:
+                if r.at + 1 < r.end, r.data[r.at + 1] == 60 { r.at += 2 } else { while r.at < r.end, r.data[r.at] != 62 { r.at += 1 } }
+            case let c where c == 37 || isSpace(c): r.space()
+            case let c where isMark(c): r.at += 1
+            default:
+                let start = r.at
+                while r.at < r.end, !isSpace(r.data[r.at]), !isMark(r.data[r.at]) { r.at += 1 }
+                switch (r.at - start, r.data[start]) {
+                case (1, 113): open += 1
+                case (1, 81): if open > 0 { open -= 1 } else { loose.append(start) }
+                case (2, 73) where r.data[start + 1] == 68: r.skipPicture()
+                default: break
+                }
+            }
+        }
+        guard open > 0 || !loose.isEmpty else { return nil }
+        var out = r.data
+        for at in loose { out[at] = 32 }
+        out.append(Data(String(repeating: "\nQ", count: open).utf8))
+        return out
+    }
 }
 
 /**
@@ -460,10 +509,10 @@ final class PdfRaw {
 
     /// What a signature looks like stays on the page; that it is one goes, or readers would warn that the file was tampered with.
     func dropSignatures() {
-        guard isSigned, let root = trailer["Root"]?.ref else { return }
-        for n in signatures() { self[n].dict["V"] = nil }
-        self[root].dict["Perms"] = nil
-        guard let form = self[root].dict["AcroForm"] else { return }
+        guard let root = trailer["Root"]?.ref else { return }
+        for n in signatures() where self[n].dict["V"] != nil { self[n].dict["V"] = nil }
+        if self[root].dict["Perms"] != nil { self[root].dict["Perms"] = nil }
+        guard let form = self[root].dict["AcroForm"], self[form].dict["SigFlags"] != nil else { return }
         if let n = form.ref { self[n].dict["SigFlags"] = nil } else {
             var dict = form.dict ?? [:]
             dict["SigFlags"] = nil

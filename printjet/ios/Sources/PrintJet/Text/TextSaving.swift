@@ -81,7 +81,7 @@ private struct TextSaving: ViewModifier {
                 guard let chosen else { return }
                 way = nil
                 guard chosen == .replace, let lost = model.lostByReplacing else { return start(chosen) }
-                model.question = TextQuestion(title: "Replace the document?", text: lost, yes: "Replace", loses: true) { start(chosen) }
+                model.ask(TextQuestion(title: "Replace the document?", text: lost, yes: "Replace", loses: true) { start(chosen) })
             }
     }
 
@@ -102,8 +102,11 @@ private struct TextSaving: ViewModifier {
     private func keep(_ made: GetTextModel.Made) throws {
         let library = Library.shared, from = (model.work?.files ?? []).compactMap(\.current), folder = try library.place(for: .converted, from: from)
         let new = try library.change { try $0.add([NewDoc(made.file, side: made.side, take: true)], to: folder, from: from) }
+        guard let doc = new.first else { return }
+        // What was read from receipts belongs to the pages, however they look now.
+        if made.side != nil, from.count == 1, model.work?.files.count == 1 { library.attempt { try $0.follow(from[0], to: doc) } }
         model.saved()
-        if let doc = new.first { show(doc) }
+        show(doc)
     }
 
     private func replace(_ made: GetTextModel.Made) throws {

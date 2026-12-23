@@ -43,18 +43,27 @@ struct ConvertNumbers {
         return ConvertCell(text: t, bold: bold, number: value, format: bracket ? "\(shown);(\(shown))" : shown)
     }
 
-    /// How the numbers among [texts] are written; where they don't tell, as in this country.
+    /// How the numbers among [texts] are written; where they don't tell, as in this country. What is surest
+    /// decides alone: twelve section numbers such as "1.1" mustn't make 1.25 of one "1.250 €".
     static func of<S: Sequence>(_ texts: S, locale: Locale = .current) -> ConvertNumbers where S.Element == String {
-        var comma = 0
+        // For the comma as the decimal sign, against it below nought: sure, likely, and what may be a date or a section.
+        var votes = [0, 0, 0]
         for t in texts {
-            guard let digits = groups(shape, t.trimmingCharacters(in: .whitespacesAndNewlines))?[5] else { continue }
-            let all = Array(digits)
-            let c = all.lastIndex(of: ","), p = all.lastIndex(of: ".")
-            if let c, let p { comma += c > p ? 1 : -1 }
-            // One sign with other than three digits after it can't part thousands.
-            else if let c, all.count - c - 1 != 3 { comma += 1 } else if let p, all.count - p - 1 != 3 { comma -= 1 }
+            guard let m = groups(shape, t.trimmingCharacters(in: .whitespacesAndNewlines)), case let digits = m[5],
+                  // Whole dates, versions and the like have such signs, too, and tell nothing about numbers.
+                  groups(withPoint, digits) != nil || groups(withComma, digits) != nil else { continue }
+            let all = Array(digits), money = !m[3].isEmpty || !m[6].isEmpty, c = all.lastIndex(of: ",") ?? -1, p = all.lastIndex(of: ".") ?? -1, last = max(c, p)
+            if last < 0 { continue }
+            let decimals = c > p ? 1 : -1
+            if c >= 0, p >= 0 { votes[0] += decimals }
+            // One that comes twice parts thousands.
+            else if all.filter({ $0 == all[last] }).count > 1 { votes[0] -= decimals }
+            // No thousands begin with a nought, and one sign with other than three digits after it can't part them.
+            else if last == 1 && all[0] == "0" || all.count - last - 1 != 3 { votes[!money && groups(inDate, digits) != nil ? 2 : 0] += decimals }
+            // "1.250 €": hardly any money has three decimals.
+            else if money { votes[1] -= decimals }
         }
-        return ConvertNumbers(comma: comma == 0 ? locale.decimalSeparator == "," : comma > 0)
+        return ConvertNumbers(comma: votes.first { $0 != 0 }.map { $0 > 0 } ?? (locale.decimalSeparator == ","))
     }
 
     private static let space = #"[ \u00A0\u202F]"#
@@ -66,6 +75,9 @@ struct ConvertNumbers {
     private static let shape = rule(#"(\()?([-−–]?)"# + "\(space)?(\(money)?)\(space)?" + #"([-−]?)([0-9][0-9.,"# + parting + "]*?)\(space)?(%|\(money)|)" + #"(\))?"#)
     private static let withPoint = rule("([0-9]{1,3}(?:[,\(parting)][0-9]{2,3})*[,\(parting)][0-9]{3}|[0-9]+)" + #"(?:\.([0-9]{1,10}))?"#)
     private static let withComma = rule("([0-9]{1,3}(?:[.\(parting)][0-9]{3})+|[0-9]+)(?:,([0-9]{1,10}))?")
+
+    /// "12.05" and "1.1": a price and a length, or a day of May and a section.
+    private static let inDate = rule(#"(?:0?[1-9]|[12][0-9]|3[01])\.(?:0[1-9]|1[0-2]|[0-9])"#)
 
     /// The groups of a match with the whole of [s]; what isn't in it is "".
     private static func groups(_ rule: NSRegularExpression, _ s: String) -> [String]? {

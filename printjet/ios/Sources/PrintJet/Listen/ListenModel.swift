@@ -247,8 +247,7 @@ final class ListenModel: ObservableObject {
                 // Stopped: it isn't complete.
                 try Task.checkCancellation()
             }
-            // The voice would say "asterisk".
-            let script = ListenScript(pages: [summary.replacingOccurrences(of: #"(?m)^#+ |^\|[-:| ]+\|$|[*`|]"#, with: "", options: .regularExpression)])
+            let script = ListenScript(pages: [ListenSummary.words(summary)])
             guard !script.sentences.isEmpty else { throw LibraryError("The AI gave no summary. Try again.") }
             kept.summary = summary
             kept.summaryOf = mark

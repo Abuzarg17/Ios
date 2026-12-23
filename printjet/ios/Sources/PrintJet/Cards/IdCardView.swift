@@ -82,6 +82,10 @@ private struct IdCardScreens: View {
 
     /// What PrintJet's camera says is wanted.
     private var side: CameraSide? {
+        if let at = model.again {
+            let two = model.state.both || model.state.pages[at.page].count == 2
+            return two ? CameraSide(label: at.side == 0 ? "Front" : "Back") : nil
+        }
         if model.state.needsBack { return CameraSide(label: "Back", waits: true) }
         return model.state.both && model.state.pages.isEmpty ? CameraSide(label: "Front") : nil
     }

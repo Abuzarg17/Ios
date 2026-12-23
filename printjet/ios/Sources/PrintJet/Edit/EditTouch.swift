@@ -17,9 +17,13 @@ struct EditHandle: Equatable {
 }
 
 extension EditItem {
-    /// How far the frame stands off, on the screen, so that small objects have room for their handles and these don't stand on letters.
+    /**
+     How far the frame stands off, on the screen, so that small objects have room for their handles and
+     these don't stand on letters. Text has them only at its sides: its frame is as high as its lines.
+     */
     private func room(_ scale: CGFloat) -> CGSize {
-        CGSize(width: max(look.words == nil ? 4 : 12, (EditHandle.apart - w * scale) / 2), height: max(4, (EditHandle.apart - h * scale) / 2))
+        let isText = look.words != nil
+        return CGSize(width: max(isText ? 12 : 4, (EditHandle.apart - w * scale) / 2), height: isText ? 2 : max(4, (EditHandle.apart - h * scale) / 2))
     }
 
     /// A place on the frame, on the screen: [x] and [y] from -1 to 1, and [off] below or above it.
@@ -36,9 +40,10 @@ extension EditItem {
         // The sides of a small frame are too close to its corners; text has no corners to pull.
         let pulls = holds.filter { $0.isCorner || look.words != nil || ($0.x == 0 ? wide : high) }.map { EditHandle(hold: $0, at: onFrame(place, $0.x, $0.y)) }
         guard turns else { return pulls }
-        // Above it, or below if that is out of sight.
-        let above = onFrame(place, 0, -1, off: EditHandle.off), seen = above.y >= EditHandle.edge && above.x >= 0 && above.x <= place.frame.width && above.y <= place.frame.height
-        return pulls + [EditHandle(at: seen ? above : onFrame(place, 0, 1, off: EditHandle.off))]
+        // Above it, or below if that is out of sight; clear of where a finger moves a low text.
+        let off = EditHandle.off + max(0, (EditHandle.apart - h * place.scale) / 2 - room.height)
+        let above = onFrame(place, 0, -1, off: off), seen = above.y >= EditHandle.edge && above.x >= 0 && above.x <= place.frame.width && above.y <= place.frame.height
+        return pulls + [EditHandle(at: seen ? above : onFrame(place, 0, 1, off: off))]
     }
 }
 
@@ -71,13 +76,14 @@ extension EditDesk {
         return EditHandle.at(finger, handles(place), middle: place.toScreen(middle))
     }
 
-    /// The object at a place of the page; [near] is as near as a finger can be off. The chosen one first, wherever in its frame.
+    /**
+     The object at a place of the page; [near] is as near as a finger can be off. The chosen one first,
+     wherever in its frame, and also from further off if nothing else is there: small ones could hardly be moved.
+     */
     func object(at p: CGPoint, near: CGFloat) -> EditItem? {
-        if let one, one.page == page {
-            let q = one.inside(p)
-            if one.isAt(p, near) || abs(q.x) <= one.w / 2 && abs(q.y) <= one.h / 2 { return one }
-        }
-        return marks.on(page).last { $0.isAt(p, near) }
+        let chosen = one.flatMap { $0.page == page ? $0 : nil }
+        if let chosen, case let q = chosen.inside(p), chosen.isAt(p, near) || abs(q.x) <= chosen.w / 2 && abs(q.y) <= chosen.h / 2 { return chosen }
+        return marks.on(page).last { $0.isAt(p, near) } ?? chosen.flatMap { $0.isAt(p, near * 2) ? $0 : nil }
     }
 
     /// As near as a finger can be off, on the page.

@@ -404,7 +404,7 @@ final class TranslateModel: ObservableObject {
             desk?.saved(content)
             if d.hasPhotos { try await savePhotos(to: doc.folder) }
             keepDraft()
-            if let go { ask(go) } else if desk?.loss == nil { then(doc) }
+            if let go { ask(go) } else if desk?.loss == nil { then(doc) } else { leaving = true }
         }
     }
 

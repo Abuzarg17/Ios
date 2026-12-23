@@ -13,10 +13,12 @@ final class CameraSession: NSObject, CameraLens, @unchecked Sendable {
     }
 
     let session = AVCaptureSession()
-    /// All three are called on the main thread. The paper, from 0 to 1 of the upright picture, or nil.
+    /// All are called on the main thread. The paper, from 0 to 1 of the upright picture, or nil.
     var onSeen: ((Corners?) -> Void)?
     var onReady: ((Can) -> Void)?
     var onBroken: (() -> Void)?
+    /// It rests without being asked to; true: something else on this iPhone is the reason, and not that PrintJet went to the background.
+    var onRest: ((Bool) -> Void)?
     /// Where the picture shows; used on the main thread.
     weak var layer: AVCaptureVideoPreviewLayer?
 
@@ -31,6 +33,9 @@ final class CameraSession: NSObject, CameraLens, @unchecked Sendable {
     private var shot: CameraTaking?
     /// The camera's own number for what is called 1x: 2 where there is an ultra-wide lens too.
     private var one: CGFloat = 1
+    /// The zoom that is wanted, and how often a place was tapped.
+    private var zoomed: CGFloat = 1
+    private var taps = 0
     /// Used on [sight] alone.
     private var last = 0.0
     private let lock = NSLock()
@@ -43,6 +48,8 @@ final class CameraSession: NSObject, CameraLens, @unchecked Sendable {
     override init() {
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(failed), name: .AVCaptureSessionRuntimeError, object: session)
+        NotificationCenter.default.addObserver(self, selector: #selector(rests), name: .AVCaptureSessionWasInterrupted, object: session)
+        NotificationCenter.default.addObserver(self, selector: #selector(goesOn), name: .AVCaptureSessionInterruptionEnded, object: session)
     }
 
     func start() {
@@ -50,8 +57,12 @@ final class CameraSession: NSObject, CameraLens, @unchecked Sendable {
             wanted = true
             if device == nil, !setUp() { return tellBroken() }
             if !session.isRunning { session.startRunning() }
+            // goesOn comes back here.
+            if session.isInterrupted { return }
             guard session.isRunning, let device else { return tellBroken() }
+            // iOS puts the light out when the camera rests.
             shine()
+            magnify()
             let can = Can(light: device.hasTorch || device.hasFlash, least: device.minAvailableVideoZoomFactor / one, most: device.maxAvailableVideoZoomFactor / one)
             DispatchQueue.main.async { self.onReady?(can) }
         }
@@ -76,13 +87,33 @@ final class CameraSession: NSObject, CameraLens, @unchecked Sendable {
     }
 
     func zoom(_ to: CGFloat) {
-        change { [self] d in d.videoZoomFactor = min(max(to * one, d.minAvailableVideoZoomFactor), d.maxAvailableVideoZoomFactor) }
+        queue.async { [self] in
+            zoomed = to
+            magnify()
+        }
     }
 
-    /// Sharpness and light are measured at this place of the picture, a point on the screen.
+    private func magnify() {
+        guard let device, (try? device.lockForConfiguration()) != nil else { return }
+        device.videoZoomFactor = min(max(zoomed * one, device.minAvailableVideoZoomFactor), device.maxAvailableVideoZoomFactor)
+        device.unlockForConfiguration()
+    }
+
+    /// Sharpness and light are measured at this place of the picture, a point on the screen; after five seconds in its middle again.
     @MainActor
     func focus(_ point: CGPoint) {
         guard let place = layer?.captureDevicePointConverted(fromLayerPoint: point) else { return }
+        measure(at: place)
+        queue.async { [self] in
+            taps += 1
+            let tap = taps
+            queue.asyncAfter(deadline: .now() + 5) { [weak self] in if self?.taps == tap { self?.unfocus() } }
+        }
+    }
+
+    func unfocus() { measure(at: CGPoint(x: 0.5, y: 0.5)) }
+
+    private func measure(at place: CGPoint) {
         change { d in
             if d.isFocusPointOfInterestSupported, d.isFocusModeSupported(.continuousAutoFocus) {
                 d.focusPointOfInterest = place
@@ -148,17 +179,30 @@ final class CameraSession: NSObject, CameraLens, @unchecked Sendable {
         device = camera
         if camera.constituentDevices.contains(where: { $0.deviceType == .builtInUltraWideCamera }), let first = camera.virtualDeviceSwitchOverVideoZoomFactors.first { one = CGFloat(first.doubleValue) }
         // After the commit, which chooses the camera's format and with it could undo this.
-        if (try? camera.lockForConfiguration()) != nil {
-            camera.videoZoomFactor = min(one, camera.maxAvailableVideoZoomFactor)
-            camera.unlockForConfiguration()
-        }
+        magnify()
         return true
     }
 
     private func tellBroken() { DispatchQueue.main.async { self.onBroken?() } }
 
     @objc private func failed(_ note: Notification) {
-        queue.async { [self] in if wanted { tellBroken() } }
+        let wasReset = (note.userInfo?[AVCaptureSessionErrorKey] as? AVError)?.code == .mediaServicesWereReset
+        queue.async { [self] in
+            // Its last word may never come now.
+            shot?.fail()
+            guard wanted else { return }
+            if wasReset { start() } else { tellBroken() }
+        }
+    }
+
+    @objc private func rests(_ note: Notification) {
+        let reason = (note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber).flatMap { AVCaptureSession.InterruptionReason(rawValue: $0.intValue) }
+        let other = reason != .videoDeviceNotAvailableInBackground
+        DispatchQueue.main.async { self.onRest?(other) }
+    }
+
+    @objc private func goesOn(_ note: Notification) {
+        queue.async { [self] in if wanted { start() } }
     }
 }
 
@@ -186,6 +230,7 @@ private final class CameraTaking: NSObject, AVCapturePhotoCaptureDelegate, @unch
     private let began: @MainActor () -> Void
     private var done: (((any Error)?) -> Void)?
     private var problem: (any Error)?
+    private let lock = NSLock()
 
     private struct Nothing: Error {}
 
@@ -210,8 +255,19 @@ private final class CameraTaking: NSObject, AVCapturePhotoCaptureDelegate, @unch
 
     /// Always the last that comes.
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: (any Error)?) {
-        done?(problem ?? error)
-        done = nil
+        end(problem ?? error)
+    }
+
+    /// The camera broke down in the middle of it.
+    func fail() { end(Nothing()) }
+
+    /// Once: whoever waits is told by the first that calls.
+    private func end(_ error: (any Error)?) {
+        let last = lock.withLock {
+            defer { done = nil }
+            return done
+        }
+        last?(error)
     }
 }
 

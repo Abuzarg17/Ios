@@ -178,9 +178,9 @@ struct ScanLines {
         let rules = Self.trace(w, jump: 1, least: Double(w) * 0.3) { x in Self.runs(dark, w, h, x, max(3, h / 300)) }
             .filter { r in r.at.filter { isCropped($0.x, $0.y) }.count * 2 >= r.at.count }
         guard letters.count >= 30 || rules.count >= ScanFlatten.few else { return }
-        letter = letters.isEmpty ? Double(h) / 100 : Double(letters.map(\.h).sorted()[letters.count / 2])
+        let letter = letters.isEmpty ? Double(h) / 100 : Double(letters.map(\.h).sorted()[letters.count / 2])
+        self.letter = letter
         let marks = spots.filter { isInside($0) && Double($0.h) > letter * 0.6 }
-        let letter = letter
         var chains = Self.chains(letters.filter { Double($0.h) > letter * 0.55 && $0.w < $0.h * 25 }, letter)
             .filter { c in c.filter { isCropped($0.x, $0.y) }.count * 2 >= c.count }
         let close = chains.reduce(0) { n, c in n + zip(c, c.dropFirst()).filter { Double($1.left - $0.right) < letter * 0.7 }.count }

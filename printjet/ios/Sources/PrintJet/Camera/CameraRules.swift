@@ -158,6 +158,17 @@ extension Corners {
     var middle: CGPoint { CGPoint(x: all.reduce(0) { $0 + $1.x } / 4, y: all.reduce(0) { $0 + $1.y } / 4) }
 }
 
+/// The paper as it is drawn: one look that doesn't find it mustn't make its outline blink.
+struct CameraHeld: Equatable {
+    static let long = 300
+    private(set) var paper: Corners?
+    private var at = 0
+
+    mutating func see(_ new: Corners?, _ now: Int) {
+        if new != nil { (paper, at) = (new, now) } else if now - at > Self.long { paper = nil }
+    }
+}
+
 /**
  Whether the paper lies still: for a second within 12 of where it was. From then on it counts as still
  until it is more than 36 from there, so that a hand's shaking doesn't stop the count. Places are
