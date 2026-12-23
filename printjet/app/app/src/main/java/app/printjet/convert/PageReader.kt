@@ -13,12 +13,13 @@ import app.printjet.pdftools.PdfTools
 import app.printjet.pdftools.fit
 import app.printjet.scan.ScanImaging
 import app.printjet.text.DocText
+import app.printjet.text.LittleText
+import app.printjet.text.OwnFinder
 import app.printjet.word.HtmlPdf
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.font.PDFont
-import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import java.io.File
 import java.util.IdentityHashMap
@@ -87,7 +88,7 @@ internal class PageReader(private val context: Context, private val files: List<
      * The words of every page. A PDF gives its own; pages without any and pictures are read on
      * the phone. [known] is the text of each file's pages as it was read before and perhaps
      * corrected: in scans and pictures its words count, not those found now. A page that can't be read
-     * stays empty, unless it is all of them.
+     * stays empty, unless it is all of them; [missing] names it then.
      */
     suspend fun words(known: List<List<String>?>, onPage: (done: Int, of: Int) -> Unit): List<PageWords> = each(known, onPage, null) { it }
 
@@ -96,6 +97,8 @@ internal class PageReader(private val context: Context, private val files: List<
 
     /** [ofKnown]: what is known of a page without exact words is enough, and becomes this. */
     private suspend fun <T> each(known: List<List<String>?>, onPage: (done: Int, of: Int) -> Unit, ofKnown: ((String) -> T)?, of: (PageWords) -> T): List<T> {
+        unread.clear()
+        partly.clear()
         val own = files.map { if (isPicture(it)) listOf<PageWords?>(null) else ownWords(it) }
         val count = own.sumOf { it.size }
         var done = 0
@@ -105,10 +108,12 @@ internal class PageReader(private val context: Context, private val files: List<
         files.forEachIndexed { f, file ->
             var pdf: PdfPages? = null
             try {
-                own[f].forEachIndexed { i, words ->
+                own[f].forEachIndexed { i, brought ->
                     currentCoroutineContext().ensureActive()
                     onPage(done, count)
                     val text = known.getOrNull(f)?.getOrNull(i)
+                    // Little text beside a large picture: what is known of that decides, or reading it now.
+                    val words = brought?.takeIf { !it.mayBeMore || text != null && !LittleText.isMore(LittleText.letters(text), it.letters) }
                     if (ofKnown != null && text != null && words?.exact != true) {
                         out += ofKnown(text)
                         read++
@@ -117,13 +122,15 @@ internal class PageReader(private val context: Context, private val files: List<
                     }
                     out += of(words?.let { if (it.exact) it else corrected(it, PageLayout.rows(it.words).map { r -> r.pieces.flatMap(Piece::words) }, text) } ?: try {
                         val picture = if (isPicture(file)) ScanImaging.decodeUpright(file, EDGE) ?: error(UNREADABLE) else (pdf ?: open(file).also { pdf = it }).fit(i, EDGE)
-                        recognized(picture).let { corrected(it, it.words.map(::listOf), text) }.also { read++ }
+                        recognized(picture).let { if (brought == null || LittleText.isMore(it.letters, brought.letters)) corrected(it, it.words.map(::listOf), text) else brought }.also { read++ }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         Log.w("PrintJet", "page not read: ${e.javaClass.simpleName}")
                         problem = e
-                        PageWords(emptyList(), exact = false)
+                        // What is known of it, without its places; or the little it brings.
+                        corrected(PageWords(emptyList(), exact = false), emptyList(), text).takeIf { it.words.isNotEmpty() }?.also { read++ }
+                            ?: brought?.also { partly += done + 1 } ?: PageWords(emptyList(), exact = false).also { unread += done + 1 }
                     })
                     done++
                 }
@@ -139,6 +146,20 @@ internal class PageReader(private val context: Context, private val files: List<
         onPage(count, count)
         return out
     }
+
+    /** Pages of the document made of all files, from 1, that the last reading didn't get, and those of which it got only the text beside a picture. */
+    private val unread = ArrayList<Int>()
+    private val partly = ArrayList<Int>()
+
+    /** What is missing after [words] or [texts], in sentences. */
+    val missing: List<String>
+        get() = listOfNotNull(
+            unread.named()?.let { "$it couldn't be read and ${if (unread.size == 1) "is" else "are"} missing." },
+            partly.named()?.let { "The picture on ${it.replaceFirstChar(Char::lowercase)} couldn't be read, so text may be missing there." }
+        )
+
+    /** "Page 7", or "Pages 2, 5 and 7". */
+    private fun List<Int>.named(): String? = if (size < 2) firstOrNull()?.let { "Page $it" } else "Pages ${dropLast(1).joinToString()} and ${last()}"
 
     private fun recognized(picture: Bitmap): PageWords = try {
         val found = DocText.reader.read(picture, OcrScript.chosen(context))
@@ -172,7 +193,7 @@ internal class PageReader(private val context: Context, private val files: List<
             val finder = WordFinder()
             (1..doc.numberOfPages).map { n ->
                 currentCoroutineContext().ensureActive()
-                finder.read(doc, n).takeIf { p -> p.words.sumOf { w -> w.text.count(Char::isLetterOrDigit) } >= FEW }
+                finder.read(doc, n).takeIf { it.letters >= LittleText.FEW }
             }
         }
     } catch (e: InvalidPasswordException) {
@@ -180,19 +201,17 @@ internal class PageReader(private val context: Context, private val files: List<
     }
 
     /** Collects words with their places while PdfBox goes through a page. */
-    private class WordFinder : PDFTextStripper() {
+    private class WordFinder : OwnFinder() {
 
         private val found = LinkedHashMap<Float, ArrayList<Word>>()
         private val bold = IdentityHashMap<PDFont, Boolean>()
         private var layer = false
 
-        init {
-            sortByPosition = true
-        }
-
         fun read(doc: PDDocument, page: Int): PageWords {
             found.clear()
             layer = false
+            seen = 0
+            unseen = 0
             startPage = page
             endPage = page
             // A damaged page gives what it gave until then.
@@ -206,7 +225,7 @@ internal class PageReader(private val context: Context, private val files: List<
                 words += w.map { it.copy(middle = it.middle + shift) }
                 below = words.maxOf { it.middle + it.size }
             }
-            return PageWords(words, exact = !layer)
+            return PageWords(words, exact = !layer, mayBeMore = mayBeMore(words.sumOf { LittleText.letters(it.text) }, doc.getPage(page - 1)))
         }
 
         override fun writeString(text: String, positions: List<TextPosition>) {
@@ -237,9 +256,6 @@ internal class PageReader(private val context: Context, private val files: List<
     }
 
     companion object {
-        /** A page with fewer letters than this has no text of its own (as in DocText). */
-        private const val FEW = 12
-
         /** Long edge of a page picture to read, as in DocText: the same lines are found. */
         private const val EDGE = 2600
 

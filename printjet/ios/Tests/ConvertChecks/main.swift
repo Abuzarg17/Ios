@@ -83,6 +83,14 @@ p = made {
 }
 same("a broken word is put together", texts(p.blocks()), ["This is a line of text that runs to the end with a document that nobody has read."])
 
+p = made {
+    $0.at(50, 100, "This is a line of text that runs to the end with Nord\u{AD}")
+    $0.at(50, 113, "See, and a hy\u{AD} phen")
+    $0.at(50, 160, "Lost half\u{AD}")
+}
+same("a soft hyphen always joins its halves", texts(p.blocks()), ["This is a line of text that runs to the end with NordSee, and a hy phen", "Lost half-"])
+same("where lines stay lines it is seen", p.plain, "This is a line of text that runs to the end with Nord-\nSee, and a hy phen\nLost half-")
+
 let address = ["Ann Example", "12 Long Garden Street", "London"]
 p = made { p in for (i, l) in address.enumerated() { p.at(50, 100 + 13 * Double(i), l) } }
 same("an address keeps its lines", texts(p.blocks()), address)
@@ -176,6 +184,19 @@ let inOrder = p.plain.components(separatedBy: "\n")
 same("a title over the columns", inOrder[0], "A title over both of the columns that is really quite long and wide")
 same("columns of text are read one after the other", inOrder.dropFirst().map { $0.components(separatedBy: " is")[0] }, (0...5).map { "left \($0)" } + (0...7).map { "right \($0)" })
 
+p = made { p in
+    for (r, row) in [["Item", "Notes"], ["Lamp", "stands in the gar\u{AD}"], ["", "den house"], ["Oil", "docu-"], ["", "ment"]].enumerated() { for (c, t) in row.enumerated() where !t.isEmpty { p.at(50 + 150 * Double(c), 100 + 13 * Double(r), t) } }
+}
+same("words broken in a cell", ConvertSheets.of([p.page()])[0].map { $0.map(\.text) }, [["Item", "Notes"], ["Lamp", "stands in the garden house"], ["Oil", "document"]])
+
+// A list of a whole year on one long page: this took a minute.
+let clock = Date()
+p = made { p in for r in 0..<1600 { for c in 0..<6 { p.at(50 + 90 * Double(c), 100 + 15 * Double(r), "cell\(r % 7)") } } }
+same("a table of 1600 lines", cells(p.blocks().first).count, 1600)
+p = made { p in for r in 0..<1600 { p.at(50 + 30 * Double(r * 7 % 5), 100 + 15 * Double(r), "Some words in a line"); p.at(280 + 30 * Double(r * 11 % 7), 100 + 15 * Double(r), "\(r) and more") } }
+same("as many lines without columns stay lines", p.plain.components(separatedBy: "\n").count, 1600)
+same("both within seconds", Date().timeIntervalSince(clock) < 20, true)
+
 // MARK: - From right to left
 
 p = made {
@@ -208,6 +229,23 @@ let shown = [
 ]
 for (text, page) in shown { same("numbers and Western words in it keep their order", ConvertLayout.word(page.map(String.init)), text) }
 
+// Letters in the PDF's order, each with where it stands: Hebrew and Arabic can be written from either side.
+func placed(_ letters: [(String, Double?)]) -> String { ConvertLayout.word(letters.map { (text: $0.0, at: $0.1) }) }
+let salam: [(String, Double?)] = [("س", 40), ("ل", 30), ("ا", 30), ("م", 20)]
+same("lam and alef share a place", placed(salam), "سلام")
+same("or only the first has one", placed([("س", 40), ("ل", 30), ("ا", nil), ("م", 20)]), "سلام")
+same("written as it is seen", placed([("م", 20), ("ل", 30), ("ا", 30), ("س", 40)]), "سلام")
+same("with the shapes of letters", placed([("ﺳ", 40), ("ﻼ", 30), ("ﻡ", 20)]), "سلام")
+same("a word in reading order stays", placed([("ש", 40), ("ל", 30), ("ו", 20), ("ם", 10)]), "שלום")
+same("one that starts with its number", placed([("3", 20), ("+", 30), ("4", 40), ("ש", 10)]), "3+4ש")
+same("a number is as it is seen", [placed("1234567-03".enumerated().map { (String($1), Double($0 < 7 ? $0 + 3 : $0 == 7 ? 2 : $0 - 8)) }), placed([("(", 1), ("3", 2), (")", 3)])], ["03-1234567", "(3)"])
+same("Western words stay", placed([("a", 30), ("-", 20), ("1", 10)]), "a-1")
+same("nothing is lost without places", placed([("ש", nil), ("ל", nil), ("5", nil)]), "של5")
+same("a list's sign from a font of signs", placed([("\u{F0B7}", 5)]), "•")
+same("several of them aren't", ConvertLayout.plain("\u{F0B7}\u{F0B7}"), "\u{F0B7}\u{F0B7}")
+same("a small two stays small", ConvertLayout.plain("m²ﬁ\u{2}"), "m²fi")
+same("a soft hyphen counts at the end", [ConvertLayout.plain("do\u{AD}cu\u{AD}"), ConvertLayout.plain("\u{AD}")], ["docu\u{AD}", ""])
+
 let left = "5 \u{05E8}\u{05D5}\u{05E4}\u{05D9}\u{05E1} \u{05DC}\u{05E9} \u{05D4}\u{05DB}\u{05D5}\u{05E8}\u{05D0} \u{05D4}\u{05E8}\u{05D5}\u{05E9} \u{05EA}\u{05D0}\u{05D6} "
 let lines = [
     ("\u{05D1}\u{05E9}\u{05E0}\u{05EA} 2024 \u{05D4}\u{05D9}\u{05D5} 12 \u{05D7}\u{05D1}\u{05E8}\u{05D9}\u{05DD}", "\u{05DD}\u{05D9}\u{05E8}\u{05D1}\u{05D7} 12 \u{05D5}\u{05D9}\u{05D4} 2024 \u{05EA}\u{05E0}\u{05E9}\u{05D1}"),
@@ -217,6 +255,10 @@ let lines = [
     ("\u{05D7}\u{05DC}\u{05E7} (3) \u{05DE}\u{05EA}\u{05D5}\u{05DA} 12", "12 \u{05DA}\u{05D5}\u{05EA}\u{05DE} (3) \u{05E7}\u{05DC}\u{05D7}"),
 ]
 for (text, page) in lines { same("numbers in a line from the right keep their places", made { $0.shown(page, right: 500, 100) }.plain, text) }
+
+// Typed "03-1234567", Unicode's rules show it the wrong way round after Arabic; most programs are told not to.
+let phone = made { $0.words = [("هاتف", 200.0, 230.0), ("03-1234567", 140, 195)].map { ConvertWord(text: $0.0, left: $0.1, right: $0.2, middle: 100, size: 10) } }
+same("a telephone number beside Arabic", phone.plain, "هاتف \u{200E}03-1234567")
 
 let hebrew = [["מוצר", "כמות", "מחיר"], ["לחם", "3", "12.50"], ["חלב", "2", "6.90"]]
 let hebrewTable = made { p in

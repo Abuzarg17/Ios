@@ -68,6 +68,7 @@ struct FilesView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     chips
+                    if rows.contains(where: { $0.reminder?.left() != nil }) { RefusedReminders().padding(.horizontal, 4) }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: tile), spacing: 16, alignment: .top)], spacing: 20) {
                         ForEach(rows) { doc in
                             Button { tap(doc) } label: { gridTile(doc) }.buttonStyle(.plain).contextMenu { menu(doc) }
@@ -83,6 +84,7 @@ struct FilesView: View {
         } else {
             List {
                 chips.listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
+                if rows.contains(where: { $0.reminder?.left() != nil }) { RefusedReminders() }
                 Section {
                     ForEach(rows) { row($0) }.onMove(perform: order == .custom && filters.isEmpty && words.isEmpty && !choosing ? { move(rows, $0, $1) } : nil)
                     nothing(rows)
@@ -275,27 +277,7 @@ struct FilesView: View {
         .padding(.vertical, 6)
     }
 
-    @ViewBuilder
-    private func menu(_ doc: Doc) -> some View {
-        if !doc.isFolder {
-            DocPrintButton(doc: doc)
-            DocShareButton(docs: [doc])
-            Button { library.star(doc) } label: { Label(doc.starred ? "Unstar" : "Star", systemImage: doc.starred ? "star.slash" : "star") }
-            ReminderButton(doc: doc, asking: $asking)
-            DocToolsMenu(doc: doc)
-            if doc.kind != .archive { DocsToolsMenu(docs: [doc]) }
-            Divider()
-        } else if doc.lock == nil, library.tree.items(doc) > 0 {
-            DocShareButton(docs: [doc])
-            DocsToolsMenu(docs: [doc])
-            Divider()
-        }
-        Button { asking = .rename(doc) } label: { Label("Rename", systemImage: "pencil") }
-        Button { asking = .move([doc], copy: false) } label: { Label("Move", systemImage: "folder") }
-        Button { asking = .move([doc], copy: true) } label: { Label("Copy", systemImage: "doc.on.doc") }
-        Divider()
-        Button(role: .destructive) { asking = .delete([doc]) } label: { Label("Delete", systemImage: "trash") }
-    }
+    private func menu(_ doc: Doc) -> some View { DocMenu(doc: doc, asking: $asking) }
 
     // MARK: - What happens
 
@@ -452,7 +434,9 @@ struct FilesSearchView: View {
             .buttonStyle(.plain)
         }
         .safeAreaInset(edge: .top) {
-            if !text.isEmpty { parts(named.count, said.count) }
+            if !text.isEmpty { parts(named.count, said.count) } else if !found.isEmpty {
+                HintLine("hintSearch", "Type a word. It is looked for in the names and in the text of your documents, as far as that was read.").padding(.horizontal, 16).padding(.vertical, 8)
+            }
         }
         .task(id: text) { await texts.look(for: text) }
         .overlay {

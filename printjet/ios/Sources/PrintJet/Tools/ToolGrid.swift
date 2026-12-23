@@ -62,10 +62,12 @@ struct AllToolsView: View {
     @EnvironmentObject private var state: AppState
     @State private var section: ToolSection
     @State private var printing: PrintSource?
+    @StateObject private var keeper = TipKeeper()
 
     init(section: ToolSection) { _section = State(initialValue: ToolSection.here.contains(section) ? section : ToolSection.here.first ?? .scan) }
 
     var body: some View {
+        ScrollViewReader { list in
         ScrollView {
             VStack(spacing: 12) {
                 Picker("Tools", selection: $section) {
@@ -73,10 +75,12 @@ struct AllToolsView: View {
                 }
                 .pickerStyle(.segmented)
                 .sensoryFeedback(.selection, trigger: section)
+                .id("top")
+                TipCard(tips: keeper.tips.of(section), onClose: keeper.close) { start($0) }.id(section)
                 Card {
                     ForEach(Array(section.actions.enumerated()), id: \.element.id) { i, action in
                         if i > 0 { Divider().padding(.leading, 68) }
-                        Button { action.start(nav, state: state, print: { printing = .any }, word: { printing = .word }) } label: {
+                        Button { start(action) } label: {
                             HStack(spacing: 14) {
                                 IconBadge(symbol: action.symbol, size: 38)
                                 VStack(alignment: .leading, spacing: 2) {
@@ -97,11 +101,27 @@ struct AllToolsView: View {
             }
             .padding(16)
         }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(keeper.tips.anyOpen ? "Hide tips" : "Show tips") {
+                    withAnimation {
+                        keeper.show(!keeper.tips.anyOpen)
+                        // They stand at the top: there they are seen at once.
+                        if keeper.tips.anyOpen { list.scrollTo("top", anchor: .bottom) }
+                    }
+                }
+            }
+        }
+        }
         .background(Color.page)
         .navigationTitle("All tools")
         .navigationBarTitleDisplayMode(.inline)
         .printImporter($printing)
+        .onAppear { LastSection.now = section }
+        .onChange(of: section) { _, now in LastSection.now = now }
     }
+
+    private func start(_ action: ToolAction) { action.start(nav, state: state, print: { printing = .any }, word: { printing = .word }) }
 }
 
 /// Which files the file picker offers for printing.

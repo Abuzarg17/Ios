@@ -35,25 +35,29 @@ fun List<Doc>.named(text: String): List<Doc> = filter { it.name.contains(text, i
  */
 class ContentSearch(private val library: Library) {
 
-    private val texts = object : LruCache<String, List<String>>(MOST_LETTERS) {
-        override fun sizeOf(key: String, value: List<String>) = value.sumOf { it.length } + 100
+    /** [whole]: nothing on the pages is still to be read. */
+    private class Text(val pages: List<String>, val whole: Boolean)
+
+    private val texts = object : LruCache<String, Text>(MOST_LETTERS) {
+        override fun sizeOf(key: String, value: Text) = value.pages.sumOf { it.length } + 100
     }
 
     /** The search is over, or a document was read again. */
     fun forget() = texts.evictAll()
 
-    private fun textOf(doc: Doc): List<String>? {
+    private fun textOf(doc: Doc): Text? {
         val key = "${doc.id} ${doc.changed}"
-        return texts[key] ?: DocText.known(library, doc)?.map { it.replace(SPACES, " ") }?.also { texts.put(key, it) }
+        return texts[key] ?: DocText.known(library, doc, all = false)?.map { it.replace(SPACES, " ") }
+            ?.let { Text(it, DocText.known(library, doc) != null) }?.also { texts.put(key, it) }
     }
 
-    /** A document whose text hasn't been read yet, but can be. */
-    fun isUnread(doc: Doc): Boolean = !doc.isFolder && DocText.has(doc) && textOf(doc) == null
+    /** A document whose text hasn't been read yet, or not all of it, but can be. */
+    fun isUnread(doc: Doc): Boolean = !doc.isFolder && DocText.has(doc) && textOf(doc)?.whole != true
 
     /** The first place in [doc] where [text] stands; null if there is none, or the text isn't known. */
     fun find(doc: Doc, text: String): ContentHit? {
         if (text.isEmpty()) return null
-        textOf(doc)?.forEachIndexed { page, words ->
+        textOf(doc)?.pages?.forEachIndexed { page, words ->
             val at = words.indexOf(text, ignoreCase = true)
             if (at >= 0) return hit(doc, page, words, at, text.length)
         }
@@ -64,7 +68,7 @@ class ContentSearch(private val library: Library) {
     fun places(doc: Doc, text: String): List<WordPlace> {
         if (text.isEmpty()) return emptyList()
         val layout = DocText.layout(library, doc)
-        return textOf(doc).orEmpty().flatMapIndexed { page, words ->
+        return textOf(doc)?.pages.orEmpty().flatMapIndexed { page, words ->
             val at = words.places(text)
             val marks = layout.getOrNull(page)?.marks(text)?.takeIf { it.size == at.size }
             at.mapIndexed { i, start -> WordPlace(hit(doc, page, words, start, text.length), marks?.get(i).orEmpty()) }

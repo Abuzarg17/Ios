@@ -56,6 +56,8 @@ struct ActivityView: View {
 
 struct SettingsView: View {
     @EnvironmentObject private var state: AppState
+    @StateObject private var paper = Navigator()
+    @State private var showPaper = DemoMode.screen == "eco-settings"
 
     private var version: String {
         let info = Bundle.main.infoDictionary
@@ -71,7 +73,7 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack { ScrollViewReader { list in
             List {
                 AppearanceSection()
                 StartSection()
@@ -94,6 +96,10 @@ struct SettingsView: View {
                 SignatureSettings()
                 TextBackgroundSection()
                 ScanDatesSection()
+                EcoSettings {
+                    paper.path = []
+                    showPaper = true
+                }
                 Section {
                     LabeledContent("Version", value: version)
                     Link(destination: URL(string: "https://printjet-sable.vercel.app")!) {
@@ -107,6 +113,17 @@ struct SettingsView: View {
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Settings")
+            // Sample screens of the sections further down: `settings-files`, `settings-dates` and `settings-paper`.
+            .task {
+                guard let screen = DemoMode.screen, screen.hasPrefix("settings-"), (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+                list.scrollTo(screen, anchor: .center)
+            }
+        } }
+        .sheet(isPresented: $showPaper) {
+            ToolStack(nav: paper) {
+                EcoView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showPaper = false } } }
+            }
+            .themedPresentation()
         }
     }
 }

@@ -21,6 +21,8 @@ enum Route: Hashable {
     case passportPhoto
     /// Search in My files, from Home's search field.
     case search
+    /// Paper saved, and whether a document's paper is still needed (Eco/).
+    case eco, paperTip
 
     static let docScan = Route.tool(ToolStart(tool: .docScan))
     static let printerScan = Route.tool(ToolStart(tool: .scan))
@@ -37,15 +39,22 @@ final class Navigator: ObservableObject {
 
     func open(_ tool: Tool, _ files: [ToolFile] = [], part: Shortcut? = nil) { open(.tool(ToolStart(tool: tool, part: part, files: files))) }
 
-    /// In the place of the screen on top, so that Back doesn't return to it.
-    func replace(with route: Route) {
-        if path.isEmpty { path = [route] } else { path[path.count - 1] = route }
+    /// In the place of the screen on top, so that Back doesn't return to it. [depth]: how many screens were
+    /// open with the one it replaces on top; what a notification opened over that one stays in front.
+    func replace(with route: Route, depth: Int? = nil) {
+        let i = min(depth ?? path.count, path.count) - 1
+        if i < 0 { path.append(route) } else { path[i] = route }
     }
 
     /// Closes the screens on top of [route]; false if it isn't open.
     @discardableResult
-    func back(to route: Route) -> Bool {
+    func back(to route: Route, depth: Int? = nil) -> Bool {
         guard let i = path.lastIndex(of: route) else { return false }
+        if let depth, depth < path.count {
+            guard i < depth else { return false }
+            path.removeSubrange(i + 1..<depth)
+            return true
+        }
         path.removeLast(path.count - 1 - i)
         return true
     }
@@ -77,6 +86,8 @@ private struct RouteScreen: View {
         case .bin: BinView()
         case .passportPhoto: PassportView()
         case .search: FilesSearchView()
+        case .eco: EcoView()
+        case .paperTip: PaperTipView()
         }
     }
 }

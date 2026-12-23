@@ -603,6 +603,27 @@ do {
 }
 
 do {
+    // PDFKit writes PDFs with a password, and may leave out what it doesn't know of a page.
+    var e = try opened(words("left-out", "alpha", "bravo"))
+    e.numbers = PagesNumbers()
+    e.footer = footer("Größe \"A\"\n漢字 %PrintJet end")
+    e.pages[1].back = .plain(Argb(0xFF5E9D33))
+    let whole = try saved(e, "left-out-in")
+    for asOne in [false, true] {
+        let p = try PdfRaw(whole)
+        for page in p.pages() {
+            p[page.number].dict["PrintJetPages"] = nil
+            if asOne { p[page.number].dict["Contents"] = .ref(p.add(p.packed([:], p.content(page.dict)!))) }
+        }
+        let again = try opened(written(p, "left-out-\(asOne)"))
+        same("the note is found where the drawings are\(asOne ? ", also if all of a page is one text" : "")", [again.numbers?.note, again.footer?.note], [e.numbers?.note, e.footer?.note])
+        same("the paper, too", again.pages.map(\.back), e.pages.map(\.back))
+        check("and all of it comes off", try !all(again.base).contains("PJStamp") && !all(again.base).contains("漢字"))
+        same("so new numbers don't lie over old ones", try texts(saved(again, "left-out-new-\(asOne)")).map(\.count), try texts(whole).map(\.count))
+    }
+}
+
+do {
     let p = try PdfRaw(words("odd", "alpha", "bravo", "charlie")), pages = p.pages().map(\.number)
     p[pages[1]].dict["Type"] = nil
     p[pages[0]].dict["CropBox"] = .array([.int(0), .int(0), .int(0), .int(0)])
@@ -818,6 +839,44 @@ do {
         same("no list without a receipt", FileManager.default.fileExists(atPath: list(part).path), want != ["-"])
     }
     same("the document keeps its own", data(doc), ["a", "-", "c"])
+}
+
+// MARK: - What a document loses, and moves that stop half-way
+
+do {
+    same("an ordinary PDF loses nothing", PagesLosses().asked, nil)
+    same("nor is anything asked before a move", PagesLosses().said(of: "Letter"), [])
+    let keep = " Save it as a new file to keep both."
+    same("signed", PagesLosses(isSigned: true).asked, "Its digital signature is lost." + keep)
+    same("only limits", PagesLosses(isLimited: true).asked, "What its owner has forbidden is allowed in the new file." + keep)
+    same("a password", PagesLosses(hadPassword: true).asked, "The new file opens without a password." + keep)
+    same("Edit PDF and attachments", PagesLosses(isEdited: true, hasFiles: true).asked, "The files attached to it are left out. What was added with Edit PDF can't be changed any more." + keep)
+    let all = PagesLosses(isScan: true, isEdited: true, isSigned: true, hasFiles: true, hadPassword: true, isLimited: true).said(of: "Letter")
+    same("before a move all of it is said", all.count, 6)
+    check("of the document it is about", all.allSatisfy { $0.contains("“Letter”") })
+}
+
+do {
+    let folder = root.appendingPathComponent("half", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let library = LibraryStore(dir: folder.appendingPathComponent("library")) { _ in 1 }
+    func doc(_ name: String) throws -> Doc {
+        let file = folder.appendingPathComponent(name + ".pdf")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(name.utf8).write(to: file)
+        return try library.add([NewDoc(file)])[0]
+    }
+    func said(_ so: String, _ work: () throws -> Void) -> String? { do { try PagesHalf.finish(so, work); return nil } catch { return (error as? LibraryError)?.errorDescription ?? "\(error)" } }
+    let from = try doc("Letter"), to = try doc("Taxes"), new = folder.appendingPathComponent("new.pdf"), so = PagesHalf.moved(to: "Taxes", from: "Letter")
+    try Data("both".utf8).write(to: new)
+    _ = try library.replace(to.id, with: new)
+    same("a move that is done says nothing", said(so) { _ = try library.replace(from.id, with: new) }, nil)
+    let gone = said(so) { _ = try library.replace(from.id, with: folder.appendingPathComponent("no.pdf")) }
+    same("one that stops half-way says where the pages are", gone, "The file couldn't be kept. The iPhone may be full. The pages are in “Taxes” now, but still in “Letter”, too. To finish, delete them here and save.")
+    same("they are there", try String(contentsOf: library.file(of: to), encoding: .utf8), "both")
+    same("and the other document is as it was", try String(contentsOf: library.file(of: from), encoding: .utf8), "both")
+    same("a reason that is known is told", said(PagesHalf.split(["A", "B"], from: "Letter")) { throw LibraryError("“Letter” is gone.") }, "“Letter” is gone. The 2 new documents are in My files now, but “Letter” is still there, too.")
+    same("one new document", PagesHalf.split(["A"], from: nil), "“A” is in My files now, but without what was read from receipts.")
 }
 
 print("\(passed) passed, \(failed) failed")

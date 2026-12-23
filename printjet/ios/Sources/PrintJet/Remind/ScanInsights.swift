@@ -1,3 +1,5 @@
+import Combine
+import Network
 import SwiftUI
 
 /**
@@ -25,6 +27,8 @@ final class ScanInsights: ObservableObject {
     }
     private var next: [String: Date] = [:]
     private var task: Task<Void, Never>?
+    /// Stops the question on its way if its answer isn't wanted any more.
+    private var checkQuestion: (() -> Void)?
 
     /// A new scan or receipt was kept as [doc].
     func start(_ doc: Doc) {
@@ -45,6 +49,7 @@ final class ScanInsights: ObservableObject {
 
     /// A switch was changed.
     func switched() {
+        checkQuestion?()
         if !Self.names { naming = [:] }
         if !Self.names, !Self.dates {
             task?.cancel()
@@ -98,21 +103,24 @@ final class ScanInsights: ObservableObject {
         }
         do {
             guard let first = toName(one) ?? toDate(one) else { return waiting.done(one.doc) }
+            // Without a connection it waits, and that is no try.
+            if await Self.isOffline() { return next[one.doc] = Date().addingTimeInterval(60) }
             let library = Library.shared, text = try await Self.beginning(ToolFile(first), beside: library.store.side(of: first))
             guard ScanBeginning.maySend(text) else { return waiting.done(one.doc) }
             if toName(one) != nil {
-                let name = ScanNames.read(try await Claude.new.extract(ScanBeginning.question(ScanNames.prompt, text), form: ScanNames.form))
+                let name = ScanNames.read(try await ask(ScanBeginning.question(ScanNames.prompt, text), ScanNames.form) { [self] in toName(one) != nil })
                 // Theirs wins if the user renamed it meanwhile.
                 if let name, let doc = toName(one) { try library.change { try $0.update(doc.id) { $0.name = name } } }
                 naming[one.doc] = nil
             }
             if toDate(one) != nil {
-                let dates = ScanDates.read(try await Claude.new.extract(ScanBeginning.question(ScanDates.prompt, text), form: ScanDates.form))
+                let dates = ScanDates.read(try await ask(ScanBeginning.question(ScanDates.prompt, text), ScanDates.form) { [self] in toDate(one) != nil })
                 if let doc = toDate(one), doc.changed == first.changed { try library.store.beside(doc) { try ScanDates.keep(dates, in: $0) } }
             }
             waiting.done(one.doc)
         } catch is CancellationError {} catch {
             guard !Task.isCancelled else { return }
+            if (error as? AIError)?.retry == true, await Self.isOffline() { return next[one.doc] = Date().addingTimeInterval(60) }
             // The iPhone's reader may refuse to work once PrintJet was left.
             let left = !(error is AIError) && UIApplication.shared.applicationState == .background
             guard left || (error as? AIError)?.retry == true, waiting.failed(one.doc) else { return waiting.done(one.doc) }
@@ -120,16 +128,33 @@ final class ScanInsights: ObservableObject {
         }
     }
 
+    /// Asks the AI, which tries up to three times by itself. A PIN, the bin or a switch ends that at once ([wanted]).
+    private func ask(_ question: String, _ form: JSON, wanted: @escaping @MainActor () -> Bool) async throws -> JSON {
+        let asking = Task { try await Claude.new.extract(question, form: form) }
+        let check = { @MainActor in if !wanted() { asking.cancel() } }
+        checkQuestion = { check() }
+        // The tree is told of just before it changes.
+        let watch = Library.shared.$tree.sink { _ in Task { @MainActor in check() } }
+        defer {
+            watch.cancel()
+            checkQuestion = nil
+        }
+        return try await withTaskCancellationHandler { try await asking.value } onCancel: { asking.cancel() }
+    }
+
+    private static func isOffline() async -> Bool {
+        for await path in NWPathMonitor() { return path.status == .unsatisfied }
+        return false
+    }
+
     // MARK: - Its text
 
     private static let mostPages = 20
 
     /// As many pages as it takes; those that were read already aren't read again.
-    static func beginning(_ file: ToolFile, beside side: URL) async throws -> String {
-        if let known = try await aside({ TextKept.known(in: side) }) { return ScanBeginning.of(known) }
+    static func beginning(_ file: ToolFile, beside side: URL, most: Int = ScanBeginning.most) async throws -> String {
+        if let known = try await aside({ TextKept.known(in: side) }) { return ScanBeginning.of(known, most: most) }
         let languages = TextLanguages.now
-        // Only the AI could read these: that would send the whole page.
-        guard !languages.needsAI else { return "" }
         let work = try await aside { try TextWork.open([file], name: file.name) }
         defer { work.remove() }
         let reader = try await aside { try TextReader(work.file) }
@@ -139,12 +164,12 @@ final class ScanInsights: ObservableObject {
             try Task.checkCancellation()
             var page = kept.count == work.pages ? kept[n] : nil
             if page == nil { page = await reader.own(n) }
-            if page == nil { page = try await reader.read(n, languages, priority: .utility) }
+            // Only the AI could read some languages: that would send the whole page.
+            if page == nil, !languages.needsAI { page = try await reader.read(n, languages, priority: .utility) }
             texts.append(page?.text ?? "")
-            let text = ScanBeginning.of(texts)
-            if text.count >= ScanBeginning.most { break }
+            if ScanBeginning.of(texts, most: most).count >= most { break }
         }
-        return ScanBeginning.of(texts)
+        return ScanBeginning.of(texts, most: most)
     }
 }
 
@@ -178,7 +203,7 @@ struct ScanDatesSection: View {
     var body: some View {
         if Claude.isAvailable {
             Section {
-                Toggle(isOn: $on) { Label("Date reminders by AI", systemImage: "calendar.badge.clock") }.onChange(of: on) { ScanInsights.shared.switched() }
+                Toggle(isOn: $on) { Label("Date reminders by AI", systemImage: "calendar.badge.clock") }.onChange(of: on) { ScanInsights.shared.switched() }.id("settings-dates")
             } footer: {
                 Text("The AI looks for due dates in new scans, and PrintJet offers a reminder. The first 1,000 letters of each are sent to Anthropic, without asking.")
             }

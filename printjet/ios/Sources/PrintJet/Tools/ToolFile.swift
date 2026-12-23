@@ -29,6 +29,10 @@ struct ToolFile: Identifiable, Hashable {
     /// What My files says about it now; nil if it isn't from there or is gone.
     @MainActor
     var current: Doc? { Library.shared[doc?.id] }
+
+    /// Where it is now: a document can get another name while a tool has it open.
+    @MainActor
+    var now: URL { current.map { Library.shared.file(of: $0) } ?? url }
 }
 
 /// Folders for what tools are given and make on the way; those of an earlier run go when PrintJet starts.

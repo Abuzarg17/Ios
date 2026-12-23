@@ -16,6 +16,7 @@ import app.printjet.pdftools.PdfTools
 import app.printjet.pdftools.fit
 import app.printjet.scan.PageText
 import app.printjet.scan.ScanImaging
+import app.printjet.text.LittleText.FEW
 import app.printjet.word.WordException
 import java.io.File
 import java.util.zip.ZipFile
@@ -39,9 +40,6 @@ object DocText {
 
     /** Replaced in tests. */
     internal var reader: TextReader = TextReader.MlKit
-
-    /** A page with fewer letters than this has no text of its own: a page number or a stamp on a scan. */
-    private const val FEW = 12
 
     /** Long edge of a page picture to read, about 220 dpi on A4: more doesn't read better. */
     const val EDGE = 2500
@@ -109,8 +107,19 @@ object DocText {
         draw(minOf(edge, EDGE) / 2)
     }
 
-    /** Whether a page of a PDF brings text of its own worth keeping. */
-    internal fun TextPage.isEnough() = text.count(Char::isLetterOrDigit) >= FEW
+    /** Whether a page of a PDF brings text of its own worth keeping, and has none in a picture that wasn't read. */
+    internal fun TextPage.isEnough() = hasOwn() && pictureRead != false
+
+    internal fun TextPage.hasOwn() = LittleText.letters(text) >= FEW
+
+    /** What counts for a page with this text of its own, now that its picture was [read]. */
+    internal fun TextPage?.orRead(read: TextPage): TextPage = when {
+        this == null -> read
+        // Nothing found on the picture: the little that the page brings is better.
+        !hasOwn() -> if (read.text.isBlank()) this else read
+        LittleText.isMore(LittleText.letters(read.text), LittleText.letters(text)) -> read
+        else -> copy(pictureRead = true)
+    }
 
     private suspend fun pdf(
         context: Context, file: File, script: OcrScript?, most: Int, before: List<TextPage?>, onPage: (Int, Int) -> Unit, onRead: (Int, TextPage) -> Unit
@@ -118,7 +127,7 @@ object DocText {
         PdfTools.init(context)
         val job = currentCoroutineContext()
         val own = OwnText.of(file, most) { job.ensureActive() }
-        val all = own.mapIndexed { i, p -> before.getOrNull(i) ?: p?.takeIf { it.isEnough() } }.toMutableList()
+        val all = own.mapIndexed { i, p -> before.getOrNull(i)?.takeIf { it.pictureRead != false } ?: p?.takeIf { it.isEnough() } }.toMutableList()
         val without = all.indices.filter { all[it] == null }
         if (without.isEmpty()) return all.also { onPage(it.size, it.size) }
         val reader = PageReader(script)
@@ -128,9 +137,7 @@ object DocText {
                 job.ensureActive()
                 onPage(i, without.size)
                 try {
-                    val read = reader.read(scaled(EDGE) { pages.fit(page, it) })
-                    // Nothing found on the picture: the little that the page brings is better.
-                    all[page] = (if (read.text.isBlank()) own[page] ?: read else read).also { onRead(page, it) }
+                    all[page] = own[page].orRead(reader.read(scaled(EDGE) { pages.fit(page, it) })).also { onRead(page, it) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -141,7 +148,8 @@ object DocText {
         }
         if (problem != null && all.all { it == null }) error(NOT_READ)
         onPage(without.size, without.size)
-        return all
+        // Its picture couldn't be read, but its own words are there; it counts as not read.
+        return all.mapIndexed { i, p -> p ?: own[i]?.takeIf { it.pictureRead == false } }
     }
 
     const val NOT_READ = "The text couldn't be read. The first time, Google Play services has to download the reader. Try again in a minute, with internet."
@@ -222,15 +230,20 @@ object DocText {
 
     private fun kept(library: Library, doc: Doc) = File(library.side(doc), KEPT)
 
-    /** The text of a document in My files as it was read before, or null if it wasn't. Quick: no reading. */
-    fun known(library: Library, doc: Doc): List<String>? = runCatching {
-        val a = JSONObject(kept(library, doc).readText()).getJSONArray("pages")
+    /**
+     * The text of a document in My files as it was read before, or null if it wasn't. Quick: no
+     * reading. With [all] false also if a picture on one of its pages may say more than is known.
+     */
+    fun known(library: Library, doc: Doc, all: Boolean = true): List<String>? = runCatching {
+        val o = JSONObject(kept(library, doc).readText())
+        if (all && o.optJSONArray("layout")?.let(TextPage::list).orEmpty().any { it?.pictureRead == false }) return@runCatching null
+        val a = o.getJSONArray("pages")
         (0 until a.length()).map { a.getString(it) }
     }.getOrNull()
 
     /** The pages read so far, with places; null for those that weren't, and empty if none was. */
     internal fun layout(library: Library, doc: Doc): List<TextPage?> = runCatching {
-        TextPage.list(JSONObject(kept(library, doc).readText()).getJSONArray("layout"))
+        TextPage.list(JSONObject(kept(library, doc).readText()).getJSONArray("layout")).map { p -> p?.takeIf { it.pictureRead != false } }
     }.getOrDefault(emptyList())
 
     /** Keeps the text of a document in My files with it, for the next time and for search. */

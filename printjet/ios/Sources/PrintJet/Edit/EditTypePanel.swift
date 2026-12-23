@@ -32,6 +32,10 @@ struct EditTypePanel: View {
         }
         .padding(.top, 10)
         .padding(.bottom, 4)
+        .task {
+            guard DemoMode.screen == "tool-edit-templates", (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+            choosing = true
+        }
         .sheet(isPresented: $choosing) {
             EditTemplatesView { saved in
                 choosing = false

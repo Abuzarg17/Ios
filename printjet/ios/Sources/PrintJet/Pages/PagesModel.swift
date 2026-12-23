@@ -58,6 +58,8 @@ final class PagesModel: ObservableObject {
     private var taken: Set<UUID> = []
     /// The PDFs whose pages are here, the document itself first: the copies they are read from, and what they are in My files.
     private var opened: [(base: URL, from: Doc?)] = []
+    /// What the document loses when its file is written anew.
+    @Published private(set) var losses = PagesLosses()
     /// Where the pages of the file made last come from.
     private var made = PagesOrigins()
     private var lastId = 0
@@ -95,6 +97,7 @@ final class PagesModel: ObservableObject {
                     opened.append((base, file.from))
                     let pages = found.pages.enumerated().map { i, size in PagesPage(id: nextId(), part: PagesPart(file: base, index: i, width: size.width, height: size.height), back: found.backs[i]) }
                     if history == nil {
+                        losses = await loses(file.from, file.doc, hadPassword: file.hadPassword)
                         let edit = PagesEdit(base: base, pages: pages, numbers: found.numbers, footer: found.footer, mark: found.mark, mixed: found.isMixed)
                         (history, saved) = (PagesHistory(edit), edit)
                     } else { added += pages }
@@ -403,12 +406,13 @@ final class PagesModel: ObservableObject {
             let library = Library.shared, folder = from.isEmpty ? nil : try library.place(for: .converted, from: from)
             // All of them or none.
             let docs = try library.change { try $0.add(made.map { NewDoc($0, take: true) }, to: folder, from: from) }
-            try library.change { for (doc, group) in zip(docs, groups) { try origins(of: edit.only(group)).follow(to: doc, in: $0) } }
             ticked = []
-            if remove, let own {
-                try bin(own)
-                isGone = true
-            } else { say(docs.count == 1 ? "“\(docs[0].name)” is in My files" : "\(docs.count) new documents are in My files") }
+            let gone = remove ? own : nil
+            try PagesHalf.finish(PagesHalf.split(docs.map(\.name), from: gone?.name)) {
+                try library.change { for (doc, group) in zip(docs, groups) { try origins(of: edit.only(group)).follow(to: doc, in: $0) } }
+                if let gone { try bin(gone) }
+            }
+            if gone != nil { isGone = true } else { say(docs.count == 1 ? "“\(docs[0].name)” is in My files" : "\(docs.count) new documents are in My files") }
         }
     }
 
@@ -437,8 +441,12 @@ final class PagesModel: ObservableObject {
             if case .document(let doc) = target { there = try open(doc) }
             if !sure {
                 var said: [String] = []
-                if case .document(let doc) = target { said += losses(doc, isLimited: there?.isEncrypted == true) }
-                if rewrites, let own, let file = files.files.first { said += losses(own, isLimited: file.doc.isEncrypted && (!file.hadPassword || PdfPassword.problem(file.password, file.password) != nil)) }
+                if case .document(let doc) = target, let there { said += await loses(doc, there).said(of: doc.name) }
+                if rewrites, let own {
+                    var gone = losses
+                    if password != nil { gone.hadPassword = false }
+                    said += gone.said(of: own.name)
+                }
                 if !said.isEmpty {
                     question = PagesQuestion(title: move ? "Move the pages?" : "Copy the pages?", message: said.joined(separator: " "), action: move ? "Move" : "Copy") { [weak self] in self?.send(ids, to: target, move: move, sure: true) }
                     return
@@ -448,33 +456,41 @@ final class PagesModel: ObservableObject {
             let sent = edit.only(ids), arrives = try await written(sent, for: target, there), stays: URL?
             if rewrites, let rest { stays = try await written(rest) } else { stays = nil }
             try Task.checkCancellation()
-            let name = try put(arrives, origins(of: sent), into: target, after: there?.pageCount ?? 0)
-            guard move else {
-                ticked = []
-                return say("\(Self.count(ids.count)) copied to “\(name)”")
-            }
             var now = edit.without(ids)
-            if let own, let rest {
-                if let stays { try replace(own, with: stays, pages: rest.order(in: saved ?? rest)) } else if rest.pages.isEmpty, now.pages.isEmpty { try bin(own) }
-                // Until it is saved, a document keeps its pages if only new ones are left; so does a file from elsewhere. That is a change like others.
-                if !rest.pages.isEmpty { saved = rest }
+            let origins = origins(of: sent), leaves = stays != nil || rest?.pages.isEmpty == true && now.pages.isEmpty
+            let (name, docs, after) = try put(arrives, into: target, after: there?.pageCount ?? 0)
+            ticked = []
+            try PagesHalf.finish(PagesHalf.moved(to: name, from: leaves ? own?.name : nil)) {
+                try Library.shared.change { store in for doc in docs { try origins.follow(to: doc, at: after, in: store) } }
+                guard leaves, let own, let rest else { return }
+                if let stays { try replace(own, with: stays, pages: rest.order(in: saved ?? rest)) } else { try bin(own) }
             }
+            guard move else { return say("\(Self.count(ids.count)) copied to “\(name)”") }
+            // Until it is saved, a document keeps its pages if only new ones are left; so does a file from elsewhere. That is a change like others.
+            if let rest, !rest.pages.isEmpty { saved = rest }
+            if stays != nil { losses = PagesLosses(hadPassword: password != nil) }
             if now.pages.isEmpty, let rest { now = rest }
             if now.pages.isEmpty {
                 isGone = true
                 return
             }
             change { $0 = now }
-            ticked = []
             say("\(Self.count(ids.count)) moved to “\(name)”")
         }
     }
 
-    /// What a document of My files loses when it is written anew.
-    private func losses(_ doc: Doc, isLimited: Bool) -> [String] {
-        (doc.scanned ? ["“\(doc.name)” becomes an ordinary PDF: its pages can't be cropped or filtered as a scan any more."] : [])
-            + (isLimited ? ["“\(doc.name)” loses its protection: its new file opens without a password, and without what its owner has forbidden."] : [])
+    /// What a document loses when it is written anew; [pdf] is its file, open.
+    private func loses(_ doc: Doc?, _ pdf: PDFDocument, hadPassword: Bool = false) async -> PagesLosses {
+        let traits = await PdfFile.traits(pdf)
+        var out = PagesLosses(isSigned: traits.isSigned, hasFiles: traits.losesFiles, hadPassword: hadPassword, isLimited: traits.isLimited && !hadPassword)
+        guard let doc else { return out }
+        out.isScan = doc.scanned
+        out.isEdited = FileManager.default.fileExists(atPath: Library.shared.store.side(of: doc).appendingPathComponent(EditKept.folder).path)
+        return out
     }
+
+    /// The document's password, which its new file gets again after a move; nil if it has none, or one that PrintJet can't set.
+    private var password: String? { files.files.first.map(\.password).flatMap { PdfPassword.problem($0, $0) == nil ? $0 : nil } }
 
     private func open(_ doc: Doc) throws -> PDFDocument {
         do {
@@ -499,24 +515,20 @@ final class PagesModel: ObservableObject {
     private func written(_ rest: PagesEdit) async throws -> URL {
         let plain = folder.appendingPathComponent(UUID().uuidString + ".pdf"), locked = folder.appendingPathComponent(UUID().uuidString + ".pdf")
         try await write(rest, to: plain)
-        guard let password = files.files.first?.password, PdfPassword.problem(password, password) == nil else { return plain }
+        guard let password else { return plain }
         try await aside { try PdfFile.write(PdfFile.open(plain), to: locked, password: password) }
         return locked
     }
 
-    /// [after]: how many pages the target has already. Back comes the name of where the pages are now.
-    private func put(_ new: [URL], _ origins: PagesOrigins, into target: PagesTarget, after: Int) throws -> String {
+    /// [after]: how many pages the target has already. Back come the name of where the pages are now, the documents they are in, and at which page there.
+    private func put(_ new: [URL], into target: PagesTarget, after: Int) throws -> (String, [Doc], Int) {
         let library = Library.shared
         switch target {
         case .folder(let id):
             // What was private goes where it stays so.
             let docs = try library.change { try $0.add(new.map { NewDoc($0, take: true) }, to: id, from: sources) }
-            try library.change { store in for doc in docs { try origins.follow(to: doc, in: store) } }
-            return library[docs.first?.folder]?.name ?? "My files"
-        case .document(let doc):
-            let there = try replace(doc, with: new[0], pages: Array(0..<after))
-            try library.change { try origins.follow(to: there, at: after, in: $0) }
-            return doc.name
+            return (library[docs.first?.folder]?.name ?? "My files", docs, 0)
+        case .document(let doc): return (doc.name, [try replace(doc, with: new[0], pages: Array(0..<after))], after)
         }
     }
 

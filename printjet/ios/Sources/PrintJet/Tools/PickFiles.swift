@@ -459,7 +459,7 @@ struct ResultCard: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("Opens it")
-                    ShareLink(item: Library.shared.file(of: doc)) { Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44) }
+                    ShareFileButton(file: Library.shared.file(of: doc)) { Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44) }
                         .accessibilityLabel("Share \(doc.name)")
                 }
                 .padding(.leading, 16)

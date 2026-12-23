@@ -70,6 +70,29 @@ extension PdfRaw {
         self[n].dict["Contents"] = .array([.ref(add(packed([:], before)))] + old + [.ref(add(packed([:], after)))])
     }
 
+    /// The same drawing once more as a note, if [box] of the page has fields or notes on it: they lie over all that a page draws.
+    func lift(_ drawing: Int, over n: Int) {
+        guard let own = box(self[drawing].dict["BBox"]) else { return }
+        let place = place(self[n].dict), old = self[n].dict["Annots"].flatMap { self[$0].object.array } ?? []
+        let numbers = list(self[drawing].dict["Matrix"]).compactMap(\.number)
+        let there = numbers.count == 6 ? PdfMatrix(a: numbers[0], b: numbers[1], c: numbers[2], d: numbers[3], x: numbers[4], y: numbers[5]) : PdfMatrix()
+        let matrix = there.then(place.fromShown), at = matrix(own)
+        let covers = old.contains { note in
+            let dict = self[note].dict
+            // Hidden ones and those without a look don't cover anything; a link is only a place to tap.
+            guard dict["Subtype"]?.name != "Popup", dict["Subtype"]?.name != "Link", (dict["F"].flatMap { self[$0].object.int } ?? 0) & 2 == 0, let rect = box(dict["Rect"]) else { return false }
+            return rect.within(at) != nil
+        }
+        guard covers else { return }
+        var look = self[drawing]
+        look.dict["Matrix"] = matrix.object
+        // 4: printed, 64 and 128: nobody moves it by accident.
+        let note = add(PdfEntry(object: .dict([
+            "Type": .name("Annot"), "Subtype": .name("Stamp"), "Rect": at.object, "F": .int(4 | 64 | 128), "P": .ref(n), "AP": .dict(["N": .ref(add(look))]),
+        ])))
+        self[n].dict["Annots"] = .array(old + [.ref(note)])
+    }
+
     // MARK: - Watermarks
 
     /// How the watermarks on page [n] were set up.
@@ -137,7 +160,7 @@ extension PdfRaw {
     // MARK: - Numbers, footer and paper
 
     /// Puts them on page [n], with [note] on how they were set up. [words] is a drawing for the page as it
-    /// is shown; the paper shows where the page is white, or nearly so.
+    /// is shown; the paper shows where the page is white, or nearly so. The note is one line.
     /// See `isBroken` for a page that can't be read.
     func dress(_ n: Int, note: String, paper: PdfPaper?, words: Int?) {
         even(n)
@@ -147,7 +170,7 @@ extension PdfRaw {
             if let behind = behind(n, paper) { after += "q /\(name(behind, "PJBack", on: n, always: true)) Do Q\n" } else { isBroken = true }
         }
         if let words { after += "q \(m) /\(name(words, "PJStamp", on: n, always: true)) Do Q\n" }
-        wrap(n, Self.begin + Data("q\n".utf8) + Self.end, Self.begin + Data(after.utf8) + Self.end)
+        wrap(n, Self.begin + Data("%\(note)\nq\n".utf8) + Self.end, Self.begin + Data(after.utf8) + Self.end)
         self[n].dict[Self.dress] = .text(note)
     }
 
@@ -179,12 +202,19 @@ extension PdfRaw {
     /// As bright as this counts as the page's paper; the same as on Android.
     static let bright = 0.9
 
-    func isDressed(_ n: Int) -> Bool { self[n].dict[Self.dress] != nil }
+    /// How they were set up. PDFKit, which writes PDFs with a password, may leave out what it doesn't know of a page, so the note stands among the drawings, too.
+    private func note(on n: Int) -> String? {
+        let page = self[n].dict
+        if let said = page[Self.dress].flatMap({ self[$0].object.text }) { return said }
+        guard let text = streams(page).first.flatMap({ decoded(self[$0]) }), text.starts(with: Self.begin + Data("%".utf8)) else { return nil }
+        return String(decoding: text.dropFirst(Self.begin.count + 1).prefix { $0 != 10 }, as: UTF8.self)
+    }
+
+    func isDressed(_ n: Int) -> Bool { note(on: n) != nil }
 
     /// Another app may have written the page anew, with its numbers in it: then they can't be told from the rest.
     func isAsDressed(_ n: Int) -> Bool {
-        let page = self[n].dict
-        return page[Self.dress] != nil && streams(page).reduce(0) { $0 + (decoded(self[$1]).map { Self.count(Self.begin, in: $0) } ?? 0) } >= 2
+        isDressed(n) && streams(self[n].dict).reduce(0) { $0 + (decoded(self[$1]).map { Self.count(Self.begin, in: $0) } ?? 0) } >= 2
     }
 
     private static func count(_ what: Data, in text: Data) -> Int {
@@ -199,7 +229,7 @@ extension PdfRaw {
     /// Takes off what `dress` put on page [n], and gives back its note.
     func undress(_ n: Int) -> String? {
         guard isAsDressed(n) else { return nil }
-        let page = self[n].dict
+        let page = self[n].dict, note = note(on: n)
         var left: [PdfObject] = []
         for part in streams(page) {
             guard var text = decoded(self[part]), text.range(of: Self.begin) != nil else {
@@ -216,6 +246,6 @@ extension PdfRaw {
         self[n].dict["Resources"] = .dict(resources)
         self[n].dict["Contents"] = .array(left)
         self[n].dict[Self.dress] = nil
-        return page[Self.dress].flatMap { self[$0].object.text }
+        return note
     }
 }

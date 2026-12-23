@@ -5,7 +5,8 @@ struct WatermarkView: View {
     /// A page as it is drawn.
     private struct Shown {
         var page: Int
-        var picture: UIImage
+        /// None if it can't be drawn.
+        var picture: UIImage?
     }
 
     @StateObject private var files = PdfFiles(single: true)
@@ -17,11 +18,15 @@ struct WatermarkView: View {
     @State private var page = 0
     @State private var sizes: [CGSize] = []
     @State private var shown: Shown?
-    @State private var isSigned = false
+    /// Nil until it is known.
+    @State private var traits: PdfTraits?
     /// How the last one looked that was made, as its note.
     @AppStorage("watermark look") private var last = ""
 
-    init(start: ToolStart) { _start = State(initialValue: start) }
+    init(start: ToolStart) {
+        _start = State(initialValue: start)
+        _page = State(initialValue: start.page)
+    }
 
     var body: some View {
         Group {
@@ -36,8 +41,9 @@ struct WatermarkView: View {
             start.files = []
             // Coming back from a page on top of this one must not undo what was set.
             guard look == WatermarkLook() else { return }
-            if var before = WatermarkLook(note: last) {
-                (before.text, before.pages) = ("", nil)
+            if let before = WatermarkLook(note: last).flatMap({ WatermarkLook(note: $0.habit) }) {
+                // An earlier version kept the text too.
+                last = before.note
                 look = before
             }
             if DemoMode.isOn { look.text = "COPY" }
@@ -48,8 +54,8 @@ struct WatermarkView: View {
         let original = files.original, count = look.words.isEmpty ? 0 : look.pages?.count ?? file.pages
         return ToolFrame(
             job: job,
-            keeping: Keeping(from: files.docs, replaces: original, lost: original?.scanned == true ? "Its pages can't be edited as a scan any more. Save it as a new file to keep both." : nil, set: { [signed = original?.signed == true] in $0.signed = signed }),
-            ready: count > 0, summary: count == 0 ? "No watermark yet" : count == 1 ? "On 1 page" : "On \(count) pages", detail: file.hadPassword ? "New file has no password" : nil,
+            keeping: Keeping(from: files.docs, replaces: original, lost: lost(original), set: { [signed = original?.signed == true] in $0.signed = signed }),
+            ready: count > 0 && traits != nil, summary: count == 0 ? "No watermark yet" : count == 1 ? "On 1 page" : "On \(count) pages", detail: file.doc.isEncrypted ? "New file has no password" : nil,
             doing: "Adding the watermark", make: { try await make(file) }
         ) {
             ScrollView {
@@ -65,7 +71,7 @@ struct WatermarkView: View {
                     if file.pages > 1 { pages(file) }
                     looks
                     Card { ChosenPdf(file: file) { source = .library } }
-                    if isSigned { ToolHint("This PDF is digitally signed. That can't hold for a changed copy, so the copy has no digital signature.") }
+                    if traits?.isSigned == true { ToolHint("This PDF is digitally signed. That can't hold for a changed copy, so the copy has no digital signature.") }
                 }
                 .padding(16)
             }
@@ -75,15 +81,18 @@ struct WatermarkView: View {
         .navigationBarTitleDisplayMode(.inline)
         .asksBeforeLeaving(!look.words.isEmpty && !job.saved)
         .onChange(of: look) { job.saved = false }
-        .onChange(of: file.id) { (page, look.pages, shown, sizes) = (0, nil, nil, []) }
+        .onChange(of: file.id) {
+            (page, look.pages, shown, sizes, traits) = (0, nil, nil, [], nil)
+            job.saved = false
+        }
         .task(id: file.id) {
             sizes = await PageDrawing.shared.sizes(file.doc)
-            isSigned = await PdfFile.isSigned(file.doc)
+            if !sizes.isEmpty, !sizes.indices.contains(page) { page = 0 }
+            traits = await PdfFile.traits(file.doc)
         }
         .task(id: "\(file.id) \(page)") {
             let picture = await PageDrawing.shared.picture(file.doc, page, edge: 1200)
-            // One that can't be drawn is an empty one.
-            if !Task.isCancelled { shown = Shown(page: page, picture: picture ?? UIImage()) }
+            if !Task.isCancelled { shown = Shown(page: page, picture: picture) }
         }
         .task(id: look.letters) {
             let look = look
@@ -97,11 +106,12 @@ struct WatermarkView: View {
     private var preview: some View {
         ZStack {
             if let shown, shown.page == page, sizes.indices.contains(page) {
-                Image(uiImage: shown.picture).resizable().aspectRatio(sizes[page], contentMode: .fit)
+                Image(uiImage: shown.picture ?? UIImage()).resizable().aspectRatio(sizes[page], contentMode: .fit)
                     .overlay { if let tile, look.isOn(page) { Canvas { c, area in draw(tile, sizes[page], in: c, area) } } }
                     .clipped()
                     .background(.white)
                     .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
+                if shown.picture == nil { PageNotShown() }
             } else { ProgressView() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -156,13 +166,17 @@ struct WatermarkView: View {
         }
     }
 
+    private func lost(_ original: Doc?) -> String? {
+        SignatureLoss.words(scanned: original?.scanned == true, signed: traits?.isSigned == true, limited: traits?.isLimited == true, attached: traits?.losesFiles == true)
+    }
+
     private func make(_ file: OpenPdf) async throws -> [URL] {
         let look = look
         let made = try await PdfFile.drawnOn(file.doc, file.name, "(watermark)", job: job) { pdf, step in
             let word = try look.word()
             try pdf.mark(look, word: word.page, size: word.size, step: step)
         }
-        last = look.note
+        last = look.habit
         return [made]
     }
 }

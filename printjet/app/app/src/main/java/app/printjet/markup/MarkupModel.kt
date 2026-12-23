@@ -26,6 +26,7 @@ import app.printjet.pdftools.fit
 import app.printjet.scan.Corners
 import app.printjet.scan.ScanImaging
 import app.printjet.text.DocText
+import app.printjet.text.LittleText
 import app.printjet.ui.PageInView
 import app.printjet.ui.Shortcut
 import com.tom_roush.pdfbox.cos.COSName
@@ -651,9 +652,11 @@ class MarkupModel(app: Application) : PdfModel(app, "markup") {
 
     private suspend fun find(file: PdfFile, n: Int): List<Piece> {
         val gone = marks.gone[n].orEmpty()
-        val own = PDDocument.load(file.file, MemoryUsageSetting.setupTempFileOnly()).use { PageContent.find(it, n) }
+        val (own, all) = PDDocument.load(file.file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+            PageContent.find(doc, n).let { own -> own to letters(own).let { it >= LittleText.FEW && !LittleText.mayBeMore(it, doc.getPage(n)) } }
+        }
         val here = own.filter { p -> p.places.none { it in gone } }
-        if (own.sumOf { it.text.orEmpty().length } >= FEW) return here
+        if (all) return here
         return here + try { inPicture(file, n, own) } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -671,8 +674,12 @@ class MarkupModel(app: Application) : PdfModel(app, "markup") {
         fun draw(edge: Int) = PdfPictures.use(file.file) { it.fit(n, edge) }
         val picture = try { draw(DocText.EDGE) } catch (e: OutOfMemoryError) { draw(DocText.EDGE / 2) }
         val known = own.filter { it.text != null }.map { it.box.bounds } + marks.on(n).filter { it.look is Patch }.map { it.bounds }
-        return PageContent.read(picture, n, size(n).width, DocText.reader, OcrScript.chosen(getApplication())).filter { p -> known.none { it.contains(p.box.middle) } }
+        val read = PageContent.read(picture, n, size(n).width, DocText.reader, OcrScript.chosen(getApplication()))
+        if (letters(own) >= LittleText.FEW && !LittleText.isMore(letters(read), letters(own))) return emptyList()
+        return read.filter { p -> known.none { it.contains(p.box.middle) } }
     }
+
+    private fun letters(pieces: List<Piece>) = pieces.sumOf { LittleText.letters(it.text.orEmpty()) }
 
     /** Makes an object of the page's own text or picture, and opens it. */
     fun editPiece() {
@@ -897,9 +904,6 @@ class MarkupModel(app: Application) : PdfModel(app, "markup") {
         private const val LIST = "markup.json"
         private const val STEPS = 100
         private val A4 = Size(595f, 842f)
-
-        /** A page with fewer letters than this is a scan with a page number or a stamp on it. */
-        private const val FEW = 12
     }
 }
 

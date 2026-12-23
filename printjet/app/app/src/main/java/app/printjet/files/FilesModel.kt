@@ -197,7 +197,8 @@ class FilesModel(app: Application) : AndroidViewModel(app) {
             currentCoroutineContext().ensureActive()
             if (content.isUnread(doc)) {
                 if (synchronized(unreadable) { unreadable[doc.id] } != doc.changed) unread += doc
-            } else content.find(doc, words)?.let { hits += it }
+            }
+            content.find(doc, words)?.let { hits += it }
         }
         lastHits = hits
         lastUnread = unread

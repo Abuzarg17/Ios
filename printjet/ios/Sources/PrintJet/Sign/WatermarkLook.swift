@@ -16,6 +16,8 @@ struct WatermarkLook: Equatable {
     /// What the tool offers. With a spacing below 0, `places` would never end.
     static let sizes = 12.0...144, opacities = 0.05...1.0, spacings = 5.0...200
     static let longest = 80
+    /// About how often it stands in the square around a page.
+    static let most = 5000
     /// What PrintJet for Android can read too; its plain ones are bold there.
     static let faces = ["SANS", "SERIF", "MONO", "GREAT_VIBES", "DANCING", "SACRAMENTO", "CAVEAT"]
 
@@ -37,7 +39,11 @@ struct WatermarkLook: Equatable {
      other one half a step to the side.
      */
     func places(_ width: Double, _ height: Double, word: PdfSize) -> [(x: Double, y: Double)] {
-        let side = hypot(width, height), across = word.width + 2 * spacing, down = word.height + spacing
+        let side = hypot(width, height)
+        var across = word.width + 2 * spacing, down = word.height + spacing
+        // A small text on a very large page would be drawn a million times.
+        let more = side / across * side / down / Double(Self.most)
+        if more > 1 { (across, down) = (across * more.squareRoot(), down * more.squareRoot()) }
         let turn = Self.angle * .pi / 180, reach = hypot(word.width, word.height) / 2
         var out: [(x: Double, y: Double)] = []
         for (row, top) in stride(from: 0, to: side, by: down).enumerated() {
@@ -56,6 +62,13 @@ struct WatermarkLook: Equatable {
     var note: String {
         let all: [String: Any] = ["text": text, "face": face, "color": color.stored, "size": size, "opacity": opacity, "spacing": spacing, "all": pages == nil]
         return (try? JSONSerialization.data(withJSONObject: all, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+
+    /// What the next watermark begins with: how this one looks, but not what it says.
+    var habit: String {
+        var new = self
+        (new.text, new.pages) = ("", nil)
+        return new.note
     }
 
     init() {}

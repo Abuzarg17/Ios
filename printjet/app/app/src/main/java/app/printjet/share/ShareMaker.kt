@@ -29,8 +29,9 @@ internal interface ShareTools {
     /** What a file with this [extension] can become. */
     fun formats(extension: String): List<Format> = Converters.formats(extension)
 
-    suspend fun convert(context: Context, file: File, to: Format, dir: File, name: String, onProgress: (Float) -> Unit): List<File> =
-        Converters.convert(context, file, to, dir, name, onProgress)
+    /** [onNotes] hears, in sentences, what the new files lack. */
+    suspend fun convert(context: Context, file: File, to: Format, dir: File, name: String, onNotes: (List<String>) -> Unit, onProgress: (Float) -> Unit): List<File> =
+        Converters.convert(context, listOf(file), to, dir, name, onNotes = onNotes, onProgress = onProgress)
 
     suspend fun estimate(context: Context, file: File, level: Level, scan: Boolean): Long = Compressor.estimate(context, file, level, scan)
 
@@ -63,6 +64,11 @@ internal class ShareMaker(
 
     /** The documents that Compress couldn't make smaller: they go as they are. */
     val kept = mutableListOf<String>()
+
+    /** What the converted files lack, in sentences. */
+    val lost = mutableListOf<String>()
+
+    private fun lacks(item: ShareItem): (List<String>) -> Unit = { notes -> lost += if (rules.items.size == 1) notes else notes.map { "“${item.title}”: $it" } }
 
     /** Where the file of [item] is now: the AI can name a scan while it is shared. */
     private fun fileOf(item: ShareItem) = library.fileNow(item.file)
@@ -105,7 +111,7 @@ internal class ShareMaker(
             to == item.format || to == Format.JPG && item.kind == Kind.PICTURE && o.compress -> listOf(from)
             to == Format.JPG && item.kind == Kind.PICTURE -> listOf(File(work, "${item.title}.jpg").also { jpeg(item, from, it, 1.0, PictureQuality.chosen(context).jpeg) })
             else -> try {
-                tools.convert(context, from, to, work, item.title) { progress(it * half) }
+                tools.convert(context, from, to, work, item.title, lacks(item)) { progress(it * half) }
             } catch (e: NoTextException) {
                 // Among several the user has to know which one it is.
                 if (rules.items.size == 1) throw e
@@ -181,14 +187,14 @@ internal class ShareMaker(
             val work = folder("work-$i")
             fun progress(p: Float) = onProgress((i + p) / rules.items.size)
             val from = when {
-                rules.converts(item) && o.format in ShareRules.WORDS && o.format != item.format -> tools.convert(context, content(item, Need.READ), o.format!!, work, item.title) { progress(it / 2) }.single()
+                rules.converts(item) && o.format in ShareRules.WORDS && o.format != item.format -> tools.convert(context, content(item, Need.READ), o.format!!, work, item.title, lacks(item)) { progress(it / 2) }.single()
                 item.locked -> content(item, Need.PRINT)
                 else -> fileOf(item)
             }
             val kind = Kind.of(from.extension)
             // The print screen opens these itself; several go into one PDF.
             if (kind == Kind.PDF || one && (kind == Kind.PICTURE || kind == Kind.WORD && (WordFile.claims(null, from.name) || Format.PDF !in tools.formats(from.extension)))) from
-            else tools.convert(context, from, Format.PDF, folder("pdf-$i"), item.title) { progress(0.5f + it / 2) }.single()
+            else tools.convert(context, from, Format.PDF, folder("pdf-$i"), item.title, lacks(item)) { progress(0.5f + it / 2) }.single()
         }
         parts.singleOrNull()?.let { return library.fileNow(it) }
         PdfTools.init(context)

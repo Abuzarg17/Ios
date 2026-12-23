@@ -120,6 +120,55 @@ class ScanInsightsTest {
     }
 
     @Test
+    fun identityPapersAreKnownByTheirTitles() {
+        val titles = listOf(
+            "PASSPORT\nUnited Kingdom", "PASSEPORT", "REISEPASS", "PASAPORTE", "PASSAPORTO", "PASSAPORTE", "PASPOORT",
+            "DRIVER LICENSE\nCALIFORNIA\nDL I1234568", "DRIVERLICENSE", "Driver's License", "Driver\u2019s license", "DRIVERS LICENCE", "DRIVING LICENCE",
+            "NATIONAL ID CARD", "NATIONAL IDENTITY\nCARD", "IDENTITY CARD", "IDENTIFICATION CARD", "Resident ID Card", "United Arab Emirates\nEmirates ID", "Government of India Aadhaar",
+            "Bundesrepublik Deutschland\nPERSONALAUSWEIS", "IDENTIT\u00C4TSKARTE", "IDENTITAETSKARTE", "IDENTITEITSKAART", "Carte nationale d\u2019identit\u00E9", "CARTE D'IDENTIT\u00C9",
+            "CARTA D'IDENTIT\u00C0", "CARTA DI IDENTIT\u00C0", "DOCUMENTO NACIONAL DE IDENTIDAD", "Carn\u00E9 de identidad", "CARTEIRA DE IDENTIDADE", "CART\u00C3O DE CIDAD\u00C3O",
+            "F\u00FChrerschein", "F\u00DCHRERSCHEIN", "Fu\u0308hrerschein", "FUEHRERSCHEIN", "PERMIS DE CONDUIRE", "PATENTE DI GUIDA", "PERMISO DE CONDUCCI\u00D3N", "LICENCIA DE CONDUCIR", "RIJBEWIJS",
+            "CARTA DE CONDU\u00C7\u00C3O", "CARTEIRA NACIONAL DE HABILITA\u00C7\u00C3O",
+            "RESIDENCE PERMIT", "RESIDENT PERMIT", "PERMANENT RESIDENT", "AUFENTHALTSTITEL", "TITRE DE S\u00C9JOUR", "PERMESSO DI SOGGIORNO", "PERMISO DE RESIDENCIA", "VERBLIJFSTITEL",
+            "\u4E2D\u534E\u4EBA\u6C11\u5171\u548C\u56FD\u62A4\u7167", "\u5C45\u6C11\u8EAB\u4EFD\u8BC1", "\u516C\u6C11\u8EAB\u4EFD\u53F7\u7801 110101", "\u65E5\u672C\u56FD\u65C5\u5238", "\u904B\u8EE2\u514D\u8A31\u8A3C",
+            "\u5728\u7559\u30AB\u30FC\u30C9", "\uB300\uD55C\uBBFC\uAD6D \uC5EC\uAD8C", "\uC8FC\uBBFC\uB4F1\uB85D\uC99D", "\u092A\u093E\u0938\u092A\u094B\u0930\u094D\u091F"
+        )
+        for (title in titles) assertTrue(title, ScanInsights.isIdentity("$title\nName Anna Example"))
+    }
+
+    @Test
+    fun identityPapersAreKnownByTheirLinesForMachines() {
+        val lines = listOf(
+            "P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<", "L898902C36UTO7408122F1204159ZE184226B<<<<<10",
+            "I<UTOD231458907<<<<<<<<<<<<<<<", "7408122F1204159UTO<<<<<<<<<<<6", "ERIKSSON<<ANNA<MARIA<<<<<<<<<<", "V<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<",
+            "I D < U T O D 2 3 1 4 5 8 9 0 7 < < < < < < < < < < < < < < <", "IDD<<T220001293<<<<<<<<<<<<<<<",
+            // Read in pieces, or not quite right.
+            "P<UTOERIKSSON<<ANNA<MARIA", "I<UTOD23145890", "ID<UTOD23145890", "p<UT0ERlKSSON<<ANNA<MARlA<<<<<<<<<", "P<UTOERIKSSON\u00ABANNA<MARIA\u00AB\u00AB\u00AB\u00AB\u00AB\u00AB\u00AB\u00AB"
+        )
+        for (line in lines) assertTrue(line, ScanInsights.isIdentity("Utopia\n$line\nx"))
+    }
+
+    @Test
+    fun ordinaryPapersAreStillAllowed() {
+        val terms = "Terms of the insurance for the trip in June. ".repeat(6)
+        val others = listOf(
+            "Invoice 12\nPayable by 10 January", "Compass portfolio", "a << b", "See page 3 <<<<", "p < 0.05 and n < 20, P<0.01", "<ul><li>One</li><li>Two</li><li>Three</li></ul>",
+            terms + "Take your passport with you.", terms + "Bring your driving licence or identity card.",
+            "Taxi driver wanted", "Licence agreement for software", "Carta dei vini", "Resident parking, zone B", "Loyalty card", "Patent application",
+            "\u8BF7\u5728\u51FA\u53D1\u524D\u68C0\u67E5\u60A8\u7684\u673A\u7968\u3001\u9152\u5E97\u548C\u62A4\u7167\u662F\u5426\u6709\u6548\u3002"
+        )
+        for (text in others) assertFalse(text, ScanInsights.isIdentity(text))
+    }
+
+    /** What is sent ends before them. */
+    @Test
+    fun theLinesForMachinesCountBeyondTheThousandLettersToo() = runBlocking {
+        SmartNames.setOn(app, true)
+        look(scan("Utopia\nAnna Eriksson\n" + "Notes on this page. ".repeat(60) + "\nP<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<"))
+        assertEquals(0, ai.asked.size)
+    }
+
+    @Test
     fun datesAreKeptAndEachIsOfferedOnce() = runBlocking {
         DocDates.setOn(app, true)
         val doc = scan("Warranty card")

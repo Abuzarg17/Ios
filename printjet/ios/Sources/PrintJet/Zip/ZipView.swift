@@ -7,6 +7,8 @@ struct ZipView: View {
     @State private var source: PickSource?
     @State private var wanted = ZipModel.Work.pack
     @EnvironmentObject private var nav: Navigator
+    /// How many screens were open with this one on top.
+    @State private var depth = 0
 
     init(start: ToolStart) { _start = State(initialValue: start) }
 
@@ -20,6 +22,7 @@ struct ZipView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .asks(model.questions)
+        .onAppear { depth = nav.path.count }
         .task {
             model.add(ZipDemo.files ?? start.files)
             start.files = []
@@ -92,7 +95,7 @@ struct ZipView: View {
             if model.items.isEmpty { ScrollView { results.padding(16) } } else {
                 ToolFrame(
                     job: model.job, keeping: Keeping(), ready: true, summary: model.items.count == 1 ? "1 archive" : "\(model.items.count) archives", detail: Self.size(model.size), canPrint: false,
-                    first: ToolStep(title: "Unpack") { model.unpack { nav.replace(with: .folder($0.id)) } }, doing: "", make: { [] }
+                    first: ToolStep(title: "Unpack") { model.unpack { nav.replace(with: .folder($0.id), depth: depth) } }, doing: "", make: { [] }
                 ) {
                     ScrollView {
                         VStack(spacing: 12) {

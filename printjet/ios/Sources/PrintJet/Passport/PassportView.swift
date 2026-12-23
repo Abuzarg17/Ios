@@ -823,7 +823,10 @@ struct ShareSheet: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
         let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
-        controller.completionWithItemsHandler = { _, completed, _, _ in onFinish?(completed) }
+        controller.completionWithItemsHandler = { [items, onFinish] activity, completed, _, _ in
+            Eco.shared.shared(activity, completed, items)
+            onFinish?(completed)
+        }
         return controller
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}

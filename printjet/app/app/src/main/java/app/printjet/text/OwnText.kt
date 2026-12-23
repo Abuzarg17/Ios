@@ -6,8 +6,6 @@ import app.printjet.scan.TextLine
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
-import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
-import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import java.io.File
 import kotlin.math.abs
@@ -21,13 +19,7 @@ object OwnText {
             (0 until minOf(doc.numberOfPages, most)).map { n ->
                 step()
                 runCatching {
-                    val (w, h) = PdfStamp.shownSize(doc.getPage(n))
-                    Lines().run {
-                        startPage = n + 1
-                        endPage = n + 1
-                        getText(doc)
-                        PageLayout.of(lines, w, h, if (unseen > seen) TextSource.UNSEEN else TextSource.SEEN)
-                    }
+                    Lines().read(doc, n)
                 }.getOrNull()
             }
         }
@@ -36,19 +28,18 @@ object OwnText {
     }
 
     /** Collects the lines, cut into pieces where there is as much room as between columns. */
-    private class Lines : PDFTextStripper() {
-        val lines = ArrayList<List<TextLine>>()
-        var seen = 0
-        var unseen = 0
+    private class Lines : OwnFinder() {
+        private val lines = ArrayList<List<TextLine>>()
         private val pieces = ArrayList<TextLine>()
 
-        init {
-            sortByPosition = true
-        }
-
-        override fun processTextPosition(text: TextPosition) {
-            if (graphicsState.textState.renderingMode == RenderingMode.NEITHER) unseen++ else seen++
-            super.processTextPosition(text)
+        fun read(doc: PDDocument, n: Int): TextPage {
+            startPage = n + 1
+            endPage = n + 1
+            getText(doc)
+            val page = doc.getPage(n)
+            val (w, h) = PdfStamp.shownSize(page)
+            return PageLayout.of(lines, w, h, if (unseen > seen) TextSource.UNSEEN else TextSource.SEEN)
+                .let { if (mayBeMore(LittleText.letters(it.text), page)) it.copy(pictureRead = false) else it }
         }
 
         override fun writeString(text: String, positions: List<TextPosition>) {

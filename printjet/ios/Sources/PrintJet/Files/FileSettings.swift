@@ -11,7 +11,7 @@ struct FileSettings: View {
             NavigationLink { NameFormatView() } label: { LabeledContent("Names of new documents", value: example) }
             Toggle("Bin", isOn: Binding(get: { bin }, set: { on in
                 if on { FilePrefs.bin = true; bin = true } else { turningOff = true }
-            }))
+            })).id("settings-files")
         } header: {
             Text("My files")
         } footer: {

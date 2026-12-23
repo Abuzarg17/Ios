@@ -10,7 +10,8 @@ struct SignView: View {
     /// A page as it is drawn.
     private struct Shown {
         var page: Int
-        var picture: UIImage
+        /// None if it can't be drawn.
+        var picture: UIImage?
     }
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -28,11 +29,15 @@ struct SignView: View {
     @State private var page = 0
     @State private var sizes: [CGSize] = []
     @State private var shown: Shown?
-    @State private var isSigned = false
+    /// Nil until it is known.
+    @State private var traits: PdfTraits?
     @State private var sheet: Sheet?
     @State private var sharing: MadeFiles?
 
-    init(start: ToolStart) { _start = State(initialValue: start) }
+    init(start: ToolStart) {
+        _start = State(initialValue: start)
+        _page = State(initialValue: start.page)
+    }
 
     var body: some View {
         Group {
@@ -52,17 +57,18 @@ struct SignView: View {
         let original = files.original, count = stamps.all.count
         return ToolFrame(
             job: job,
-            keeping: Keeping(from: files.docs, replaces: original, lost: original?.scanned == true ? "Its pages can't be edited as a scan any more. Save it as a new file to keep both." : nil, set: { $0.signed = true }),
-            ready: count > 0, summary: count == 0 ? "Not signed yet" : count == 1 ? "1 signature" : "\(count) signatures", detail: file.hadPassword ? "New file has no password" : nil,
+            keeping: Keeping(from: files.docs, replaces: original, lost: lost(original), set: { $0.signed = true }),
+            ready: count > 0 && traits != nil, summary: count == 0 ? "Not signed yet" : count == 1 ? "1 signature" : "\(count) signatures", detail: file.doc.isEncrypted ? "New file has no password" : nil,
             doing: "Signing", make: { try await make(file) }
         ) {
             VStack(spacing: 8) {
                 ZStack {
                     if let shown, shown.page == page, sizes.indices.contains(page) {
-                        SignatureStage(picture: shown.picture, page: page, size: sizes[page], stamps: $stamps, selected: $selected, onPlace: place)
+                        SignatureStage(picture: shown.picture ?? UIImage(), page: page, size: sizes[page], stamps: $stamps, selected: $selected, onPlace: place)
+                        if shown.picture == nil { PageNotShown().allowsHitTesting(false) }
                     } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
                 }
-                if isSigned { ToolHint("This PDF is digitally signed. That can't hold for a changed copy, so the copy has no digital signature.") }
+                if traits?.isSigned == true { ToolHint("This PDF is digitally signed. That can't hold for a changed copy, so the copy has no digital signature.") }
                 SignaturePages(page: page, count: file.pages, onPage: open)
                 // As high for both, so that the page doesn't move when a signature is selected.
                 Group { if let stamp = selected.flatMap({ stamps[$0] }) { controls(stamp) } else { next } }.frame(minHeight: 76).dynamicTypeSize(...DynamicTypeSize.accessibility2)
@@ -75,13 +81,13 @@ struct SignView: View {
         .asksBeforeLeaving(stamps.isUnsaved, title: "Leave without saving?", message: "The document stays as it was, without the signatures you placed.")
         .task(id: file.id) {
             sizes = await PageDrawing.shared.sizes(file.doc)
+            if !sizes.isEmpty, !sizes.indices.contains(page) { page = 0 }
             demo()
-            isSigned = await PdfFile.isSigned(file.doc)
+            traits = await PdfFile.traits(file.doc)
         }
         .task(id: page) {
             let picture = await PageDrawing.shared.picture(file.doc, page, edge: 2400)
-            // One that can't be drawn is an empty one.
-            if !Task.isCancelled { shown = Shown(page: page, picture: picture ?? UIImage()) }
+            if !Task.isCancelled { shown = Shown(page: page, picture: picture) }
         }
         .onChange(of: job.saved) {
             guard job.saved else { return }
@@ -106,7 +112,7 @@ struct SignView: View {
             }
             .themedPresentation()
         }
-        .sheet(item: $sharing) { ScanShareSheet(items: $0.urls).ignoresSafeArea().presentationDetents([.medium, .large]) }
+        .sheet(item: $sharing, onDismiss: { SignatureStore.dropShared() }) { ScanShareSheet(items: $0.urls).ignoresSafeArea().presentationDetents([.medium, .large]) }
     }
 
     // MARK: - Below the page
@@ -187,6 +193,10 @@ struct SignView: View {
         var signature = stamp.signature
         signature.color = stamp.color
         Task { do { sharing = try await signature.exported() } catch { job.problem = ToolJob.sentence(error) } }
+    }
+
+    private func lost(_ original: Doc?) -> String? {
+        SignatureLoss.words(scanned: original?.scanned == true, signed: traits?.isSigned == true, limited: traits?.isLimited == true, attached: traits?.losesFiles == true)
     }
 
     private func make(_ file: OpenPdf) async throws -> [URL] {

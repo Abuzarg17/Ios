@@ -72,9 +72,12 @@ private struct TextSaving: ViewModifier {
     @EnvironmentObject private var state: AppState
     @State private var sharing: MadeFiles?
     @State private var saving: MadeFiles?
+    /// How many screens were open with this one on top.
+    @State private var depth = 0
 
     func body(content: Content) -> some View {
         content
+            .onAppear { depth = nav.path.count }
             .sheet(item: $sharing) { ScanShareSheet(items: $0.urls).ignoresSafeArea().presentationDetents([.medium, .large]) }
             .sheet(item: $saving) { FileSaver(files: $0.urls) { model.saved() }.ignoresSafeArea() }
             .onChange(of: way) { _, chosen in
@@ -121,8 +124,8 @@ private struct TextSaving: ViewModifier {
     /// In the place of this screen, unless something here isn't saved yet: then Back returns to it.
     private func show(_ doc: Doc) {
         guard model.loses == nil else { return nav.open(.doc(doc.id)) }
-        if !nav.back(to: .doc(doc.id)) {
-            nav.replace(with: .doc(doc.id))
+        if !nav.back(to: .doc(doc.id), depth: depth) {
+            nav.replace(with: .doc(doc.id), depth: depth)
             model.close()
         }
     }

@@ -2,6 +2,7 @@ package app.printjet.convert
 
 import app.printjet.ai.Block
 import app.printjet.ai.Run
+import app.printjet.text.LittleText
 import java.text.Bidi
 import java.text.Normalizer
 import kotlin.math.abs
@@ -12,8 +13,10 @@ import kotlin.math.abs
  */
 internal data class Word(val text: String, val left: Float, val right: Float, val middle: Float, val size: Float, val bold: Boolean = false)
 
-/** The words of one page. [exact]: their sizes are those of a font, not the heights of boxes in a photo. */
-internal class PageWords(val words: List<Word>, val exact: Boolean)
+/** The words of one page. [exact]: their sizes are those of a font, not the heights of boxes in a photo. [mayBeMore]: they are few, beside a large picture (LittleText). */
+internal class PageWords(val words: List<Word>, val exact: Boolean, val mayBeMore: Boolean = false) {
+    val letters: Int get() = words.sumOf { LittleText.letters(it.text) }
+}
 
 /** Words with no wide gap between them: a line, or a cell of a table. In the order they are read. */
 internal class Piece(val words: List<Word>) {

@@ -30,6 +30,7 @@ struct SignatureStage: View {
         .clipped()
         .accessibilityElement()
         .accessibilityLabel("Page \(page + 1), " + (here.count == 1 ? "1 signature" : "\(here.count) signatures"))
+        .accessibilityValue(here.firstIndex { $0.id == selected }.map(told) ?? "")
         .accessibilityActions { actions }
         .sensoryFeedback(.selection, trigger: selected) { $1 != nil }
     }
@@ -69,24 +70,39 @@ struct SignatureStage: View {
 
     // MARK: - For VoiceOver, which can't drag
 
+    private func told(_ i: Int) -> String { "Signature \(i + 1) selected, \(here[i].whereabouts)" }
+
     @ViewBuilder
     private var actions: some View {
         Button("Place the signature in the middle") { onPlace(CGPoint(x: size.width / 2, y: size.height / 2)) }
-        ForEach(Array(here.enumerated()), id: \.element.id) { i, s in Button("Select signature \(i + 1)") { selected = s.id } }
+        ForEach(Array(here.enumerated()), id: \.element.id) { i, s in Button("Select signature \(i + 1), \(s.whereabouts)") {
+            selected = s.id
+            UIAccessibility.post(notification: .announcement, argument: told(i))
+        } }
         if let chosen {
             ForEach(Self.nudges, id: \.name) { n in
                 Button(n.name) {
                     stamps.step()
                     stamps.change(chosen.id) {
                         $0.move(by: CGSize(width: n.x * size.width, height: n.y * size.height), on: size)
-                        $0.resize(by: n.zoom, turn: 0)
+                        $0.resize(by: n.zoom, turn: n.turn)
                     }
                 }
             }
         }
     }
 
-    private static let nudges: [(name: String, x: CGFloat, y: CGFloat, zoom: CGFloat)] = [
-        ("Move up", 0, -0.05, 1), ("Move down", 0, 0.05, 1), ("Move left", -0.05, 0, 1), ("Move right", 0.05, 0, 1), ("Make it larger", 0, 0, 1.2), ("Make it smaller", 0, 0, 1 / 1.2),
+    private static let nudges: [(name: String, x: CGFloat, y: CGFloat, zoom: CGFloat, turn: CGFloat)] = [
+        ("Move up", 0, -0.05, 1, 0), ("Move down", 0, 0.05, 1, 0), ("Move left", -0.05, 0, 1, 0), ("Move right", 0.05, 0, 1, 0), ("Make it larger", 0, 0, 1.2, 0), ("Make it smaller", 0, 0, 1 / 1.2, 0),
+        ("Turn it to the left", 0, 0, 1, -15), ("Turn it to the right", 0, 0, 1, 15),
     ]
+}
+
+/// Over the empty paper of a page that can't be drawn.
+struct PageNotShown: View {
+    var body: some View {
+        Text("This page can't be shown.").font(.subheadline.weight(.medium)).foregroundStyle(.white)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(.black.opacity(0.7), in: Capsule())
+    }
 }

@@ -66,7 +66,8 @@ struct DocView: View {
     private func reader(_ doc: Doc) -> some View {
         let file = library.file(of: doc)
         // A changed file is another one to the reader, although its name stays.
-        let version = "\(doc.fileName) \(doc.changed.timeIntervalSince1970)"
+        // A new name doesn't make it one: an open PDF stays where the reader is.
+        let version = "\(doc.kind == .pdf ? doc.id : doc.fileName) \(doc.changed.timeIntervalSince1970)"
         switch doc.kind {
         case .pdf:
             PDFReader(file: file, page: $page).id(version).ignoresSafeArea(edges: .bottom)
@@ -99,7 +100,7 @@ struct DocView: View {
                     Button { nav.open(.tool(ToolStart(tool: .docScan, files: [ToolFile(doc)], page: page))) } label: { BarLabel(title: "Edit scan", symbol: "doc.viewfinder").frame(width: 76) }
                 }
                 ForEach(Tool.on(doc)) { tool in
-                    Button { nav.open(tool, [ToolFile(doc)]) } label: { BarLabel(title: tool.title, symbol: tool.symbol).frame(width: 76) }
+                    Button { nav.open(.tool(ToolStart(tool: tool, files: [ToolFile(doc)], page: page))) } label: { BarLabel(title: tool.title, symbol: tool.symbol).frame(width: 76) }
                 }
             }
             .padding(.horizontal, 12)

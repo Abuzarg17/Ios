@@ -13,8 +13,16 @@ struct PagesButton: View {
 
     var body: some View {
         // A tint, so that one that is off looks it.
-        Button(role: role, action: action) { BarLabel(title: title, symbol: symbol).frame(width: 76) }.tint(role == .destructive ? .red : .brand)
+        Button(role: role, action: action) { PagesLabel(title: title, symbol: symbol) }.tint(role == .destructive ? .red : .brand)
     }
+}
+
+/// What such a button says: whole, however large the text is, as the row scrolls.
+struct PagesLabel: View {
+    var title: String
+    var symbol: String
+
+    var body: some View { BarLabel(title: title, symbol: symbol).fixedSize(horizontal: true, vertical: false).frame(minWidth: 76) }
 }
 
 /// Buttons side by side, to scroll where they don't fit.

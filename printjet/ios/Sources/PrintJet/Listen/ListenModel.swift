@@ -127,7 +127,8 @@ final class ListenModel: ObservableObject {
         guard let r = reading else { return }
         var pages: [String], more = false
         if r.pdf != nil {
-            let doc = try await aside { try PdfFile.open(r.file.url, password: r.password) }
+            let file = r.file.now
+            let doc = try await aside { try PdfFile.open(file, password: r.password) }
             pages = try await ListenPages.read(doc, most: all ? .max : Self.mostPages, known: kept.pages) { [weak self] done, of in
                 if self?.work != nil { self?.work = .recognising(done * 100 / of) }
             } found: { [weak self] page, text in
@@ -138,7 +139,7 @@ final class ListenModel: ObservableObject {
             more = pages.count < doc.pageCount
         } else {
             if r.file.kind == .picture { work = .recognising(0) }
-            let text = try await DocText.read(r.file.url).joined(separator: "\n\n")
+            let text = try await DocText.read(r.file.now).joined(separator: "\n\n")
             pages = [all ? text : Self.beginning(of: text)]
             more = pages[0].utf16.count < text.utf16.count
         }

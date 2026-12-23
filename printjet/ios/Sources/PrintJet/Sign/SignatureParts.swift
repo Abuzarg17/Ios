@@ -64,15 +64,27 @@ struct SignaturePages: View {
     var page: Int
     var count: Int
     var onPage: (Int) -> Void
+    @State private var isAsking = false
+    @State private var typed = ""
 
     var body: some View {
         if count > 1 {
             HStack {
                 button("Previous page", "chevron.left", page - 1)
-                Text("Page \(page + 1) of \(count)").font(.subheadline.weight(.semibold)).monospacedDigit()
+                Button {
+                    typed = ""
+                    isAsking = true
+                } label: { Text("Page \(page + 1) of \(count)").font(.subheadline.weight(.semibold)).monospacedDigit().frame(minHeight: 44) }
+                    .accessibilityHint("Goes to another page")
                 button("Next page", "chevron.right", page + 1)
             }
             .frame(maxWidth: .infinity)
+            .alert("Go to page", isPresented: $isAsking) {
+                TextField("1 to \(count)", text: $typed).keyboardType(.numberPad)
+                Button("Go") { if let to = Int(typed) { onPage(min(count, max(1, to)) - 1) } }
+                Button("Last page") { onPage(count - 1) }
+                Button("Cancel", role: .cancel) {}
+            }
         }
     }
 
@@ -81,7 +93,54 @@ struct SignaturePages: View {
     }
 }
 
+/// What a changed copy of a PDF can't keep.
+struct PdfTraits: Equatable {
+    var isSigned = false
+    /// It opens only with a password, or its owner has forbidden something.
+    var isLimited = false
+    /// Files attached to it that are lost.
+    var losesFiles = false
+}
+
 extension PageDrawing {
+    func raw(_ doc: PDFDocument) throws -> PdfRaw { try PdfFile.raw(doc) }
+
+    /// Read from the document itself: a copy without its password has lost these already.
+    func traits(_ doc: PDFDocument) -> PdfTraits {
+        var out = PdfTraits(isLimited: doc.isEncrypted)
+        guard let root = doc.documentRef?.catalog else { return out }
+        func dict(_ from: CGPDFDictionaryRef, _ key: String) -> CGPDFDictionaryRef? {
+            var there: CGPDFDictionaryRef?
+            return CGPDFDictionaryGetDictionary(from, key, &there) ? there : nil
+        }
+        func list(_ from: CGPDFDictionaryRef, _ key: String) -> [CGPDFDictionaryRef] {
+            var all: CGPDFArrayRef?
+            guard CGPDFDictionaryGetArray(from, key, &all), let all else { return [] }
+            return (0..<CGPDFArrayGetCount(all)).compactMap { i in
+                var one: CGPDFDictionaryRef?
+                return CGPDFArrayGetDictionary(all, i, &one) ? one : nil
+            }
+        }
+        func isSignature(_ field: CGPDFDictionaryRef) -> Bool {
+            var kind: UnsafePointer<CChar>?
+            guard CGPDFDictionaryGetName(field, "FT", &kind), let kind else { return false }
+            return String(cString: kind) == "Sig" && dict(field, "V") != nil
+        }
+        // Fields may lie in one another, and in a broken file in a circle.
+        var todo = dict(root, "AcroForm").map { list($0, "Fields") } ?? [], left = 20_000
+        while let field = todo.popLast(), left > 0 {
+            left -= 1
+            if isSignature(field) {
+                out.isSigned = true
+                break
+            }
+            todo += list(field, "Kids")
+        }
+        // A copy has them if the file can be read as it is.
+        out.losesFiles = dict(root, "Names").flatMap { dict($0, "EmbeddedFiles") } != nil && (try? PdfFile.asItIs(doc)) == nil
+        return out
+    }
+
     /// The size of each page in points, as it is shown.
     func sizes(_ doc: PDFDocument) -> [CGSize] {
         (0..<doc.pageCount).map { i in
@@ -98,17 +157,23 @@ extension PageDrawing {
 extension PdfFile {
     /**
      A copy of [doc] with all of its pages, which [draw] draws on, as a file named after [name] with [added]
-     behind it. Both are told by a step for each page how far it is.
+     behind it. Each step may stop it, and tells how far it is.
      */
     static func drawnOn(_ doc: PDFDocument, _ name: String, _ added: String, job: ToolJob, _ draw: @escaping (PdfRaw, () throws -> Void) throws -> Void) async throws -> URL {
         let to = ToolFolder.new().appendingPathComponent(PdfNames.of(name, added) + ".pdf")
+        // PDFKit draws a document, or copies it, for one at a time only.
+        let from = try await PageDrawing.shared.raw(doc)
         try await aside {
-            let from = try raw(doc), count = from.pages().count
-            var done = 0
+            let count = from.pages().count
+            var done = 0, told = 0.0
             func step() throws {
                 try Task.checkCancellation()
                 done += 1
-                job.far(min(1, Double(done) / Double(count * 2)))
+                // How many things hang on the pages isn't known before: it comes near the end, but never says that it is there.
+                let far = Double(done) / Double(done + count)
+                guard far - told >= 0.01 else { return }
+                told = far
+                job.far(far)
             }
             do {
                 let out = try PdfBinder.bind([from], (0..<count).map { PagePlan(page: $0) }, .first, step: step)
@@ -120,5 +185,5 @@ extension PdfFile {
     }
 
     /// Whether it is signed digitally, which no copy with something new on it can be.
-    static func isSigned(_ doc: PDFDocument) async -> Bool { (try? await aside { try raw(doc).isSigned }) == true }
+    static func traits(_ doc: PDFDocument) async -> PdfTraits { await PageDrawing.shared.traits(doc) }
 }

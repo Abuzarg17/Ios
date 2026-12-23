@@ -317,7 +317,8 @@ class ShareModel(app: Application, private val saved: SavedStateHandle = SavedSt
                     }
                     make(target, maker, o, out).let { it to paper(rules.items, it) }
                 }
-                if (maker.kept.isNotEmpty()) _message.value = "${ShareRules.few(maker.kept)} can't get any smaller, so ${if (maker.kept.size == 1) "it was" else "they were"} left as ${if (maker.kept.size == 1) "it is" else "they are"}."
+                val kept = if (maker.kept.isEmpty()) null else "${ShareRules.few(maker.kept)} can't get any smaller, so ${if (maker.kept.size == 1) "it was" else "they were"} left as ${if (maker.kept.size == 1) "it is" else "they are"}."
+                (listOfNotNull(kept) + maker.lost).takeIf { it.isNotEmpty() }?.let { _message.value = it.joinToString(" ") }
                 val what = rules.what(o, target)
                 when {
                     target == ShareTarget.COPY -> remember(target, what)

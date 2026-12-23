@@ -7,13 +7,15 @@ struct PagesDrawn<Content: View>: View {
     var pictures: PagesPictures
     /// The pixels of its longer side.
     var edge: Int
+    /// In a pager: this page is near the one that shows. The pictures of others are let go of.
+    var isNear = true
     @ViewBuilder var content: (PagesPage, UIImage?) -> Content
     @State private var last: (page: PagesPage, picture: UIImage)?
 
     var body: some View {
-        let there = pictures.ready(page, edge)
+        let there = isNear ? pictures.ready(page, edge) : nil
         content(there == nil ? last?.page ?? page : page, there ?? last?.picture)
-            .task(id: page) { if let new = await pictures.of(page, edge) { last = (page, new) } }
+            .task(id: isNear ? page : nil) { if !isNear { last = nil } else if let new = await pictures.of(page, edge) { last = (page, new) } }
     }
 }
 
@@ -175,6 +177,8 @@ struct PagesGrid: UIViewRepresentable {
         private var source: UICollectionViewDiffableDataSource<Int, Int>?
         /// Between which pages the held ones would go.
         private let line = UIView()
+        /// The page it scrolled to by itself. As long as it is to be seen, it counts as the first one, until the user scrolls.
+        private var aim: Int?
 
         private var model: PagesModel { grid.model }
 
@@ -207,12 +211,15 @@ struct PagesGrid: UIViewRepresentable {
             var new = NSDiffableDataSourceSnapshot<Int, Int>()
             new.appendSections([0])
             new.appendItems(ids)
-            source.apply(new, animatingDifferences: !isFirst && !UIAccessibility.isReduceMotionEnabled)
+            source.apply(new, animatingDifferences: !isFirst && !UIAccessibility.isReduceMotionEnabled) { [weak self] in self?.lookSoon() }
         }
 
         func scroll(to id: Int) {
             guard let path = source?.indexPath(for: id) else { return }
+            aim = id
             view?.scrollToItem(at: path, at: .centeredVertically, animated: !UIAccessibility.isReduceMotionEnabled)
+            // It may be there already, and then nothing tells so.
+            lookSoon()
         }
 
         func collectionView(_ view: UICollectionView, didSelectItemAt path: IndexPath) {
@@ -220,10 +227,24 @@ struct PagesGrid: UIViewRepresentable {
             if let id = source?.itemIdentifier(for: path) { model.tap(id) }
         }
 
+        func scrollViewWillBeginDragging(_ scroll: UIScrollView) { aim = nil }
         func scrollViewDidEndDecelerating(_ scroll: UIScrollView) { seen() }
         func scrollViewDidEndDragging(_ scroll: UIScrollView, willDecelerate: Bool) { if !willDecelerate { seen() } }
+        func scrollViewDidEndScrollingAnimation(_ scroll: UIScrollView) { seen() }
+        func scrollViewDidScrollToTop(_ scroll: UIScrollView) { seen() }
 
-        private func seen() { grid.top = view?.indexPathsForVisibleItems.min().flatMap { source?.itemIdentifier(for: $0) } }
+        private func seen() {
+            let there = view?.indexPathsForVisibleItems.sorted().compactMap { source?.itemIdentifier(for: $0) } ?? []
+            grid.top = there.first { $0 == aim } ?? there.first
+        }
+
+        /// `seen`, but not while SwiftUI is still updating.
+        private func lookSoon() {
+            Task {
+                view?.layoutIfNeeded()
+                seen()
+            }
+        }
 
         // MARK: - Dragging
 

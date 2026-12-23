@@ -71,8 +71,8 @@ private struct DocOpened: ViewModifier {
             .background {
                 Color.clear
                     .alert(found?.kind.title ?? "", isPresented: $offering, presenting: found) { date in
-                        Button("Set reminder") { set(date) }
-                        Button("Not now", role: .cancel) {}
+                        Button("Set reminder") { answered(date); set(date) }
+                        Button("Not now", role: .cancel) { answered(date) }
                     } message: { date in Text(Self.text(date)) }
                     .sheet(item: $setting) { one in ReminderView(doc: one.doc, suggested: one.suggested) { setting = nil }.themedPresentation() }
             }
@@ -99,19 +99,26 @@ private struct DocOpened: ViewModifier {
         Reminders.shared.opened(doc)
         guard ScanInsights.dates else { return }
         await ScanInsights.shared.ended(id)
-        guard await ScreenRoom.wait(), let now = library[id], !library.tree.isBinned(now), now.reminder?.left() == nil else { return }
-        let side = library.store.side(of: now), all = ScanDates.kept(in: side)
-        // It isn't offered again, so nothing is said if that can't be noted.
-        guard let next = ScanDates.next(all), (try? library.store.beside(now, write: { try ScanDates.keep(all.filter { $0 != next }, in: $0) })) != nil else { return }
+        // Not under the print screen, where nobody would see it.
+        repeat { guard await ScreenRoom.wait() else { return } } while ScreenRoom.printing
+        guard let now = library[id], !library.tree.isBinned(now), now.reminder?.left() == nil, let next = ScanDates.next(ScanDates.kept(in: library.store.side(of: now))) else { return }
         found = next
         offering = true
+    }
+
+    /// It was seen, so it isn't offered again.
+    private func answered(_ date: ScanDate) {
+        let library = Library.shared
+        guard !DemoMode.isOn, let doc = library[id] else { return }
+        let left = ScanDates.kept(in: library.store.side(of: doc)).filter { $0 != date }
+        try? library.store.beside(doc) { try ScanDates.keep(left, in: $0) }
     }
 
     /// `-PJScreen doc-reminder` and `doc-date`.
     private func demo(_ doc: Doc) async {
         try? await Task.sleep(for: .seconds(1))
         let soon = Calendar.current.date(byAdding: .day, value: 40, to: Date()) ?? Date()
-        if DemoMode.screen == "doc-reminder" { setting = Setting(doc: doc, suggested: DocReminder(at: ReminderForm.usualTime(soon), text: "Give notice, or go on for another year")) }
+        if ["doc-reminder", "doc-reminder-refused"].contains(DemoMode.screen) { setting = Setting(doc: doc, suggested: DocReminder(at: ReminderForm.usualTime(soon), text: "Give notice, or go on for another year")) }
         if DemoMode.screen == "doc-date" {
             found = ScanDate(kind: .contract, day: ScanDay(soon))
             offering = true

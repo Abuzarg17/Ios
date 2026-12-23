@@ -76,6 +76,13 @@ struct SignatureStamp: Hashable, Identifiable {
     /// Its middle stays on the page.
     mutating func move(by way: CGSize, on page: CGSize) { (x, y) = (min(1, max(0, x + way.width / page.width)), min(1, max(0, y + way.height / page.height))) }
 
+    /// Where on the page, for VoiceOver: "upper left", "middle".
+    var whereabouts: String {
+        let up = y < 1 / 3.0 ? "upper" : y > 2 / 3.0 ? "lower" : "", side = x < 1 / 3.0 ? "left" : x > 2 / 3.0 ? "right" : ""
+        if up.isEmpty { return side.isEmpty ? "middle" : "middle \(side)" }
+        return side.isEmpty ? "\(up) middle" : "\(up) \(side)"
+    }
+
     /// Nearly level or upright becomes exactly so.
     mutating func straighten() {
         let nearest = (angle / 90).rounded() * 90

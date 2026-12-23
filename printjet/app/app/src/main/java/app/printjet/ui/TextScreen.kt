@@ -263,6 +263,7 @@ private fun Editor(model: TextModel, work: TextWork, page: Int, onPage: (Int) ->
             TextEditor(n, now, showPage, { model.picture(work.file, n) }, Modifier.weight(1f), model::say, { what, by -> model.edit(n, what, by) }) {
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (now == null) Hint("This page isn't read yet.", "Read the rest", model::readRest)
+                    else if (now.pictureRead == false && !model.corrected(listOf(n))) Hint("The picture on this page isn't read yet.", "Read the rest", model::readRest)
                     else if (now.text.isBlank()) Hint("There is no text on this page.", null) {}
                     else if (Claude.available && now.source == TextSource.PHONE && now.sure < HARD) Hint("This page was hard to read. Claude may read it better, also handwriting.", "Read with Claude") { readWithAi(listOf(n)) }
                 }

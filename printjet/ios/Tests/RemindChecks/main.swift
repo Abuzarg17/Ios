@@ -252,5 +252,13 @@ do {
     same("longer pauses", (1...4).map(ScanWaiting.pause), [30, 60, 120, 240])
 }
 
+for title in ["DRIVER LICENSE\nCALIFORNIA\nDL I1234568", "Driver's License", "DRIVERS LICENCE", "NATIONAL ID CARD", "NATIONAL IDENTITY\nCARD", "United Arab Emirates\nEmirates ID", "RESIDENCE PERMIT",
+              "AUFENTHALTSTITEL", "PERMIS DE CONDUIRE", "PATENTE DI GUIDA", "DOCUMENTO NACIONAL DE IDENTIDAD", "CARTA D'IDENTIT\u{C0}", "IDENTIT\u{C4}TSKARTE", "Fu\u{308}hrerschein", "FUEHRERSCHEIN", "PERMISO DE CONDUCCI\u{D3}N"] {
+    check("not sent: \(title)", ScanBeginning.isIdentity(title + "\nName Anna Example"))
+}
+for other in ["Taxi driver wanted", "Licence agreement for software", "Carta dei vini", "Resident parking, zone B"] { check("sent: \(other)", !ScanBeginning.isIdentity(other)) }
+for job in ["Opening the page", "Looking for names", "Turning", "Adding the photo"] { check("nobody waits for \(job)", !FinishedWords.matters(job)) }
+for job in ["Merging files", "Saving", "Unpacking files", "Making the PDF", "Preparing the files", "Preparing the pages", "Adding files", "Adding the watermark", "Adding the password"] { check("\(job) is told", FinishedWords.matters(job)) }
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

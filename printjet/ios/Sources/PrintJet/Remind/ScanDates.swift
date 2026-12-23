@@ -137,7 +137,7 @@ enum ScanBeginning {
     /// So many letters are sent, and no more.
     static let most = 1000
 
-    static func of(_ pages: [String]) -> String { String(pages.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines).prefix(most)) }
+    static func of(_ pages: [String], most: Int = most) -> String { String(pages.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines).prefix(most)) }
 
     static func question(_ prompt: String, _ text: String) -> String {
         // The text can't end the part it stands in.
@@ -157,10 +157,16 @@ enum ScanBeginning {
             // The iPhone's reader takes "<<" for "«" now and then.
             return l.count >= 28 && (l.contains("<<") || l.contains("«")) && l.allSatisfy { $0.isASCII && ($0.isUppercase || $0.isNumber || $0 == "<") || $0 == "«" }
         }
-        return machine || String(text.prefix(200)).range(of: titles, options: [.regularExpression, .caseInsensitive]) != nil
+        return machine || String(text.precomposedStringWithCanonicalMapping.prefix(200)).range(of: titles, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    private static let titles = "\\b(passport|passeport|reisepass|pasaporte|passaporto|identity card|personalausweis|carte nationale d.identit|driving licen[cs]e|driver.?s licen[cs]e|f\u{FC}hrerschein|aadhaar)"
+    private static let titles = "\\b(" + [
+        "passport", "passeport", "reisepass", "pasaporte", "passaporto", "passaporte", "paspoort",
+        "(identity|national\\s+id|resident\\s+id)\\s+card", "emirates\\s+id", "personalausweis", "identit(\u{E4}|ae)tskarte", "carte\\s+(nationale\\s+)?d.identit",
+        "carta\\s+d.identit", "(documento|carn(e|\u{E9}))\\s+(nacional\\s+)?de\\s+identidad", "aadhaar",
+        "driv(ing|er)(.?s)?\\s+licen[cs]e", "f(\u{FC}|ue)hrerschein", "permis\\s+de\\s+conduire", "patente\\s+di\\s+guida", "permiso\\s+de\\s+conducci(o|\u{F3})n", "rijbewijs",
+        "residen(ce|t)\\s+permit", "aufenthaltstitel", "titre\\s+de\\s+s(e|\u{E9})jour", "permesso\\s+di\\s+soggiorno",
+    ].joined(separator: "|") + ")"
 }
 
 /// The new scans the AI still has to look at, with the names they had. They wait here when PrintJet is closed.

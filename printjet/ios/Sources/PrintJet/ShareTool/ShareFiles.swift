@@ -92,13 +92,18 @@ struct ShareOut: UIViewControllerRepresentable {
     var files: [URL]
     /// For an e-mail.
     var subject: String
+    /// Of the documents that are shared, for the pages saved.
+    var pages = 0
     var onDone: () -> Void
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
         let sheet = UIActivityViewController(activityItems: files.map { ShareOutItem($0, subject) }, applicationActivities: nil)
         // "Save Image" ends an app that hasn't said in its Info.plist why it wants to.
         if Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription") == nil { sheet.excludedActivityTypes = [.saveToCameraRoll] }
-        sheet.completionWithItemsHandler = { _, done, _, _ in if done { onDone() } }
+        sheet.completionWithItemsHandler = { [files, pages, onDone] activity, done, _, _ in
+            Eco.shared.shared(activity, done, files, pages: pages)
+            if done { onDone() }
+        }
         return sheet
     }
 

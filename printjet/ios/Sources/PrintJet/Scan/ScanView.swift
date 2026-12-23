@@ -75,8 +75,8 @@ struct ScanView: View {
         .onDisappear { model.stop() }
         .sheet(item: $output) { out in
             switch out.kind {
-            case .share: ActivitySheet(items: out.urls).ignoresSafeArea()
-            case .save: ExportPicker(urls: out.urls).ignoresSafeArea()
+            case .share: ScanShareSheet(items: out.urls).ignoresSafeArea()
+            case .save: FileSaver(files: out.urls).ignoresSafeArea()
             }
         }
         .sheet(isPresented: $arranging) { ArrangePages(model: model) }
@@ -494,22 +494,4 @@ private struct ArrangePages: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
-}
-
-/// The system share sheet for files.
-private struct ActivitySheet: UIViewControllerRepresentable {
-    var items: [URL]
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
-}
-
-/// Files' "Save" picker, copying the files to the folder the user picks.
-private struct ExportPicker: UIViewControllerRepresentable {
-    var urls: [URL]
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        UIDocumentPickerViewController(forExporting: urls, asCopy: true)
-    }
-    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
 }

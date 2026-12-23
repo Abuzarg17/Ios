@@ -12,6 +12,8 @@ final class Reminders: NSObject, ObservableObject {
 
     /// The document whose notification was tapped, until its screen opens.
     @Published var opens: String?
+    /// The iPhone was told not to show PrintJet's notifications: no reminder can come.
+    @Published private(set) var isRefused = false
     private var watching: AnyCancellable?
     private var work: Task<Void, Never>?
     private var again = false
@@ -21,7 +23,7 @@ final class Reminders: NSObject, ObservableObject {
 
     /// Before PrintJet has started: a tap on a notification may be what starts it.
     func begin() {
-        guard !DemoMode.isOn else { return }
+        guard !DemoMode.isOn else { return isRefused = DemoMode.screen?.hasSuffix("-refused") == true }
         UNUserNotificationCenter.current().delegate = self
         watching = Library.shared.$tree.sink { [weak self] _ in self?.plan() }
     }
@@ -53,10 +55,15 @@ final class Reminders: NSObject, ObservableObject {
 
     private func compare() async {
         let center = UNUserNotificationCenter.current()
-        let waiting = await center.pendingNotificationRequests().compactMap(Self.note), tree = Library.shared.tree
-        let (remove, add) = ReminderPlan.changes(waiting: waiting, wanted: ReminderPlan.of(tree))
+        let waiting = await center.pendingNotificationRequests().compactMap(Self.note), wanted = ReminderPlan.of(Library.shared.tree)
+        let (remove, add) = ReminderPlan.changes(waiting: waiting, wanted: wanted)
         if !remove.isEmpty { center.removePendingNotificationRequests(withIdentifiers: remove) }
         for note in add { try? await center.add(Self.request(note)) }
+        // On a new iPhone My files comes back from the backup, but not that notifications are allowed. Not over a print or a question.
+        if !wanted.isEmpty, UIApplication.shared.applicationState == .active, ScreenRoom.isFree, !ScreenRoom.printing, await center.notificationSettings().authorizationStatus == .notDetermined, await mayNotify() {
+            for note in wanted { try? await center.add(Self.request(note)) }
+        }
+        await look()
 
         let shown = await center.deliveredNotifications().compactMap { Self.note($0.request) }
         let (gone, changed) = ReminderPlan.seen(shown, in: Library.shared.tree)
@@ -94,13 +101,23 @@ final class Reminders: NSObject, ObservableObject {
 
     /// Whether notifications can come; iOS asks the user if it never did.
     func mayNotify() async -> Bool {
-        let center = UNUserNotificationCenter.current(), now = await center.notificationSettings()
+        let center = UNUserNotificationCenter.current()
+        if await center.notificationSettings().authorizationStatus == .notDetermined { _ = try? await center.requestAuthorization(options: [.alert, .sound]) }
+        await look()
+        return !isRefused
+    }
+
+    /// Asks nothing. The user may have changed it in the iPhone's settings.
+    private func look() async {
+        let now = await UNUserNotificationCenter.current().notificationSettings()
+        let refused: Bool
         switch now.authorizationStatus {
-        case .notDetermined: return (try? await center.requestAuthorization(options: [.alert, .sound])) == true
-        case .denied: return false
+        case .notDetermined: refused = false
+        case .denied: refused = true
         // Allowed, but shown nowhere.
-        default: return [now.alertSetting, now.lockScreenSetting, now.notificationCenterSetting].contains(.enabled)
+        default: refused = ![now.alertSetting, now.lockScreenSetting, now.notificationCenterSetting].contains(.enabled)
         }
+        if refused != isRefused { isRefused = refused }
     }
 
     static func openSettings() {

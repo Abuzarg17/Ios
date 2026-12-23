@@ -21,6 +21,8 @@ import app.printjet.files.Doc
 import app.printjet.files.DocNames
 import app.printjet.files.Library
 import app.printjet.pdftools.PdfTools
+import app.printjet.scan.PageText
+import app.printjet.scan.TextLine
 import app.printjet.ui.PageInView
 import app.printjet.word.HtmlPdf
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -252,6 +254,37 @@ class TextModelTest {
         val made = make { model.make(TextFormat.PAGES) }.single()
         assertEquals("This page was written on a computer", textIn(made)[3]!!.text)
         assertTrue(make { model.make(TextFormat.TEXT) }.single().readText().endsWith("Something else\n"))
+    }
+
+    @Test
+    fun aScanWithAPrintedLineIsReadAndATitlePageKeepsItsWords() {
+        var found = LittleTextTest.LETTER
+        DocText.reader = TextReader { b, _ -> PageText(b.width, b.height, found.mapIndexed { i, l -> TextLine(l, 100f, 200f + 60 * i, 100f + 20 * l.length, 230f + 60 * i) }) }
+        open(add("Scan") { LittleTextTest.scan(it, LittleTextTest.LINE) })
+        assertEquals(LittleTextTest.LETTER.joinToString("\n"), model.pages.value.single()!!.text)
+        assertEquals(TextSource.PHONE, model.pages.value.single()!!.source)
+
+        found = listOf("Annua1 Rep0rt of the Garden C1ub")
+        val doc = add("Title") { LittleTextTest.scan(it, LittleTextTest.TITLE) }
+        open(doc)
+        assertEquals(LittleTextTest.TITLE, model.pages.value.single()!!.text)
+        assertEquals(listOf(LittleTextTest.TITLE), DocText.known(library, doc))
+        // In another language the picture may say more.
+        assertEquals(listOf(0), model.pictures())
+        found = LittleTextTest.LETTER
+        model.choose(Languages(setOf(Language.JAPANESE)))
+        quiet()
+        assertEquals(LittleTextTest.LETTER.joinToString("\n"), model.pages.value.single()!!.text)
+    }
+
+    @Test
+    fun withoutTheReaderThePagesOwnWordsAreShownAndItSaysSo() {
+        DocText.reader = TextReader { _, _ -> error("not there yet") }
+        val doc = add("Title") { LittleTextTest.scan(it, LittleTextTest.TITLE) }
+        open(doc)
+        assertEquals(LittleTextTest.TITLE, model.pages.value.single()!!.text)
+        assertEquals(DocText.NOT_READ, model.message.value)
+        assertNull(DocText.known(library, doc))
     }
 
     @Test

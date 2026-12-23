@@ -67,7 +67,11 @@ final class SignatureMaking: ObservableObject {
     }
 
     /// One step back ends what was going on.
-    @Published var path: [Step] = [] { didSet { if path.count < oldValue.count { stop() } } }
+    @Published var path: [Step] = [] { didSet { if path.count < oldValue.count, !isGoing { stop() } } }
+    /// The work changes the page itself, and goes on.
+    private var isGoing = false
+    /// The copy of a document that a signature is taken from; it is read as long as it is shown.
+    private var copy: URL?
     @Published var habits = SignatureHabits.last
     @Published var drawn = SignaturePad()
     @Published var name = ""
@@ -85,6 +89,17 @@ final class SignatureMaking: ObservableObject {
     func stop() {
         job.stop()
         note = nil
+    }
+
+    /// The page is closed.
+    func leave() {
+        stop()
+        drop()
+    }
+
+    private func drop() {
+        if let copy { try? FileManager.default.removeItem(at: copy) }
+        copy = nil
     }
 
     func draw() {
@@ -114,7 +129,11 @@ final class SignatureMaking: ObservableObject {
 
     /// With [search], what is on a photo is looked for at once.
     func open(_ file: ToolFile, search: Bool = false) {
-        if file.kind == .pdf { return unlock(file, "") }
+        if file.kind == .pdf {
+            if copy != file.url { drop() }
+            if file.doc == nil { copy = file.url }
+            return unlock(file, "")
+        }
         job.run(search ? Self.looking : "Opening the picture") { [self] in
             // A copy made for this goes; what is in My files stays.
             defer { if file.doc == nil { try? FileManager.default.removeItem(at: file.url) } }
@@ -150,9 +169,16 @@ final class SignatureMaking: ObservableObject {
         show(new)
     }
 
+    private func go(to new: [Step]) {
+        guard path != new else { return }
+        isGoing = true
+        path = new
+        isGoing = false
+    }
+
     private func show(_ new: Crop) {
         (crop, note) = (new, nil)
-        if path != [.crop] { path = [.crop] }
+        go(to: [.crop])
     }
 
     /// A quarter turn clockwise: pages photographed from above often lie on their side.
@@ -196,12 +222,12 @@ final class SignatureMaking: ObservableObject {
         if !found.isEmpty { crop?.found = true }
         if found.count > 1 {
             (cuts, note) = (found, nil)
-            if path != [.crop, .found] { path = [.crop, .found] }
+            go(to: [.crop, .found])
         } else if let one = found.first {
             // Back from there shows the frame around it, to correct that.
             try await cut(one.box, from: [.crop])
         } else {
-            if path != [.crop] { path = [.crop] }
+            go(to: [.crop])
             note = "No signature found. Put the frame around it yourself."
             UIAccessibility.post(notification: .announcement, argument: note)
         }
@@ -219,7 +245,7 @@ final class SignatureMaking: ObservableObject {
         let paper = try await aside { try SignatureDrawing.cut(photo, corners, edge: 1400) }
         try Task.checkCancellation()
         (touch, note) = (Touch(paper), nil)
-        path = from + [.touch]
+        go(to: from + [.touch])
     }
 
     /// Where the AI sees signatures, in the photo's pixels.

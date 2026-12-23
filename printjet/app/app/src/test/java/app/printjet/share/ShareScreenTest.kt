@@ -867,6 +867,15 @@ class ShareScreenTest {
     }
 
     @Test
+    fun whatAConvertedFileLacksIsSaid() {
+        tools.notes = listOf("Page 2 couldn't be read and is missing.")
+        show(library.uriOf(doc("Letter")), library.uriOf(doc("Photos")))
+        choose("Text")
+        send("Mail")
+        rule.onNodeWithText("“Letter”: Page 2 couldn't be read and is missing. “Photos”: Page 2 couldn't be read and is missing.").assertIsDisplayed()
+    }
+
+    @Test
     fun theRealToolsWorkTogether() {
         ShareTools.current = object : ShareTools {}
         val letter = doc("Letter")

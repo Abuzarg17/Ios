@@ -97,7 +97,7 @@ struct TranslateView: View {
     /// The saved translation takes the place of the tool.
     private func show(_ doc: Doc) {
         model.forget()
-        if !nav.back(to: .doc(doc.id)) { nav.replace(with: .doc(doc.id)) }
+        if !nav.back(to: .doc(doc.id), depth: path.count) { nav.replace(with: .doc(doc.id), depth: path.count) }
     }
 }
 

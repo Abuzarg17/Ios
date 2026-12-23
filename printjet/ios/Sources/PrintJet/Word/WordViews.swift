@@ -92,7 +92,7 @@ struct WordCard: View {
                 Button { saving = true } label: {
                     Label("Save PDF", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity)
                 }
-                ShareLink(item: info.pdf, preview: SharePreview(info.title)) {
+                ShareFileButton(file: info.pdf) {
                     Label("Share PDF", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
                 }
             }
@@ -130,7 +130,9 @@ struct WordCard: View {
         .fileExporter(isPresented: $saving, document: WordPDFFile(url: info.pdf), contentType: .pdf,
                       defaultFilename: String(WordImport.fileName(info.title).dropLast(4))) { result in
             switch result {
-            case .success: saved = "PDF saved"
+            case .success:
+                saved = "PDF saved"
+                Eco.shared.left([info.pdf])
             case .failure(let error):
                 saved = (error as NSError).code == NSUserCancelledError ? nil : "Couldn't save the PDF"
             }

@@ -44,8 +44,12 @@ internal class FakeShareTools : ShareTools {
         else -> emptyList()
     }
 
-    override suspend fun convert(context: Context, file: File, to: Format, dir: File, name: String, onProgress: (Float) -> Unit): List<File> {
+    /** What a converted file lacks. */
+    var notes = emptyList<String>()
+
+    override suspend fun convert(context: Context, file: File, to: Format, dir: File, name: String, onNotes: (List<String>) -> Unit, onProgress: (Float) -> Unit): List<File> {
         before()
+        if (notes.isNotEmpty()) onNotes(notes)
         asked += "${file.extension} to $to"
         onProgress(1f)
         return when (to) {

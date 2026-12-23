@@ -96,7 +96,7 @@ object Converters {
     /**
      * Several scans or pictures ([files]) become one document. [ai]: Claude finds out the layout,
      * for Word and Excel; the pages are sent. [onNotes] hears, in sentences, what an Office file
-     * loses on the way. [known] is the text of each file's pages, if it was
+     * loses on the way, and which pages couldn't be read. [known] is the text of each file's pages, if it was
      * read before; for a document in My files it is found by itself.
      */
     suspend fun convert(
@@ -260,12 +260,16 @@ object Converters {
 
         /** The pages parted by an empty line. */
         suspend fun text(): List<File> {
-            val pages = PageReader(context, files).texts(known, ::pageDone).map { it.trim() }.filter { it.isNotEmpty() }
+            val reader = PageReader(context, files)
+            val pages = reader.texts(known, ::pageDone).map { it.trim() }.filter { it.isNotEmpty() }
             if (pages.isEmpty()) throw NoTextException()
+            missing(reader)
             return listOf(file("txt").apply { writeText(pages.joinToString("\n\n", postfix = "\n")) })
         }
 
-        private suspend fun words() = PageReader(context, files).words(known, ::pageDone)
+        private suspend fun words() = PageReader(context, files).let { reader -> reader.words(known, ::pageDone).also { missing(reader) } }
+
+        private fun missing(reader: PageReader) = reader.missing.takeIf { it.isNotEmpty() }?.let(onNotes)
 
         private fun pageDone(done: Int, of: Int) = onProgress(done.toFloat() / of.coerceAtLeast(1))
     }

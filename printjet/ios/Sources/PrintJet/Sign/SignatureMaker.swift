@@ -80,7 +80,7 @@ private struct SignatureWays: View {
         }
         // A pull at the sheet mustn't lose what is being made.
         .interactiveDismissDisabled(!making.path.isEmpty || job.isBusy)
-        .onDisappear { making.stop() }
+        .onDisappear { making.leave() }
     }
 
     private func pick(_ from: PickSource) { (source, photographed) = (from, from == .photo) }

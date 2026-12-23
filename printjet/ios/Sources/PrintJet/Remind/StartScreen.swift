@@ -26,10 +26,11 @@ enum StartScreen: String, CaseIterable, Identifiable {
 
     /// Opens the camera for documents, once nothing else came: what another app hands over arrives only after the first screen.
     @MainActor
-    static func open(_ nav: Navigator, state: AppState) async {
+    static func open(_ nav: Navigator, state: AppState, onHome: () -> Bool) async {
         guard !DemoMode.isOn, chosen == .camera, ScanSession.cameraAvailable else { return }
         try? await Task.sleep(for: .milliseconds(700))
-        guard await ScreenRoom.wait(), !isTaken, state.document == nil, state.route == nil, Reminders.shared.opens == nil, nav.path.isEmpty else { return }
+        // Whatever the user or Siri began meanwhile comes instead, not before it.
+        guard !Task.isCancelled, ScreenRoom.isFree, onHome(), !isTaken, state.document == nil, state.route == nil, Reminders.shared.opens == nil, nav.path.isEmpty else { return }
         nav.open(.docScan)
     }
 }

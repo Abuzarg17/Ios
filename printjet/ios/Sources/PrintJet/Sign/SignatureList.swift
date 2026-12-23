@@ -40,7 +40,7 @@ struct SignatureList: View {
             made = nil
             Task { await load() }
         }) { SignatureMaker { made = $0 }.themedPresentation() }
-        .sheet(item: $sharing) { ScanShareSheet(items: $0.urls).ignoresSafeArea().presentationDetents([.medium, .large]) }
+        .sheet(item: $sharing) { ScanShareSheet(items: $0.urls, paper: false).ignoresSafeArea().presentationDetents([.medium, .large]) }
         .alert("That didn't work", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(problem ?? "") }
@@ -83,13 +83,21 @@ struct SignatureList: View {
     }
 }
 
+extension SignatureStore {
+    /// Where the picture lies that is being shared; it goes once that is done.
+    static let shared = FileManager.default.temporaryDirectory.appendingPathComponent("SharedSignature", isDirectory: true)
+    static func dropShared() { try? FileManager.default.removeItem(at: shared) }
+}
+
 extension Signature {
     /// Its picture in its colour, to be saved or sent wherever the user wants.
     func exported() async throws -> MadeFiles {
         try await aside {
-            let to = ToolFolder.new().appendingPathComponent("Signature.png")
+            SignatureStore.dropShared()
+            let to = SignatureStore.shared.appendingPathComponent("Signature.png")
+            try? FileManager.default.createDirectory(at: SignatureStore.shared, withIntermediateDirectories: true)
             guard let png = picture()?.pngData() else { throw LibraryError("The signature can't be read.") }
-            do { try png.write(to: to) } catch { throw LibraryError("The picture couldn't be saved. The iPhone may be full.") }
+            do { try png.write(to: to, options: .completeFileProtectionUnlessOpen) } catch { throw LibraryError("The picture couldn't be saved. The iPhone may be full.") }
             return MadeFiles(urls: [to])
         }
     }

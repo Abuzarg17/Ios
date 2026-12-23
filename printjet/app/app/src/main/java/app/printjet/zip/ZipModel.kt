@@ -107,8 +107,11 @@ class ZipModel(app: Application) : AndroidViewModel(app), ToolModel {
     /** Replaced in tests. */
     internal var formatsOf: (Kind) -> List<Format> = Converters::formats
     internal var convert: suspend (File, Format, File, String, (Float) -> Unit) -> List<File> = { file, to, dir, name, onProgress ->
-        Converters.convert(getApplication(), file, to, dir, name, onProgress)
+        Converters.convert(getApplication(), listOf(file), to, dir, name, onNotes = { notes -> lost += notes.map { "“$name”: $it" } }, onProgress = onProgress)
     }
+
+    /** What the converted files lack, in sentences. */
+    private val lost = mutableListOf<String>()
 
     init {
         // Half-made files of an earlier run (Android closed PrintJet).
@@ -267,6 +270,7 @@ class ZipModel(app: Application) : AndroidViewModel(app), ToolModel {
 
     private suspend fun packItems(items: List<ZipItem>, format: Format) {
         _work.value = ZipWork("Creating ZIP")
+        lost.clear()
         val files = mutableListOf<Packed>()
         val withoutText = mutableListOf<String>()
         suspend fun add(path: String, file: File) {
@@ -319,7 +323,7 @@ class ZipModel(app: Application) : AndroidViewModel(app), ToolModel {
                 1 -> "No text was found in ${named(withoutText)}. It is in the ZIP as a PDF."
                 else -> "No text was found in ${named(withoutText)}. They are in the ZIP as PDFs."
             }
-            _done.value = ZipDone(doc.id, "“${doc.fileName}” is in My files", note)
+            _done.value = ZipDone(doc.id, "“${doc.fileName}” is in My files", (listOfNotNull(note) + lost).joinToString(" ").ifEmpty { null })
         }
     }
 

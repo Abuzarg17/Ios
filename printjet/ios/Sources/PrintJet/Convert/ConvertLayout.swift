@@ -24,9 +24,12 @@ struct ConvertPiece {
     let words: [ConvertWord]
     let left: Double
     let right: Double
+    /// How many letters.
+    let count: Int
 
     init(_ words: [ConvertWord]) {
         self.words = words
+        count = words.reduce(words.count - 1) { $0 + $1.text.count }
         left = words.map(\.left).min() ?? 0
         right = words.map(\.right).max() ?? 0
     }
@@ -79,11 +82,13 @@ enum ConvertPart {
  */
 enum ConvertLayout {
     /// A gap wider than this many letter sizes parts two cells or columns.
-    private static let gap = 1.2
+    static let gap = 1.2
     private static let long = 25.0
     /// Letters larger than the text by this are a heading's.
     private static let heading = 1.12
     private static let cellLines = 8
+    /// After so many lines that don't fit into its columns a table is over.
+    private static let misfits = 16
     private static let maxDepth = 3
 
     static func parts(_ page: ConvertWords) -> [ConvertPart] {
@@ -132,7 +137,14 @@ enum ConvertLayout {
         var out: [[ConvertWord]] = [], right = 0.0
         for w in words {
             let sign = out.count == 1 && out[0].count == 1 && isBullet(out[0][0].text) && w.left - right < 4 * size
-            if !out.isEmpty, w.left - right <= gap * size || sign { out[out.count - 1].append(w) } else { out.append([w]) }
+            if var before = out.last?.last, w.left - right <= gap * size || sign {
+                // In the middle of a line nobody sees it.
+                if before.text.last == "\u{AD}" {
+                    before.text.removeLast()
+                    out[out.count - 1][out[out.count - 1].count - 1] = before
+                }
+                out[out.count - 1].append(w)
+            } else { out.append([w]) }
             right = max(right, w.right)
         }
         return out.map { ConvertPiece(readingOrder($0)) }
@@ -150,7 +162,7 @@ enum ConvertLayout {
             if western.contains(where: { w in w.text.unicodeScalars.contains(where: isLetter) }) { out += western.reversed() } else {
                 out += western.map { w in
                     var w = w
-                    w.text = fromTheRight(w.text.map(String.init), near)
+                    w.text = number(w.text, near)
                     return w
                 }
             }
@@ -165,6 +177,20 @@ enum ConvertLayout {
         close()
         return out
     }
+
+    /**
+     A number as it is seen between words from the right, in the order it was typed. By Unicode's rules
+     "03-1234567" is shown as "1234567-03" after Arabic. If it is seen the right way round nevertheless, as
+     telephone numbers mostly are, it stays so: a mark that isn't seen lets other programs show it so, too.
+     */
+    private static func number(_ seen: String, _ near: Unicode.Scalar?) -> String {
+        let typed = fromTheRight(seen.map(String.init), near)
+        func isPhone(_ s: String) -> Bool { s.first == "+" || s.first == "0" }
+        return typed != seen && isPhone(seen) && !isPhone(typed) && seen.contains(where: \.isNumber) ? leftMark + seen : typed
+    }
+
+    /// Unicode's left-to-right mark.
+    static let leftMark = "\u{200E}"
 
     // MARK: - Columns of text
 
@@ -182,19 +208,27 @@ enum ConvertLayout {
             // Something far below is another part of the page.
             if end > start, row.middle - rows[end - 1].middle > 6 * row.size { break }
             if row.pieces.contains(where: { $0.right - $0.left > 0.62 * whole }) { break }
-            let next = merged(covered + row.pieces.map { $0.left...max($0.left, $0.right) }, gap * row.size)
-            if !stripes.isEmpty, next.count < 2 { break }
-            covered = next
-            stripes = zip(next, next.dropFirst()).map { $0.upperBound...$1.lowerBound }
+            // In most lines nothing stands where nothing stood before.
+            if !row.pieces.allSatisfy({ p in covered.contains { $0.lowerBound <= p.left && $0.upperBound >= p.right } }) {
+                let next = merged(covered + row.pieces.map { $0.left...max($0.left, $0.right) }, gap * row.size)
+                if !stripes.isEmpty, next.count < 2 { break }
+                covered = next
+                stripes = zip(next, next.dropFirst()).map { $0.upperBound...$1.lowerBound }
+            }
             end += 1
         }
         if stripes.isEmpty { return nil }
         let region = rows[start..<end]
         // A stripe counts when there is text on both sides of it.
         let bounds = [-Double.infinity] + stripes.map { ($0.lowerBound + $0.upperBound) / 2 } + [Double.infinity]
-        let sides = zip(bounds, bounds.dropFirst()).map { a, b in region.flatMap { r in r.pieces.filter { $0.left > a && $0.right < b } } }
-        if sides.contains(where: { side in side.count < 4 || Double(side.reduce(0) { $0 + $1.text.count }) / Double(side.count) < long }) { return nil }
-        return (sides.map { $0.flatMap(\.words) }, end)
+        var sides: [[ConvertWord]] = []
+        for (a, b) in zip(bounds, bounds.dropFirst()) {
+            var count = 0, letters = 0
+            for r in region { for p in r.pieces where p.left > a && p.right < b { (count, letters) = (count + 1, letters + p.count) } }
+            if count < 4 || Double(letters) / Double(count) < long { return nil }
+            sides.append(region.flatMap { r in r.pieces.filter { $0.left > a && $0.right < b }.flatMap(\.words) })
+        }
+        return (sides, end)
     }
 
     private static func merged(_ ranges: [ClosedRange<Double>], _ gap: Double) -> [ClosedRange<Double>] {
@@ -226,99 +260,43 @@ enum ConvertLayout {
 
     /// The table that starts at line [start], and the line after it; nil if the lines don't stand in columns.
     private static func table(_ rows: [ConvertRow], _ start: Int) -> ([[[ConvertWord]]], Int)? {
-        var end = start + 1
-        while end < rows.count {
-            let row = rows[end], step = row.middle - rows[end - 1].middle
-            if row.pieces.count > 1, step <= 4 * row.size {
-                end += 1
-            } else if step <= 2 * row.size {
-                // Lines of one piece are part of it when the table goes on right after them: a cell of several lines.
-                var next = end + 1
-                while next < rows.count, next - end < cellLines, rows[next].pieces.count == 1, rows[next].middle - rows[next - 1].middle <= 2 * row.size { next += 1 }
-                guard next < rows.count, rows[next].pieces.count > 1, rows[next].middle - rows[next - 1].middle <= 3 * row.size else { break }
-                end = next + 1
-            } else { break }
-        }
-        // What follows may only look like a part of it: try with fewer lines.
-        while end - start >= 2 {
-            let inside = Array(rows[start..<end])
-            // A line across the columns isn't in a cell.
-            if let cuts = columns(inside), !inside.contains(where: { $0.pieces.count == 1 && crosses($0, cuts) }) {
-                // The last cells can have more lines too.
-                while end < rows.count, rows[end].pieces.count == 1, !crosses(rows[end], cuts), sameCell(rows[end - 1], rows[end], inside, cuts) { end += 1 }
-                return (cells(Array(rows[start..<end]), inside, cuts), end)
+        var best: ConvertColumns?, last = start, end = start + 1
+        // From the top: each line fits into the columns so far, or all of them are looked at anew. What follows
+        // may only look like a part of it, so many lines that don't fit end it.
+        while let next = near(rows, end), next - last <= misfits {
+            if best?.take(rows[last..<next]) != true {
+                end = next
+                guard let new = ConvertColumns(rows[start..<next]) else { continue }
+                best = new
             }
-            end -= 1
-            while end > start, rows[end - 1].pieces.count == 1 { end -= 1 }
+            (last, end) = (next, next)
         }
-        return nil
+        guard best != nil, case let inside = Array(rows[start..<last]), let columns = ConvertColumns(inside[...]) ?? best else { return nil }
+        // The last cells can have more lines too.
+        while last < rows.count, rows[last].pieces.count == 1, !columns.crosses(rows[last]), columns.sameCell(rows[last - 1], rows[last]) { last += 1 }
+        return (cells(Array(rows[start..<last]), columns), last)
     }
 
-    /// Where the columns of these lines part: the middles of the stripes that (nearly) no line crosses.
-    private static func columns(_ rows: [ConvertRow]) -> [Double]? {
-        let split = rows.filter { $0.pieces.count > 1 }
-        guard !split.isEmpty else { return nil }
-        let size = split.map(\.size).sorted()[split.count / 2]
-        let left = split.map(\.left).min() ?? 0, right = split.map(\.right).max() ?? 0
-        // A long title in the head of a table may cross a stripe.
-        let allowed = split.count / 8
-        let ends = split.flatMap(\.pieces).flatMap { p -> [(x: Double, change: Int)] in [(p.left, 1), (p.right, -1)] }
-        let edges = ends.sorted { a, b in a.x != b.x ? a.x < b.x : a.change > b.change }
-        var cuts: [Double] = [], open = 0, free: Double?
-        for (x, change) in edges {
-            let before = open
-            open += change
-            if before > allowed, open <= allowed {
-                free = x
-            } else if before <= allowed, open > allowed, let from = free {
-                if x - from >= 0.6 * size, from > left, x < right { cuts.append((from + x) / 2) }
-                free = nil
-            }
-        }
-        let count = cuts.count + 1
-        if count < 2 || split.count < (count == 2 ? 3 : 2) { return nil }
-        let filled = split.reduce(0) { n, r in n + Set(r.pieces.map { column(of: $0, cuts) }).count }
-        // Every column in use, and most cells filled: otherwise it is only text with gaps.
-        return Double(filled) < 0.6 * Double(count * split.count) ? nil : cuts
+    /// The line after the next one with several pieces, if that is near enough to belong to the table that goes on at line [end].
+    private static func near(_ rows: [ConvertRow], _ end: Int) -> Int? {
+        guard end < rows.count else { return nil }
+        let row = rows[end], step = row.middle - rows[end - 1].middle
+        if row.pieces.count > 1, step <= 4 * row.size { return end + 1 }
+        if step > 2 * row.size { return nil }
+        // Lines of one piece are part of it when the table goes on right after them: a cell of several lines.
+        var next = end + 1
+        while next < rows.count, next - end < cellLines, rows[next].pieces.count == 1, rows[next].middle - rows[next - 1].middle <= 2 * row.size { next += 1 }
+        return next < rows.count && rows[next].pieces.count > 1 && rows[next].middle - rows[next - 1].middle <= 3 * row.size ? next + 1 : nil
     }
 
-    private static func crosses(_ row: ConvertRow, _ cuts: [Double]) -> Bool { cuts.contains { row.left < $0 && row.right > $0 } }
-
-    /**
-     Whether [row], of one piece, goes on with the cell above it, in the [table] parted at [cuts]: it
-     stands nearer than the rows do, starts with a small letter, or its first word didn't fit in there.
-     */
-    private static func sameCell(_ above: ConvertRow, _ row: ConvertRow, _ table: [ConvertRow], _ cuts: [Double]) -> Bool {
-        let n = column(of: row.pieces[0], cuts)
-        guard let end = above.pieces.last(where: { column(of: $0, cuts) == n }) else { return false }
-        let step = row.middle - above.middle
-        if step > 2 * row.size { return false }
-        let steps = zip(table, table.dropFirst()).filter { $1.pieces.count > 1 }.map { $1.middle - $0.middle }.sorted()
-        if !steps.isEmpty, step < 0.9 * steps[steps.count / 4] { return true }
-        if row.pieces[0].text.first?.isLowercase == true { return true }
-        guard let next = table.flatMap({ r in r.pieces.filter { column(of: $0, cuts) == n + 1 } }).map(\.left).min() else { return false }
-        return firstWord(row) + gap * row.size > next - end.right
-    }
-
-    /// How wide the first word of a line is; where only lines are known, about.
-    private static func firstWord(_ row: ConvertRow) -> Double {
-        let word = row.pieces[0].words[0]
-        return Double(word.text.prefix { $0 != " " }.count) / Double(max(word.text.count, 1)) * (word.right - word.left)
-    }
-
-    private static func column(of p: ConvertPiece, _ cuts: [Double]) -> Int {
-        let at = (p.left + min(p.right, p.left + 1)) / 2
-        return cuts.filter { $0 < at }.count
-    }
-
-    private static func cells(_ rows: [ConvertRow], _ table: [ConvertRow], _ cuts: [Double]) -> [[[ConvertWord]]] {
+    private static func cells(_ rows: [ConvertRow], _ columns: ConvertColumns) -> [[[ConvertWord]]] {
         var out: [[[ConvertWord]]] = []
         for (i, row) in rows.enumerated() {
             // One piece goes on with the cell above it: always in a column other than the first, there if it is near.
-            let only = row.pieces.count == 1 ? column(of: row.pieces[0], cuts) : nil
-            let goesOn = only.map { n in (n > 0 || i > 0 && sameCell(rows[i - 1], row, table, cuts)) && out.last?[n].isEmpty == false } ?? false
-            if !goesOn { out.append(Array(repeating: [], count: cuts.count + 1)) }
-            for p in row.pieces { out[out.count - 1][column(of: p, cuts)] += p.words }
+            let only = row.pieces.count == 1 ? columns.column(of: row.pieces[0]) : nil
+            let goesOn = only.map { n in (n > 0 || i > 0 && columns.sameCell(rows[i - 1], row)) && out.last?[n].isEmpty == false } ?? false
+            if !goesOn { out.append(Array(repeating: [], count: columns.count)) }
+            for p in row.pieces { out[out.count - 1][columns.column(of: p)] += p.words }
         }
         // In reading order, as a table from the AI is.
         return isRtlTable(out.map { r in r.map { c in c.map(\.text).joined(separator: " ") } }) ? out.map { $0.reversed() } : out
@@ -405,6 +383,12 @@ enum ConvertLayout {
         return out
     }
 
+    /// How wide the first word of a line is; where only lines are known, about.
+    static func firstWord(_ row: ConvertRow) -> Double {
+        let word = row.pieces[0].words[0]
+        return Double(word.text.prefix { $0 != " " }.count) / Double(max(word.text.count, 1)) * (word.right - word.left)
+    }
+
     /// Whether [next] carries on the paragraph that begins with [first] and has [before] as its last line.
     private static func goesOn(_ before: ConvertRow, _ next: ConvertRow, isFirst: Bool, _ first: ConvertRow, _ left: Double, _ right: Double, _ usual: Double) -> Bool {
         let size = before.size
@@ -441,7 +425,11 @@ enum ConvertLayout {
         for w in words {
             var space = " "
             if let last = before, let end = last.text.last, let start = w.text.first, start != "\t" {
-                if w.left < last.left, last.text.count > 2, "-\u{AD}\u{2010}".contains(end), last.text.dropLast().last?.isLowercase == true, start.isLowercase {
+                if end == "\u{AD}" {
+                    // It says itself that the word goes on.
+                    out[out.count - 1].text.removeLast()
+                    space = ""
+                } else if w.left <= last.left, last.text.count > 2, "-\u{2010}".contains(end), last.text.dropLast().last?.isLowercase == true, start.isLowercase {
                     // On the next line: "docu-" and "ment".
                     out[out.count - 1].text.removeLast()
                     space = ""
@@ -450,8 +438,16 @@ enum ConvertLayout {
             out.append(MarkRun(text: space + w.text, bold: w.bold))
             before = w
         }
+        // Its other half isn't on this page: as it is seen.
+        if out.last?.text.last == "\u{AD}" { out[out.count - 1].text = hyphened(out[out.count - 1].text) }
         return joined(out)
     }
+
+    /// The words of a cell, or of a line, as one text.
+    static func text(_ words: [ConvertWord]) -> String { runs(words).words }
+
+    /// A soft hyphen at the end of a line is seen as a hyphen.
+    private static func hyphened(_ s: String) -> String { s.last == "\u{AD}" ? s.dropLast() + "-" : s }
 
     private static func joined(_ runs: [MarkRun]) -> [MarkRun] {
         var out: [MarkRun] = []
@@ -465,9 +461,9 @@ enum ConvertLayout {
     static func plain(_ page: ConvertWords) -> String {
         parts(page).flatMap { p -> [String] in
             switch p {
-            case .lines(let rows): return rows.map(\.text)
+            case .lines(let rows): return rows.map { hyphened($0.text) }
             case .table(let rows): return rows.map { r in
-                var line = r.map { c in c.map(\.text).joined(separator: " ") }.joined(separator: "\t")
+                var line = r.map(text).joined(separator: "\t")
                 while line.last?.isWhitespace == true { line.removeLast() }
                 return line
             }
@@ -615,11 +611,44 @@ enum ConvertLayout {
      turned round, but for numbers in them, and joined signs ("ﬁ", Arabic letter shapes) become
      letters again.
      */
-    static func word(_ letters: [String]) -> String {
-        let s = letters.contains { $0.unicodeScalars.contains(where: isRtlLetter) } ? fromTheRight(letters) : letters.joined()
+    static func word(_ letters: [String]) -> String { plain(letters.contains { $0.unicodeScalars.contains(where: isRtlLetter) } ? fromTheRight(letters) : letters.joined()) }
+
+    /**
+     A word of a PDF, whose [letters] come in the PDF's order: each with where its middle stands, or nil
+     if that isn't known. Hebrew and Arabic can be written from either side, and so can the numbers
+     beside them: by their places they get into order. Numbers stay as they are seen.
+     */
+    static func word(_ letters: [(text: String, at: Double?)]) -> String {
+        let text = letters.map(\.text).joined(), isWord = isRtl(text)
+        guard isWord || !text.unicodeScalars.contains(where: isLetter) else { return plain(text) }
+        // Letters that are drawn as one, such as lam and alef, share their place, or only the first has one.
+        var signs: [(text: String, at: Double)] = [], first = ""
+        for l in letters {
+            if let at = l.at, signs.last.map({ abs($0.at - at) > 0.01 }) ?? true {
+                signs.append((first + l.text, at))
+                first = ""
+            } else if signs.isEmpty { first += l.text } else { signs[signs.count - 1].text += l.text }
+        }
+        guard signs.count > 1 else { return plain(text) }
+        // In reading order already.
+        if isWord, signs[0].at > signs[signs.count - 1].at { return plain(text) }
+        let seen = signs.sorted { $0.at < $1.at }.map(\.text)
+        return isWord ? word(seen) : plain(seen.joined())
+    }
+
+    /// The letters themselves in place of shapes and of letters drawn as one, such as "ﬁ"; without signs that nobody sees.
+    static func plain(_ s: String) -> String {
         // Word draws the dots of its lists with a font of signs, which have no letters of their own.
         if s.unicodeScalars.count == 1, let u = s.unicodeScalars.first, (0xE000...0xF8FF).contains(u.value) { return "•" }
-        let shapes = s.unicodeScalars.contains { (0xFB00...0xFDFF).contains($0.value) || (0xFE70...0xFEFC).contains($0.value) }
-        return shapes ? s.precomposedStringWithCompatibilityMapping : s
+        let last = s.unicodeScalars.count - 1
+        return String(String.UnicodeScalarView(s.unicodeScalars.enumerated().flatMap { i, u -> [Unicode.Scalar] in
+            switch u.value {
+            // A soft hyphen counts only at the end of a line, until the halves are joined.
+            case 0xAD: i == last && i > 0 ? [u] : []
+            case 0..<32, 0xFFFC: []
+            case 0xFB00...0xFDFF, 0xFE70...0xFEFC: Array(String(u).precomposedStringWithCompatibilityMapping.unicodeScalars)
+            default: [u]
+            }
+        }))
     }
 }

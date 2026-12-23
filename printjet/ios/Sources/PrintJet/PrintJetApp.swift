@@ -133,7 +133,7 @@ struct RootView: View {
             guard !DemoMode.isOn else { return }
             if now == .active { state.scan(); TextBackground.wake(); DeletedFiles.shared.remind(); Reminders.shared.wake(); ScanInsights.shared.wake() } else if now == .background { state.stopScan(); TextBackground.pause() }
         }
-        .task { await StartScreen.open(home, state: state) }
+        .task { await StartScreen.open(home, state: state) { tab == .home } }
         .onAppear {
             if DemoMode.isOn { DemoMode.apply(to: state) } else { state.scan(); TextBackground.wake(); ScanInsights.shared.wake() }
         }
@@ -143,6 +143,8 @@ struct RootView: View {
     private func showDoc(_ id: String) {
         if tab != .home { tab = .files }
         let nav = tab == .home ? home : files
+        // Its screen may be open already, and then doesn't notice.
+        if let doc = Library.shared[id] { Reminders.shared.opened(doc) }
         if nav.path.last != .doc(id) { nav.open(.doc(id)) }
     }
 

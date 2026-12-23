@@ -60,6 +60,9 @@ enum ReminderPlan {
 
 /// What a notification says when long work has ended while PrintJet wasn't in front.
 enum FinishedWords {
+    /// Steps on the way, such as a page that opens: nobody waits for these elsewhere.
+    static func matters(_ job: String) -> Bool { !["Opening", "Looking", "Turning", "Cropping", "Adding the photo"].contains { job.hasPrefix($0) } }
+
     /// [name] is nil for something private.
     static func converted(_ name: String?, _ change: String) -> (title: String, text: String) { ("File converted", name.map { "“\($0)”, \(change), is in My files." } ?? "The new file is in My files.") }
     static func notConverted(_ name: String?) -> (title: String, text: String) { ("Not converted", (name.map { "“\($0)”" } ?? "A file") + " couldn't be converted. Open PrintJet to see why.") }

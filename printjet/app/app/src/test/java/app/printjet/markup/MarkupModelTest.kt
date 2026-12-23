@@ -17,6 +17,7 @@ import app.printjet.files.Library
 import app.printjet.pdftools.PdfTools
 import app.printjet.pdftools.Signature
 import app.printjet.text.DocText
+import app.printjet.text.LittleTextTest
 import app.printjet.ui.PageInView
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -315,6 +316,21 @@ class MarkupModelTest {
         val again = run { model.make() }.single()
         assertNull("nothing left to keep", model.side())
         assertTrue("Second page" in words(again))
+    }
+
+    @Test
+    fun aScanWithAPrintedLineOffersAllItsText() {
+        var found = listOf("Dear Ms Carter,", "thank you for the friendly welcome last week.")
+        DocText.reader = TextReader { b, _ -> PageText(b.width, b.height, found.mapIndexed { i, l -> TextLine(l, 100f, 200f + 60 * i, 100f + 20 * l.length, 230f + 60 * i) }) }
+        fun texts(line: String): List<String?> {
+            open(Uri.fromFile(LittleTextTest.scan(File(app.cacheDir, "scan.pdf"), line)))
+            model.choose(MarkTool.PAGE_TEXT)
+            until { model.pieces != null }
+            return model.pieces!!.mapNotNull { it.text }
+        }
+        assertEquals(listOf(LittleTextTest.LINE) + found, texts(LittleTextTest.LINE))
+        found = listOf("EXIT")
+        assertEquals("a photo's words aren't the page's", listOf(LittleTextTest.TITLE), texts(LittleTextTest.TITLE))
     }
 
     @Test

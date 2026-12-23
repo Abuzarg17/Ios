@@ -32,6 +32,7 @@ struct ReminderView: View {
     var body: some View {
         NavigationStack {
             List {
+                RefusedReminders()
                 when
                 words
                 second
@@ -177,16 +178,33 @@ struct ReminderView: View {
     }
 }
 
+/// Says that no reminder can come, while notifications are refused, with the way to change it. A row or a section of a list.
+struct RefusedReminders: View {
+    @ObservedObject private var reminders = Reminders.shared
+
+    var body: some View {
+        if reminders.isRefused {
+            Section {
+                VStack(alignment: .leading, spacing: 0) {
+                    Label("Reminders can't come: PrintJet may not notify you on this iPhone.", systemImage: "bell.slash").font(.subheadline)
+                    Button("Open Settings") { Reminders.openSettings() }.font(.subheadline.weight(.semibold)).buttonStyle(.borderless).frame(minHeight: 44)
+                }
+            }
+        }
+    }
+}
+
 /// In lists: the document has a reminder. Red once it has passed.
 struct ReminderBell: View {
     var reminder: DocReminder
-    /// It may have passed while the user was elsewhere.
-    @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        let passed = phase != .background && reminder.left() == nil
-        Image(systemName: "bell.fill").font(.footnote).foregroundStyle(passed ? Color.red : Color.secondary)
-            .accessibilityLabel(passed ? "Its reminder has passed" : "Has a reminder")
+        // Drawn again at its times: it can pass while the list is open.
+        TimelineView(.explicit([reminder.at, reminder.again].compactMap { $0 }.sorted())) { (_: TimelineViewDefaultContext) in
+            let passed = reminder.left() == nil
+            Image(systemName: "bell.fill").font(.footnote).foregroundStyle(passed ? Color.red : Color.secondary)
+                .accessibilityLabel(passed ? "Its reminder has passed" : "Has a reminder")
+        }
     }
 }
 

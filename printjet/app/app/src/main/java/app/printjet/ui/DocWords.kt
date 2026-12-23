@@ -7,9 +7,10 @@ import app.printjet.docscan.OcrScript
 import app.printjet.pdftools.PdfTools
 import app.printjet.scan.PageText
 import app.printjet.text.DocText
+import app.printjet.text.LittleText
+import app.printjet.text.OwnFinder
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
-import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import java.io.File
 import kotlin.math.hypot
@@ -53,31 +54,36 @@ object DocWords {
     /** A side shorter than this can't hold anything to read. */
     private const val SMALLEST = 50
 
-    /** Fewer letters than this are a stamp or a page number on a scan: the page is read. As in DocText. */
-    private const val FEW = 12
-
     /** [pdf] is null for a picture. Throws a sentence for the user. */
     suspend fun of(context: Context, pdf: File?, pages: DocPages, page: Int): List<PageWord> {
-        val own = if (pdf == null) emptyList() else withContext(Dispatchers.IO) { own(context, pdf, page) }
-        if (own.sumOf { it.text.count(Char::isLetterOrDigit) } >= FEW) return own
+        val finder = if (pdf == null) null else withContext(Dispatchers.IO) { look(context, pdf, page) }
+        val own = finder?.words.orEmpty()
+        val few = letters(own) < LittleText.FEW
+        if (!few && finder?.mayBeMore != true) return own
         val picture = pages.toRead(page, EDGE) ?: return own
         try {
             if (minOf(picture.width, picture.height) < SMALLEST) return own
             val read = withContext(Dispatchers.IO) {
-                runCatching { DocText.reader.read(picture, OcrScript.chosen(context)) }
-                    .getOrElse { error("The text on this page can't be read yet. Connect to the internet once, so that the phone can fetch its text reader.") }
-            }
-            return split(read, pages.sizes[page].width / picture.width).ifEmpty { own }
+                runCatching { DocText.reader.read(picture, OcrScript.chosen(context)) }.getOrElse {
+                    if (few) error("The text on this page can't be read yet. Connect to the internet once, so that the phone can fetch its text reader.") else null
+                }
+            } ?: return own
+            val found = split(read, pages.sizes[page].width / picture.width)
+            return if (found.isNotEmpty() && (few || LittleText.isMore(letters(found), letters(own)))) found else own
         } finally {
             picture.recycle()
         }
     }
 
-    internal fun own(context: Context, pdf: File, page: Int): List<PageWord> {
+    private fun letters(words: List<PageWord>) = words.sumOf { LittleText.letters(it.text) }
+
+    internal fun own(context: Context, pdf: File, page: Int): List<PageWord> = look(context, pdf, page).words
+
+    private fun look(context: Context, pdf: File, page: Int): Finder {
         PdfTools.init(context)
         return PDDocument.load(pdf, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
             check(doc.currentAccessPermission.run { isOwnerPermission || canExtractContent() }) { NO_COPY }
-            Finder(doc, page).words
+            Finder(doc, page)
         }
     }
 
@@ -91,18 +97,21 @@ object DocWords {
 
     const val NO_COPY = "The owner of this PDF doesn't allow copying from it."
 
-    private class Finder(doc: PDDocument, page: Int) : PDFTextStripper() {
+    private class Finder(doc: PDDocument, page: Int) : OwnFinder() {
 
         val words = mutableListOf<PageWord>()
+
+        /** Whether the page is to be read from its picture as well. */
+        val mayBeMore: Boolean
         private var line = 0
         private val turn = ((doc.getPage(page).rotation % 360) + 360) % 360
         private val paper = doc.getPage(page).cropBox
 
         init {
-            sortByPosition = true
             startPage = page + 1
             endPage = page + 1
             getText(doc)
+            mayBeMore = mayBeMore(letters(words), doc.getPage(page))
         }
 
         override fun writeLineSeparator() {

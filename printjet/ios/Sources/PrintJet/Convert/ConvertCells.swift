@@ -96,13 +96,13 @@ enum ConvertSheets {
         let parts = pages.map(ConvertLayout.parts)
         let numbers = ConvertNumbers.of(parts.joined().flatMap { p -> [String] in
             guard case .table(let rows) = p else { return [] }
-            return rows.flatMap { $0.map(text) }
+            return rows.flatMap { $0.map(ConvertLayout.text) }
         }, locale: locale)
         return parts.map { page in
             page.flatMap { p -> [[ConvertCell]] in
                 switch p {
                 case .lines(let rows): rows.map { r in [ConvertCell(text: r.pieces.map(\.text).joined(separator: "  "), bold: r.pieces.allSatisfy { $0.words.allSatisfy(\.bold) })] }
-                case .table(let rows): rows.map { r in r.map { c in numbers.cell(text(c), bold: !c.isEmpty && c.allSatisfy(\.bold)) } }
+                case .table(let rows): rows.map { r in r.map { c in numbers.cell(ConvertLayout.text(c), bold: !c.isEmpty && c.allSatisfy(\.bold)) } }
                 }
             }
         }
@@ -114,5 +114,4 @@ enum ConvertSheets {
         return pages.map { rows in rows.map { r in r.map { r.count > 1 ? numbers.cell($0) : ConvertCell(text: $0) } } }
     }
 
-    private static func text(_ words: [ConvertWord]) -> String { words.map(\.text).joined(separator: " ") }
 }

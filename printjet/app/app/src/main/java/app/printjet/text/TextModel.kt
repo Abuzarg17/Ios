@@ -323,7 +323,7 @@ class TextModel(app: Application) : AndroidViewModel(app), ToolModel {
             val before = doc?.let { DocText.layout(library, it) }.orEmpty().takeIf { it.size == made.pages }
             val job = currentCoroutineContext()
             val own = if (before != null && before.none { it == null }) emptyList()
-            else with(DocText) { OwnText.of(made.file) { job.ensureActive() }.map { p -> p?.takeIf { it.isEnough() } } }
+            else with(DocText) { OwnText.of(made.file) { job.ensureActive() }.map { p -> p?.takeIf { it.hasOwn() } } }
             List(made.pages) { before?.get(it) ?: own.getOrNull(it) }
         }
         read = known
@@ -341,15 +341,15 @@ class TextModel(app: Application) : AndroidViewModel(app), ToolModel {
 
     // Reading
 
-    /** Reads the pages that have no text yet. */
+    /** Reads the pages that have no text yet, and the pictures beside little text; not where that was corrected already. */
     fun readRest() {
-        val missing = read.indices.filter { read[it] == null }
+        val missing = read.indices.filter { i -> read[i].let { it == null || it.pictureRead == false && it == _pages.value.getOrNull(i) } }
         if (missing.isEmpty()) return
         if (languages.value.needsAi) wantAi(missing) else recognize(missing)
     }
 
-    /** The pages that are pictures of text. The others bring their text with them: nothing reads it better. */
-    fun pictures(): List<Int> = read.indices.filter { read[it]?.source != TextSource.SEEN }
+    /** The pages that are pictures of text, or have one. The others bring their text with them: nothing reads it better. */
+    fun pictures(): List<Int> = read.indices.filter { i -> read[i].let { it?.source != TextSource.SEEN || it.pictureRead != null } }
 
     /** Reads them again; what is there stays until its page is done. */
     fun readAgain() {
@@ -365,10 +365,11 @@ class TextModel(app: Application) : AndroidViewModel(app), ToolModel {
         val again = if (_work.value == null) emptyList() else pictures()
         if (again.isEmpty()) return
         if (new.needsAi) return wantAi(again)
-        // Read in the wrong language, it is of no use.
+        // Read in the wrong language, it is of no use. What a page brings itself is right.
         clearHistory()
-        read = read.mapIndexed { i, p -> p.takeIf { i !in again } }
-        show(_pages.value.mapIndexed { i, p -> p.takeIf { i !in again } })
+        val own = read.map { p -> p?.takeIf { it.source == TextSource.SEEN }?.copy(pictureRead = false) }
+        read = read.mapIndexed { i, p -> if (i in again) own[i] else p }
+        show(_pages.value.mapIndexed { i, p -> if (i in again) own[i] else p })
         recognize(again)
     }
 
@@ -449,8 +450,14 @@ class TextModel(app: Application) : AndroidViewModel(app), ToolModel {
     /** Page [n] was read: it takes the place of what was there. Its corrections go; those of other pages can still be undone. */
     private fun arrived(n: Int, page: TextPage, ai: Boolean) {
         if (n !in read.indices) return
-        // The AI looked at a page of a PDF: its own text is still what can be seen there.
-        val new = if (read[n]?.source == TextSource.SEEN) page.copy(source = TextSource.SEEN) else page
+        val own = read[n]?.takeIf { it.source == TextSource.SEEN }
+        val new = when {
+            own == null -> page
+            own.pictureRead != null && LittleText.isMore(LittleText.letters(page.text), LittleText.letters(own.text)) -> page
+            // The AI looked at a page of a PDF: its own text is still what can be seen there.
+            own.pictureRead == null || page.handwritten -> page.copy(source = TextSource.SEEN)
+            else -> own.copy(pictureRead = true)
+        }
         fun List<TextPage?>.withNew() = toMutableList().also { it[n] = new }
         read = read.withNew()
         set(_pages.value.withNew())

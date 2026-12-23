@@ -72,9 +72,10 @@ struct PagesOne: View {
     }
 
     private func pager(_ edit: PagesEdit) -> some View {
-        TabView(selection: $id) {
+        let at = edit.at(id) ?? 0
+        return TabView(selection: $id) {
             ForEach(Array(edit.pages.enumerated()), id: \.element.id) { i, page in
-                PagesLeaf(page: page, index: i, edit: edit, pictures: model.pictures, isShown: page.id == id).tag(page.id)
+                PagesLeaf(page: page, index: i, edit: edit, pictures: model.pictures, isShown: page.id == id, isNear: abs(i - at) <= 1).tag(page.id)
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
@@ -205,10 +206,11 @@ private struct PagesLeaf: View {
     var edit: PagesEdit
     var pictures: PagesPictures
     var isShown: Bool
+    var isNear: Bool
     @StateObject private var zoom = Zoom()
 
     var body: some View {
-        PagesDrawn(page: page, pictures: pictures, edge: 1600) { seen, picture in
+        PagesDrawn(page: page, pictures: pictures, edge: 1600, isNear: isNear) { seen, picture in
             let size = seen.shown
             if let picture {
                 // At rest the swipes are the pager's.

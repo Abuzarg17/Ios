@@ -19,7 +19,7 @@ enum PdfFile {
 
     /// [doc] object by object, for the tools that change pages. A PDF with a password, or a damaged one, is written anew for that.
     static func raw(_ doc: PDFDocument) throws -> PdfRaw {
-        if let file = doc.documentURL, !doc.isEncrypted, let pdf = try raw(file, pages: doc.pageCount) { return pdf }
+        if let pdf = try asItIs(doc) { return pdf }
         let folder = ToolFolder.new()
         // It is read as it is needed, which goes on after the file has gone from its folder.
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -27,6 +27,12 @@ enum PdfFile {
         try write(unlocked(doc), to: plain)
         guard let pdf = try raw(plain, pages: doc.pageCount) else { throw LibraryError("This PDF can't be changed. It may be damaged.") }
         return pdf
+    }
+
+    /// The same for a PDF that needn't be written anew; nil if it has to be, which leaves out what `unlocked` says.
+    static func asItIs(_ doc: PDFDocument) throws -> PdfRaw? {
+        guard let file = doc.documentURL, !doc.isEncrypted else { return nil }
+        return try raw(file, pages: doc.pageCount)
     }
 
     /// Whether all pages of [doc] have to be printed at their real size, like ID cards; no longer if pages have come or gone.
@@ -40,12 +46,12 @@ enum PdfFile {
         var isRealSize = false
     }
 
-    /// Nil if it can't be read like this, or has other pages than those the user sees.
+    /// Nil if it can't be read like this, has gone from its place, or has other pages than those the user sees.
     private static func raw(_ file: URL, pages: Int) throws -> PdfRaw? {
         do {
             let pdf = try PdfRaw(file)
             return pdf.pages().count == pages ? pdf : nil
-        } catch is OddPdf { return nil }
+        } catch { return nil }
     }
 
     /// Writes what a tool made, and opens it once more. If that fails, or is stopped, there is no file.

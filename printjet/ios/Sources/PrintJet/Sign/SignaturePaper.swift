@@ -42,7 +42,12 @@ final class SignatureTouches: UIGestureRecognizer {
         state = how
     }
 
-    override func reset() { (first, down) = (nil, []) }
+    /// Also when it is switched off in the middle of a stroke: no finger is lifted then as far as it knows.
+    override func reset() {
+        let wasDown = !down.isEmpty
+        (first, down) = (nil, [])
+        if wasDown { DispatchQueue.main.async { self.onUp(true) } }
+    }
 }
 
 /// SignatureTouches for a SwiftUI view, in the points of its frame.

@@ -25,7 +25,7 @@ final class ToolJob: ObservableObject {
             var stopped = false
             do { try await work() } catch is CancellationError { stopped = true } catch { problem = Self.sentence(error) }
             // Said by a notification if the user went elsewhere meanwhile.
-            if !stopped, Date().timeIntervalSince(began) > 3 { Reminders.shared.ended(FinishedWords.job(what, failed: problem != nil)) }
+            if !stopped, FinishedWords.matters(what), Date().timeIntervalSince(began) > 3 { Reminders.shared.ended(FinishedWords.job(what, failed: problem != nil)) }
             doing = nil
             progress = nil
         }
@@ -204,7 +204,7 @@ struct ToolFrame<Content: View>: View {
         // Something new, not made from a document that is there already.
         if !near, keeping.kind == .scans { for doc in docs { ScanInsights.shared.start(doc) } }
         onKept(docs)
-        if docs.count == 1 { nav.replace(with: .doc(docs[0].id)) } else { withAnimation { made = docs } }
+        if docs.count == 1 { nav.replace(with: .doc(docs[0].id), depth: depth) } else { withAnimation { made = docs } }
     }
 
     private func replace() {
@@ -217,7 +217,7 @@ struct ToolFrame<Content: View>: View {
             try? FileManager.default.removeItem(at: file)
             job.saved = true
             onKept([new])
-            if !nav.back(to: .doc(new.id)) { nav.replace(with: .doc(new.id)) }
+            if !nav.back(to: .doc(new.id), depth: depth) { nav.replace(with: .doc(new.id), depth: depth) }
         }
     }
 
@@ -235,6 +235,8 @@ struct MadeFiles: Identifiable {
 /// The iPhone's own screen for saving files somewhere in the Files app.
 struct FileSaver: UIViewControllerRepresentable {
     var files: [URL]
+    /// Of the documents they were made from, if that is known, for the pages saved.
+    var pages = 0
     var onSaved: () -> Void = {}
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
@@ -245,7 +247,11 @@ struct FileSaver: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
 
-    func makeCoordinator() -> Coordinator { Coordinator(onSaved) }
+    func makeCoordinator() -> Coordinator { Coordinator {
+            Eco.shared.left(files, pages: pages)
+            onSaved()
+        }
+    }
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
         let onSaved: () -> Void

@@ -48,8 +48,8 @@ struct ShareView: View {
         }
         .navigationTitle("Share")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $sharing) { ShareOut(files: $0.urls, subject: rules.subject(o)) { model.shared() }.ignoresSafeArea().presentationDetents([.medium, .large]) }
-        .sheet(item: $saving) { FileSaver(files: $0.urls) { model.shared() }.ignoresSafeArea() }
+        .sheet(item: $sharing) { ShareOut(files: $0.urls, subject: rules.subject(o), pages: rules.paper) { model.shared() }.ignoresSafeArea().presentationDetents([.medium, .large]) }
+        .sheet(item: $saving) { FileSaver(files: $0.urls, pages: rules.paper) { model.shared() }.ignoresSafeArea() }
     }
 
     private func make(_ then: @escaping @MainActor ([URL]) -> Void) {

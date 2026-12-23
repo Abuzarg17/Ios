@@ -18,7 +18,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** Whether the page is a picture of text, so that the kind of writing matters. Null: it couldn't be read. */
-internal fun TextPage?.isFromPicture(): Boolean = this == null || source != TextSource.SEEN || with(DocText) { !isEnough() }
+internal fun TextPage?.isFromPicture(): Boolean = this == null || source != TextSource.SEEN || pictureRead != null || with(DocText) { !isEnough() }
 
 /** The text of the pages of [reading], kept with [doc] (if there is one) page by page. */
 internal class PageTexts(private val context: Context, private val reading: Reading, private val doc: Doc?) {
@@ -66,13 +66,14 @@ internal class PageTexts(private val context: Context, private val reading: Read
                 ensureActive()
                 onPage(i, which.size)
                 pages[n] = try {
-                    reader.read(try { pictures.fit(n, DocText.EDGE) } catch (e: OutOfMemoryError) { pictures.fit(n, DocText.EDGE / 2) })
+                    val found = reader.read(try { pictures.fit(n, DocText.EDGE) } catch (e: OutOfMemoryError) { pictures.fit(n, DocText.EDGE / 2) })
+                    with(DocText) { own[n]?.takeIf { it.source == TextSource.SEEN }.orRead(found) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     Log.w("PrintJet", "page ${n + 1} not read", e)
                     failed++
-                    null
+                    own[n]?.takeIf { it.pictureRead == false }
                 }
             }
         }

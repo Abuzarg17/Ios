@@ -19,7 +19,9 @@ extension PdfRaw {
             guard let own = box(placed.dict["BBox"]) else { throw OddPdf() }
             let n = pages[stamp.page].number, shown = place(self[n].dict).shown, size = stamp.size(on: CGSize(width: shown.width, height: shown.height))
             placed.dict["Matrix"] = PdfMatrix.placed(own, PdfSize(width: size.width, height: size.height), x: stamp.x * shown.width, y: (1 - stamp.y) * shown.height, angle: stamp.angle).object
-            draw(add(placed), over: n)
+            let drawn = add(placed)
+            draw(drawn, over: n)
+            lift(drawn, over: n)
         }
     }
 

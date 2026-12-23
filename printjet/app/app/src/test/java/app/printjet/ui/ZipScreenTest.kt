@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import app.printjet.convert.Format
 import app.printjet.convert.NoTextException
+import app.printjet.docscan.TextReader
 import app.printjet.files.Doc
 import app.printjet.files.ItemLock
 import app.printjet.files.Kind
@@ -27,9 +28,12 @@ import app.printjet.files.Library
 import app.printjet.pdftools.PdfPictures
 import app.printjet.pdftools.PdfTools
 import app.printjet.scan.PageStore
+import app.printjet.scan.PageText
+import app.printjet.scan.TextLine
 import app.printjet.screenRule
 import app.printjet.share.FakeShareTools
 import app.printjet.shot
+import app.printjet.text.DocText
 import app.printjet.until
 import app.printjet.zip.Packed
 import app.printjet.zip.Space
@@ -84,6 +88,7 @@ class ZipScreenTest {
     @After
     fun tearDown() {
         Space.free = { it.usableSpace }
+        DocText.reader = TextReader.MlKit
     }
 
     private fun show(dark: Boolean = false) = rule.setContent {
@@ -204,6 +209,21 @@ class ZipScreenTest {
         rule.onNodeWithText("Show ZIP").performClick()
         untilDone()
         assertEquals(setOf("House/Letter.txt", "House/Photo.pdf", "House/Cat.pdf"), entries(library.tree[shown.single()]!!).toSet())
+    }
+
+    @Test
+    fun aPageThatCouldntBeReadIsNamed() {
+        val texts = mutableListOf(listOf("Page one"), emptyList())
+        DocText.reader = TextReader { b, _ -> PageText(b.width, b.height, texts.removeAt(0).ifEmpty { error("not there yet") }.map { TextLine(it, 10f, 10f, 200f, 30f) }) }
+        val house = folder("House")
+        add(pdf("Scan"), house.id)
+        show()
+        open(house)
+        rule.until { model.formats.value.isNotEmpty() && model.work.value == null }
+        rule.onNodeWithText("Text").performClick()
+        rule.onNodeWithText("Create ZIP").performClick()
+        rule.until { model.done.value != null }
+        assertEquals("“Scan”: Page 2 couldn't be read and is missing.", model.done.value!!.note)
     }
 
     /** A PDF of one page that names Adobe's security for certificates. */

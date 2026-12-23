@@ -478,9 +478,13 @@ extension ScanPaperSize {
 /// The system share sheet.
 struct ScanShareSheet: UIViewControllerRepresentable {
     var items: [Any]
+    /// Counts as pages that needed no paper (Eco/); not a certificate or a signature.
+    var paper = true
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        sheet.completionWithItemsHandler = { [items, paper] activity, done, _, _ in if paper { Eco.shared.shared(activity, done, items) } }
+        return sheet
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}

@@ -157,7 +157,8 @@ final class ReceiptModel: ObservableObject {
         }.value
         let folder = try Library.shared.place(for: .receipts)
         doc = try Library.shared.change { try $0.add([NewDoc(made, name: name, side: side, take: true)], to: folder, from: from) }.first
-        if let doc { ScanInsights.shared.start(doc) }
+        // A file from elsewhere has its name already, and pages of My files are no new scan.
+        if let doc, given == nil, from.isEmpty { ScanInsights.shared.start(doc) }
         isUnsaved = false
         try? FileManager.default.removeItem(at: made.deletingLastPathComponent())
     }

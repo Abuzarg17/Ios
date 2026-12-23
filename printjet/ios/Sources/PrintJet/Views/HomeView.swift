@@ -11,12 +11,13 @@ struct HomeView: View {
     @State private var photoItems: [PhotosPickerItem] = []
     /// The file picker for something to print: anything, or Word files only (Word to PDF).
     @State private var printing: PrintSource?
+    /// What the menu of a document asks.
+    @State private var asking: FileQuestion?
     @State private var showHelp = false
     @State private var loadingPhotos = false
     /// The photo library, opened by the "Print photos" intent.
     @State private var pickingPhotos = false
     @State private var adding: PickSource?
-    @AppStorage("homeFilesTip") private var filesTip = true
     /// Narrowest tile; grows with the text size, so big text gets one tile per row.
     @ScaledMetric(relativeTo: .headline) private var tileWidth: CGFloat = 160
 
@@ -32,7 +33,7 @@ struct HomeView: View {
 
     var body: some View {
         ToolStack(nav: nav) {
-            ScrollView {
+            ScrollViewReader { list in ScrollView {
                 VStack(spacing: 12) {
                     SideTwoCard()
                     PrinterCard { tab = .printers }
@@ -118,17 +119,24 @@ struct HomeView: View {
                 }
                 .padding(16)
             }
+            // Sample screen `home-files`: the part with My files.
+            .task {
+                guard DemoMode.screen == "home-files", (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+                list.scrollTo("home-files", anchor: .top)
+            } }
             .background(Color.page)
             .navigationTitle("PrintJet")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) { EcoLeaf { nav.open(.eco) } }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { nav.open(.allTools(ToolSection.here.first ?? .scan)) } label: { Label("All tools", systemImage: "square.grid.2x2") }
+                    Button { nav.open(.allTools(LastSection.now)) } label: { Label("All tools", systemImage: "square.grid.2x2") }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         if ScanSession.cameraAvailable { Button { nav.open(.docScan) } label: { Label("Scan document", systemImage: "doc.viewfinder") } }
                         Button { adding = .files } label: { Label("Files", systemImage: "doc") }
                         Button { adding = .photos } label: { Label("Photos", systemImage: "photo.on.rectangle") }
+                        Button { showHelp = true } label: { Label("From other apps", systemImage: "square.and.arrow.down.on.square") }
                     } label: {
                         Image(systemName: "plus")
                     }
@@ -138,6 +146,7 @@ struct HomeView: View {
             .overlay {
                 if loadingPhotos { ProgressView().controlSize(.large) }
             }
+            .fileQuestions($asking)
             .picksFiles($adding, kinds: Set(DocKind.allCases), many: true) { files in
                 tab = .files
                 FileImports.shared.start(files, to: nil)
@@ -154,19 +163,27 @@ struct HomeView: View {
             }
         }
         .printImporter($printing)
+        .ecoNews(free: isQuiet)
         .sheet(isPresented: $showHelp) { OtherAppsHelp() }
         .photosPicker(isPresented: $pickingPhotos, selection: $photoItems, maxSelectionCount: 20, matching: .images)
         .intentRoutes(photos: $pickingPhotos, passport: shows(.passportPhoto), scan: shows(.docScan),
                       documents: Binding(get: { printing != nil }, set: { printing = $0 ? .any : nil }), printerScan: shows(.printerScan))
     }
 
+    /// Home in front, and nothing to print or on its way to the printer.
+    private var isQuiet: Bool {
+        guard tab == .home, nav.path.isEmpty, state.route == nil, !loadingPhotos, !pickingPhotos, !showHelp else { return false }
+        guard printing == nil, adding == nil, asking == nil else { return false }
+        return state.document == nil && state.pendingBacks == nil && state.job == nil
+    }
+
     // MARK: - My files
 
     @ViewBuilder
     private var documents: some View {
-        let recent = Array(library.tree.recent().prefix(6))
+        let recent = Array(library.tree.recent().prefix(10))
         HStack {
-            SectionTitle(text: "Your documents")
+            SectionTitle(text: "Your documents").id("home-files")
             if !recent.isEmpty { Button("See all") { tab = .files }.font(.subheadline.weight(.semibold)).padding(.top, 8).accessibilityLabel("See all documents") }
         }
         Button { nav.open(.search) } label: {
@@ -180,31 +197,23 @@ struct HomeView: View {
             .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
-        if recent.isEmpty {
-            if filesTip {
-                Card {
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: "info.circle").foregroundStyle(Color.brand)
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("The + button adds scans and files to My files. What the tools make is kept there too.").font(.subheadline)
-                            Button("Close") { withAnimation { filesTip = false } }.font(.subheadline.weight(.semibold))
-                        }
-                    }
-                    .padding(14)
-                }
-            }
-        } else {
+        HintLine("homeFilesTip", "The + button adds scans and files to My files. The search also finds words inside them.")
+        if !recent.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(recent) { doc in
-                        Button { nav.open(.doc(doc.id)) } label: {
-                            VStack(spacing: 6) {
-                                DocThumbnail(doc: doc, width: 84)
-                                Text(doc.name).font(.caption.weight(.medium)).lineLimit(2).multilineTextAlignment(.center).frame(width: 92)
+                        VStack(spacing: 0) {
+                            Button { nav.open(.doc(doc.id)) } label: {
+                                VStack(spacing: 6) {
+                                    DocThumbnail(doc: doc, width: 84)
+                                    Text(doc.name).font(.caption.weight(.medium)).lineLimit(2).multilineTextAlignment(.center).frame(width: 92)
+                                }
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(doc.name), \(doc.detail)")
+                            Menu { DocMenu(doc: doc, asking: $asking) } label: { Image(systemName: "ellipsis").foregroundStyle(.secondary).frame(width: 60, height: 44).contentShape(Rectangle()) }
+                                .accessibilityLabel("More for \(doc.name)")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(doc.name), \(doc.detail)")
                     }
                 }
             }

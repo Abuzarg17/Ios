@@ -21,6 +21,7 @@ import app.printjet.scan.PdfWriter
 import app.printjet.scan.JpegInfo
 import app.printjet.scan.TextLine
 import app.printjet.text.DocText
+import app.printjet.text.LittleTextTest
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
@@ -272,6 +273,54 @@ class ConvertersTest {
         val e = assertThrows(IllegalStateException::class.java) { convert(scan(picture()), Format.TEXT) }
         assertTrue(e.message!!.startsWith("The text couldn't be read."))
         assertEquals("nothing half-made", 1, out.list()!!.size)
+    }
+
+    @Test
+    fun aPageThatCantBeReadIsNamed() {
+        fun notes(to: Format, files: List<File>): List<String> = ArrayList<String>().also { n -> runBlocking { Converters.convert(app, files, to, out, "Report", onNotes = { n += it }) } }
+        for (to in listOf(Format.TEXT, Format.WORD, Format.EXCEL)) {
+            found = mutableListOf(listOf("Page 1"), emptyList(), listOf("Page 3"))
+            assertEquals(listOf("Page 2 couldn't be read and is missing."), notes(to, listOf(scan(picture(), picture("b.jpg"), picture("c.jpg")))))
+        }
+        found = mutableListOf(emptyList(), listOf("Two"), emptyList(), emptyList(), listOf("Five"))
+        assertEquals("over all files", listOf("Pages 1, 3 and 4 couldn't be read and are missing."), notes(Format.TEXT, listOf(scan(picture(), picture("b.jpg"), picture("c.jpg")), picture("d.jpg"), picture("e.jpg"))))
+        found = mutableListOf(listOf("All of it"))
+        assertEquals(emptyList<String>(), notes(Format.TEXT, listOf(picture())))
+    }
+
+    @Test
+    fun aScanWithAPrintedLineIsReadAndATitlePageKeepsItsWords() {
+        val scan = LittleTextTest.scan(File(tmp.root, "scan.pdf"), LittleTextTest.LINE)
+        val title = LittleTextTest.scan(File(tmp.root, "title.pdf"), LittleTextTest.TITLE)
+        found = mutableListOf(LittleTextTest.LETTER)
+        assertEquals(LittleTextTest.LETTER.joinToString("\n", postfix = "\n"), convert(scan, Format.TEXT).single().readText())
+        assertTrue("summer fair" in part(convert(scan, Format.WORD).single(), "word/document.xml"))
+        found = mutableListOf(listOf("EXIT"))
+        assertEquals(LittleTextTest.TITLE + "\n", convert(title, Format.TEXT).single().readText())
+        assertEquals(3, read)
+
+        // The reader isn't there yet: the line alone, but not without a word.
+        found = mutableListOf(emptyList())
+        val notes = ArrayList<String>()
+        val text = runBlocking { Converters.convert(app, listOf(scan), Format.TEXT, out, "Report", onNotes = { notes += it }) }.single().readText()
+        assertEquals(LittleTextTest.LINE + "\n", text)
+        assertEquals(listOf("The picture on page 1 couldn't be read, so text may be missing there."), notes)
+    }
+
+    @Test
+    fun whatIsKnownOfAScanWithAPrintedLineCounts() = runBlocking {
+        val library = Library.of(app)
+        val scan = library.add(LittleTextTest.scan(File(tmp.root, "scan.pdf"), LittleTextTest.LINE))
+        DocText.keep(library, scan, listOf(LittleTextTest.LETTER.joinToString("\n").replace("Carter", "Cartwright")))
+        assertTrue("Ms Cartwright," in Converters.convert(app, library.fileOf(scan), Format.TEXT, out).single().readText())
+        val title = library.add(LittleTextTest.scan(File(tmp.root, "title.pdf"), LittleTextTest.TITLE))
+        DocText.keep(library, title, listOf(LittleTextTest.TITLE))
+        assertEquals(LittleTextTest.TITLE + "\n", Converters.convert(app, library.fileOf(title), Format.TEXT, out).single().readText())
+        assertEquals("both were read before", 0, read)
+        found = mutableListOf(emptyList())
+        val notes = ArrayList<String>()
+        val word = Converters.convert(app, listOf(library.fileOf(scan)), Format.WORD, out, "Report", onNotes = { notes += it }).single()
+        assertTrue("known, only without its places", "Cartwright" in part(word, "word/document.xml") && notes.isEmpty())
     }
 
     @Test

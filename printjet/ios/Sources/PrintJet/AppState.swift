@@ -28,13 +28,13 @@ final class AppState: ObservableObject {
     @Published var options = PrintOptions() {
         didSet { if restoreOptions == nil { save(options, "options") } }
     }
-    @Published var document: PrintDocument?
+    @Published var document: PrintDocument? { didSet { if document != nil { StartScreen.isTaken = true } } }
     /// The running job; every change also goes to the Live Activity.
     @Published var job: JobStage? { didSet { syncActivity() } }
     @Published private(set) var history: [HistoryEntry] = []
     @Published var openError: String?
     /// A screen Siri, Shortcuts or the Action button asked for (Intents/IntentRouting.swift).
-    @Published var route: AppRoute?
+    @Published var route: AppRoute? { didSet { if route != nil { StartScreen.isTaken = true } } }
 
     private let defaults = UserDefaults.standard
     private lazy var discovery = PrinterDiscovery(

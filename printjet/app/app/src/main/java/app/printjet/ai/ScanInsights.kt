@@ -18,6 +18,7 @@ import app.printjet.files.Library
 import app.printjet.docscan.OcrScript
 import app.printjet.text.DocText
 import app.printjet.text.TextPage
+import java.text.Normalizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -52,8 +53,11 @@ class ScanInsights(context: Context, params: WorkerParameters) : CoroutineWorker
     private suspend fun look(): Result {
         val doc = toName() ?: toDate() ?: return Result.success()
         return try {
-            val text = beginning(doc)
-            if (text.none(Char::isLetterOrDigit) || isIdentity(text)) return Result.success()
+            // Of a passport the lines for machines may stand behind what would be sent.
+            val read = beginning(doc)
+            if (isIdentity(read)) return Result.success()
+            val text = read.take(MOST)
+            if (text.none(Char::isLetterOrDigit)) return Result.success()
             toName()?.let { SmartNames.name(library, it, text) }
             SmartNames.end(id)
             toDate()?.let { DocDates.find(library, it, text) }
@@ -70,17 +74,26 @@ class ScanInsights(context: Context, params: WorkerParameters) : CoroutineWorker
         }
     }
 
-    /** As many pages as it takes for [MOST] letters; none is read twice. */
+    /** The first pages, whole, as many as it takes for [MOST] letters; none is read twice. */
     private suspend fun beginning(doc: Doc): String {
-        DocText.known(library, doc)?.let { return it.joinToString("\n").trim().take(MOST) }
+        DocText.known(library, doc)?.let { return first(it) }
         var most = 1
         var read = emptyList<TextPage?>()
         while (true) {
             read = DocText.pages(applicationContext, library.fileOf(library.tree[id] ?: doc), OcrScript.wanted(applicationContext), most, read)
-            val text = read.joinToString("\n") { it?.text.orEmpty() }.trim()
-            if (text.length >= MOST || most >= doc.pages) return text.take(MOST)
+            val text = first(read.map { it?.text.orEmpty() })
+            if (text.length >= MOST || most >= doc.pages) return text
             most *= 2
         }
+    }
+
+    private fun first(pages: List<String>): String {
+        val text = StringBuilder()
+        for (page in pages) {
+            if (text.trim().length >= MOST) break
+            text.append(page).append('\n')
+        }
+        return text.trim().toString()
     }
 
     companion object {
@@ -117,13 +130,36 @@ class ScanInsights(context: Context, params: WorkerParameters) : CoroutineWorker
          * A passport, ID card or driving licence: nothing of it is sent. Known by the lines for
          * machines at its foot, or by its title among the first words.
          */
-        internal fun isIdentity(text: String): Boolean =
-            text.lines().any { l -> l.replace(" ", "").let { it.length >= 28 && "<<" in it && it.all { c -> c in 'A'..'Z' || c in '0'..'9' || c == '<' } } } ||
-                IDENTITY.containsMatchIn(text.take(200))
+        internal fun isIdentity(text: String): Boolean {
+            val first = Normalizer.normalize(text.take(400), Normalizer.Form.NFC).take(200)
+            return text.lines().any(::isForMachines) || TITLES.containsMatchIn(first) || first.lines().any { OTHER_TITLES.matches(it.trim()) }
+        }
 
-        private val IDENTITY = Regex(
-            "\\b(passport|passeport|reisepass|pasaporte|passaporto|identity card|personalausweis|carte nationale d.identit|driving licen[cs]e|driver.?s licen[cs]e|f\u00FChrerschein|aadhaar)",
+        /** "P<UTOERIKSSON<<ANNA<MARIA<<<<", also if only a piece of it was read, or some letters wrongly. */
+        private fun isForMachines(line: String): Boolean {
+            val l = line.filterNot(Char::isWhitespace).replace("\u00AB", "<<").replace('\u2039', '<')
+            val clean = l.all { it in 'A'..'Z' || it in '0'..'9' || it == '<' }
+            return clean && (l.length >= 28 && "<<" in l || CODE.containsMatchIn(l)) || l.count { it == '<' } >= 6 && '>' !in l
+        }
+
+        /** The kind of paper and its country begin the first of these lines. */
+        private val CODE = Regex("^[ACIPV][A-Z0-9]?<[A-Z0-9<]{8}")
+
+        private val TITLES = Regex(
+            listOf(
+                "passport", "passeport", "reisepass", "pasaporte", "passaporto", "passaporte", "paspoort",
+                "(identi(ty|fication)|(national|resident)\\s*id)\\s*card", "emirates\\s*id", "personalausweis", "identit(\u00E4|ae)tskarte", "identiteitskaart", "carte\\s*(nationale\\s*)?d.{1,2}identit",
+                "carta\\s*d.{1,2}identit", "carteira\\s*de\\s*identidade", "cart.o\\s*de\\s*cidad", "(documento|carn(e|\u00E9))\\s*(nacional\\s*)?de\\s*identidad", "aadhaar",
+                "driv(ing|er)(.?s)?\\s*licen[cs]e", "f(\u00FC|ue)hrerschein", "permis\\s*de\\s*conduire", "patente\\s*di\\s*guida", "(permiso|licencia)\\s*de\\s*conduc", "rijbewijs",
+                "carta\\s*de\\s*condu", "carteira\\s*nacional\\s*de\\s*habilita", "residen(ce|t)\\s*permit", "permanent\\s*resident", "aufenthaltstitel", "titre\\s*de\\s*s(e|\u00E9)jour", "permesso\\s*di\\s*soggiorno", "permiso\\s*de\\s*residencia", "verblijfstitel"
+            ).joinToString("|", "\\b(", ")"),
             RegexOption.IGNORE_CASE
+        )
+
+        /** In the other scripts that the phone reads: a line with little else. These words have no gaps around them that would tell a title from a sentence. */
+        private val OTHER_TITLES = Regex(
+            ".{0,12}(\u62A4\u7167|\u8B77\u7167|\u8EAB\u4EFD\u8BC1|\u8EAB\u4EFD\u8B49|\u516C\u6C11\u8EAB\u4EFD\u53F7\u7801|\u9A7E\u9A76\u8BC1|\u99D5\u99DB\u57F7\u7167|\u65C5\u5238|\u904B\u8EE2\u514D\u8A31\u8A3C|\u5728\u7559\u30AB\u30FC\u30C9|" +
+                "\uC5EC\uAD8C|\uC8FC\uBBFC\uB4F1\uB85D\uC99D|\uC6B4\uC804\uBA74\uD5C8\uC99D|\u092A\u093E\u0938\u092A\u094B\u0930\u094D\u091F|\u0906\u0927\u093E\u0930).{0,20}"
         )
     }
 }

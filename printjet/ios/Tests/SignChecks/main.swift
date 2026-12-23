@@ -495,6 +495,54 @@ do {
         let state = marked[marked[marked[n].dict["Resources"]!].dict["ExtGState"]!].dict["F"].map { marked[$0].dict }
         same("see-through", state?["ca"]?.number, 0.25)
     }
+    // A page whose own drawing leaves states open, or closes one too many.
+    for draws in ["0.5 0 0 0.5 0 0 cm q 0 0 9 9 re f", "q Q 0.5 0 0 0.5 0 0 cm Q 0 0 9 9 re f", "q BI /W 1 ID Q q EIQ Q EI 0 0 9 9 re f", "(Q \\) Q) Tj /Q gs %Q\nq 0 0 9 9 re f"] {
+        let odd = bound(document([(PdfBox(x0: 0, y0: 0, x1: 595, y1: 842), 0)], draws)), n = odd.pages()[0].number
+        check("it is odd: \(draws)", PdfReader.even(Data(draws.utf8)) != nil)
+        odd.draw(try! odd.drawing(of: letter), over: n)
+        let text = odd.content(odd[n].dict)!, mark = text.range(of: Data("/PJMark".utf8))!
+        check("nothing stays open or is closed twice after \(draws)", PdfReader.even(text) == nil)
+        check("the signature has only its own state after \(draws)", PdfReader.even(text[..<mark.lowerBound] + Data(" Q".utf8)) == nil)
+    }
+    // Fields and notes lie over what a page draws.
+    for (box, turn) in sheets {
+        let form = bound(document([(box, turn)])), n = form.pages()[0].number, shown = form.place(form[n].dict).shown, size = CGSize(width: shown.width, height: shown.height)
+        let middle = form.place(form[n].dict).fromShown(shown.width / 2, shown.height / 2)
+        func note(_ kind: String, _ x: Double, _ y: Double, flags: Int = 4) -> PdfObject {
+            .ref(form.add(PdfEntry(object: .dict(["Type": .name("Annot"), "Subtype": .name(kind), "F": .int(flags), "Rect": PdfBox(x0: x - 5, y0: y - 5, x1: x + 5, y1: y + 5).object]))))
+        }
+        func notes() -> [PdfObject] { form[form[n].dict["Annots"] ?? .null].object.array ?? [] }
+        var one = SignatureStamps()
+        _ = one.place(Signature(file: URL(fileURLWithPath: "/x.png"), color: Argb(0xFF11_1111), width: 400, height: 100), page: 0, at: CGPoint(x: size.width / 2, y: size.height / 2), on: size)
+        form[n].dict["Annots"] = .array([note("Link", middle.x, middle.y), note("Widget", middle.x, middle.y, flags: 2), note("Widget", box.x0 + 6, box.y0 + 6)])
+        try! form.sign(one.all) { _ in letter }
+        same("no field under it at \(turn)", notes().count, 3)
+        form[n].dict["Annots"] = .array([note("Widget", middle.x, middle.y)])
+        try! form.sign(one.all) { _ in letter }
+        same("over a field at \(turn)", notes().count, 2)
+        guard let last = notes().last, let rect = form.box(form[last].dict["Rect"]) else { continue }
+        check("in the same place at \(turn)", abs((rect.x0 + rect.x1) / 2 - middle.x) < 0.1 && abs((rect.y0 + rect.y1) / 2 - middle.y) < 0.1)
+        let own = one.all[0].size(on: size), wide = turn % 180 == 0 ? own : CGSize(width: own.height, height: own.width)
+        check("and as large", abs(rect.width - wide.width) < 0.1 && abs(rect.height - wide.height) < 0.1)
+    }
+    // Small words on huge paper.
+    var small = WatermarkLook()
+    (small.text, small.size, small.spacing) = ("secret", 12, 5)
+    same("A4 as before", small.places(595, 842, word: PdfSize(width: 30, height: 14)).count, 720)
+    let huge = small.places(1e7, 1e7, word: PdfSize(width: 3, height: 14)).count
+    check("not without end: \(huge)", huge > 1000 && huge < 6000)
+    small.pages = [1]
+    let habit = WatermarkLook(note: small.habit)
+    check("the text isn't kept", !small.habit.contains("secret") && habit?.size == 12 && habit?.pages == nil)
+    // What is asked before a copy takes the place of its document.
+    check("nothing to ask", SignatureLoss.words(scanned: false, signed: false, limited: false, attached: false) == nil)
+    let all4 = SignatureLoss.words(scanned: true, signed: true, limited: true, attached: true) ?? ""
+    check("all of it is said", ["scan", "digital signature", "password", "attached"].allSatisfy(all4.contains))
+    var there = s.all[0]
+    (there.x, there.y) = (0.9, 0.9)
+    same("where it is", there.whereabouts, "lower right")
+    (there.x, there.y) = (0.5, 0.5)
+    same("in the middle", there.whereabouts, "middle")
     // For other programs to open.
     if let shots = ProcessInfo.processInfo.environment["PRINTJET_SHOTS"] {
         let folder = URL(fileURLWithPath: shots)

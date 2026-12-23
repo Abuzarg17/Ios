@@ -57,6 +57,12 @@ private struct PagesWork: View {
             guard model.edit != nil else { return }
             // The alert that asked for the password goes first.
             if files.hadPassword { try? await Task.sleep(for: .milliseconds(400)) }
+            // The page that was being read.
+            if start.page > 0, model.pages.indices.contains(start.page) {
+                let id = model.pages[start.page].id
+                (top, model.look) = (id, id)
+            }
+            start.page = 0
             open(start.part)
             start.part = nil
         }
@@ -108,20 +114,23 @@ private struct PagesWork: View {
     private func frame(_ edit: PagesEdit) -> some View {
         let count = edit.pages.count, chosen = model.ticked.count, own = model.own
         return ToolFrame(
-            job: job, keeping: Keeping(from: model.sources, replaces: own, lost: lost(own), pages: { model.order }), ready: !isDragging,
-            summary: chosen == 0 ? PagesModel.count(count) : "\(chosen) chosen",
-            detail: files.hadPassword ? "A new file has no password" : model.isChanged && !job.saved ? "Not saved yet" : model.name,
+            job: job, keeping: Keeping(from: model.sources, replaces: own, lost: own == nil ? nil : model.losses.asked, pages: { model.order }), ready: !isDragging,
+            summary: PagesModel.count(count),
+            detail: files.hadPassword ? "A new file has no password" : model.losses.isSigned ? "A copy has no digital signature" : model.isChanged && !job.saved ? "Not saved yet" : model.name,
             doing: "Writing the PDF", make: { try await model.make() }, onKept: model.isKept
         ) {
             VStack(spacing: 0) {
                 if !model.hintSeen && count > 1 { hint }
-                PagesGrid(model: model, isDragging: $isDragging, top: $top) { show(.one, $0) }
+                PagesGrid(model: model, isDragging: $isDragging, top: $top) { page in
+                    // The buttons are off while a file is written, but VoiceOver's actions aren't.
+                    if !job.isBusy { show(.one, page) }
+                }
                     .overlay(alignment: .bottom) { PagesNoticeBar(model: model) }
                 Divider()
                 actions(edit).disabled(isDragging)
             }
         }
-        .navigationTitle("Pages")
+        .navigationTitle(chosen == 0 ? "Pages" : "\(chosen) chosen")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -133,7 +142,7 @@ private struct PagesWork: View {
                 .disabled(job.isBusy || isDragging)
             }
         }
-        .asksBeforeLeaving(model.isChanged && !job.saved, title: "Leave without saving?", message: model.isComing ? "The new pages are still being added." : "The changes to these pages are lost. The document stays as it is.")
+        .asksBeforeLeaving(model.isComing || model.isChanged && !job.saved, title: "Leave without saving?", message: model.isComing ? "The new pages are still being added." : "The changes to these pages are lost. The document stays as it is.")
         .asks($model.question)
         .sensoryFeedback(.selection, trigger: model.ticked)
         .sheet(item: $ask, onDismiss: {
@@ -141,6 +150,8 @@ private struct PagesWork: View {
             then = nil
         }) { sheet($0, edit).themedPresentation() }
         .sheet(item: $sharing) { ScanShareSheet(items: $0.urls).ignoresSafeArea().presentationDetents([.medium, .large]) }
+        // What was offered on that screen was for the page that showed there.
+        .onChange(of: screen == nil) { if screen == nil, model.notice?.stays == true { model.notice = nil } }
         .fullScreenCover(item: $screen, onDismiss: { if model.isGone { leave() } else { model.look = one } }) { screen in
             Group {
                 switch screen {
@@ -151,14 +162,6 @@ private struct PagesWork: View {
             }
             .themedPresentation()
         }
-    }
-
-    /// What goes with the old file when the new one takes its place.
-    private func lost(_ own: Doc?) -> String? {
-        var said: [String] = []
-        if own?.scanned == true { said.append("With these changes it becomes an ordinary PDF: its pages can't be cropped or filtered as a scan any more. To keep the scan, save as a new file.") }
-        if files.files.first?.doc.isEncrypted == true { said.append("The new file opens without a password.") }
-        return said.isEmpty ? nil : said.joined(separator: " ")
     }
 
     private var hint: some View {
@@ -190,7 +193,7 @@ private struct PagesWork: View {
                 Menu {
                     // It stays open: One place later is often tapped several times.
                     ForEach(PagesOrder.allCases) { way in Button { way.move(chosen, in: model) } label: { Label(way.title, systemImage: way.symbol) }.menuActionDismissBehavior(way == .first || way == .last ? .automatic : .disabled) }
-                } label: { BarLabel(title: "Order", symbol: "arrow.up.arrow.down").frame(width: 76) }
+                } label: { PagesLabel(title: "Order", symbol: "arrow.up.arrow.down") }
                 PagesButton("Duplicate", "plus.square.on.square") { model.duplicate(chosen) }
                 PagesButton("Share", "square.and.arrow.up") { share(chosen) }
                 PagesButton("Move to", "folder") { ask = .send(move: true) }

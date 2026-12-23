@@ -9,6 +9,7 @@ enum RemindTrials {
     static let all: [(String, @MainActor () async throws -> Void)] = [
         ("reminders ring at their time", times),
         ("the beginning of a scan is read, and no more", beginning),
+        ("the certificate of the paper saved", certificate),
     ]
 
     private static func times() async throws {
@@ -18,6 +19,16 @@ enum RemindTrials {
             guard let rings = (request.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate() else { throw Wrong(description: "in \(days) days: never") }
             if abs(rings.timeIntervalSince(at)) >= 1 { throw Wrong(description: "in \(days) days: \(rings), not \(at)") }
             if Reminders.note(request) != note { throw Wrong(description: "read back as \(String(describing: Reminders.note(request)))") }
+        }
+    }
+
+    private static func certificate() async throws {
+        for dark in [false, true] {
+            guard let picture = EcoCertificate(pages: 1234, level: .youngTree, dark: dark).picture(), let cg = picture.cgImage else { throw Wrong(description: "no picture") }
+            if cg.width != 1080 || cg.height != 1350 { throw Wrong(description: "\(cg.width) × \(cg.height)") }
+            let file = try EcoCertificate.file(picture)
+            defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+            guard UIImage(contentsOfFile: file.path) != nil else { throw Wrong(description: "its file can't be read") }
         }
     }
 

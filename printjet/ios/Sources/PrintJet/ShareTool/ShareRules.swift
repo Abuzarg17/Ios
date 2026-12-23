@@ -30,6 +30,9 @@ struct ShareOptions: Equatable {
 
 /// What can be done with [items], and what the choices mean for each other. [folder]: the one folder of My files they were chosen by.
 struct ShareRules {
+    /// Of all files that are shared, as far as it is known.
+    var paper: Int { items.reduce(0) { $0 + EcoPages.of($1.kind, pdf: $1.pages) } }
+
     var items: [ShareItem]
     var folder: String?
 

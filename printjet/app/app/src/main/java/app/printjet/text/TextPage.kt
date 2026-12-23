@@ -28,8 +28,11 @@ data class TextPiece(override val id: Int, override val box: Box, val text: Stri
     override val plain get() = text
 }
 
-/** What one page says. [sure] is how well it was read, 0 to 1. */
-data class TextPage(val parts: List<TextPart>, val source: TextSource, val sure: Float = 1f) {
+/**
+ * What one page says. [sure] is how well it was read, 0 to 1. [pictureRead]: the page has only
+ * little text of its own beside a large picture (LittleText), and whether that was read; null for others.
+ */
+data class TextPage(val parts: List<TextPart>, val source: TextSource, val sure: Float = 1f, val pictureRead: Boolean? = null) {
 
     val text: String by lazy { parts.map { it.plain }.filter { it.isNotBlank() }.joinToString("\n") }
 
@@ -56,7 +59,7 @@ data class TextPage(val parts: List<TextPart>, val source: TextSource, val sure:
         return lines.mapIndexed { i, l -> Placed(l.trim(), box.copy(top = box.top + i * each, bottom = box.top + (i + 1) * each), fills) }.filter { it.text.isNotEmpty() }
     }
 
-    internal fun toJson(): JSONObject = JSONObject().put("source", source.name).put("sure", sure.toDouble()).put("parts", JSONArray(parts.map { p ->
+    internal fun toJson(): JSONObject = JSONObject().put("source", source.name).put("sure", sure.toDouble()).put("pictureRead", pictureRead ?: JSONObject.NULL).put("parts", JSONArray(parts.map { p ->
         val o = JSONObject().put("id", p.id).put("box", p.box.toJson())
         when (p) {
             is TextPiece -> o.put("text", p.text).put("hand", p.hand)
@@ -76,8 +79,12 @@ data class TextPage(val parts: List<TextPart>, val source: TextSource, val sure:
                     Cell(c.getInt("row"), c.getInt("column"), c.getString("text"), c.getInt("down"), c.getInt("across"), c.optJSONArray("at")?.let(::box))
                 })
             },
-            TextSource.valueOf(o.getString("source")), o.optDouble("sure", 1.0).toFloat()
-        )
+            TextSource.valueOf(o.getString("source")), o.optDouble("sure", 1.0).toFloat(), o.opt("pictureRead") as? Boolean
+        ).let { p ->
+            // Kept by a version that took one line on a scan for all its text: it has to be looked at again.
+            val old = !o.has("pictureRead") && p.source == TextSource.SEEN && !p.handwritten && LittleText.letters(p.text) in LittleText.FEW until LittleText.LITTLE
+            if (old) p.copy(pictureRead = false) else p
+        }
 
         fun list(a: JSONArray): List<TextPage?> = (0 until a.length()).map { i -> a.optJSONObject(i)?.let(::of) }
 
