@@ -280,7 +280,7 @@ private struct DocScanDesk: View {
         let files = try await model.makePDF(full: false, job)
         guard let file = files.first, let data = try? Data(contentsOf: file, options: .alwaysMapped), let doc = PrintDocument.pdf(data, title: model.editing?.name ?? "Scanned document") else { throw LibraryError("The pages couldn't be made into a PDF.") }
         try Task.checkCancellation()
-        doc.isPrivate = model.isPrivate
+        doc.origin = PrintOrigin(docs: Library.shared.origin(of: model.sources).docs, isPrivate: model.isPrivate)
         guard mode == .print else {
             state.append(doc)
             return leave()

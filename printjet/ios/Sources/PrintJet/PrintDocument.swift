@@ -18,8 +18,8 @@ final class PrintDocument {
     }
 
     private(set) var title: String
-    /// Whether it is a private document of My files, whose name isn't told to anybody; nil if nothing is known.
-    var isPrivate: Bool? { didSet { markCopies() } }
+    /// Whether it is from a private document of My files, whose name isn't told to anybody, and from which.
+    var origin = PrintOrigin() { didSet { markCopies() } }
     private(set) var pages: [Page]
     /// Keeps the PDF documents that own the CGPDFPages alive.
     private var owners: [PDFDocument]
@@ -33,7 +33,7 @@ final class PrintDocument {
         deinit { if goes { try? FileManager.default.removeItem(at: url) } }
     }
 
-    private func markCopies() { if isPrivate == true { for one in copies { one.goes = true } } }
+    private func markCopies() { if origin.isPrivate == true { for one in copies { one.goes = true } } }
 
     /// True when every page is a photo: photo sizes and layouts apply.
     var isPhotos: Bool { pages.allSatisfy { if case .image = $0 { true } else { false } } }
@@ -133,7 +133,7 @@ final class PrintDocument {
         pages += other.pages
         owners += other.owners
         copies += other.copies
-        if other.isPrivate == true { isPrivate = true } else { markCopies() }
+        if other.origin.isPrivate == true { origin = .of([origin, other.origin]) } else { markCopies() }
         if !title.hasSuffix("+ more") { title += " + more" }
         changed()
     }

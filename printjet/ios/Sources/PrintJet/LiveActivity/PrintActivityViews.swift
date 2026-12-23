@@ -110,8 +110,10 @@ struct PrintActivitySteps: View {
     }
 }
 
-/// Skip and Print side 2. They run their intents in the app's process (PrintActivity.swift).
+/// Skip and Print side 2. They run their intents in the app's process (PrintActivity.swift); only
+/// a side 2 that needs a PIN opens PrintJet.
 struct PrintActivityButtons: View {
+    var asksPin = false
     var onBlack = false
 
     var body: some View {
@@ -124,17 +126,25 @@ struct PrintActivityButtons: View {
                     .foregroundStyle(onBlack ? Color.white : Color.primary)
                     .background((onBlack ? Color.white : Color.primary).opacity(onBlack ? 0.18 : 0.1), in: Capsule())
             }
-            Button(intent: PrintSideTwoIntent()) {
-                Label("Print side 2", systemImage: "printer.fill")
-                    .frame(maxWidth: .infinity, minHeight: 34)
-                    .foregroundStyle(.white)
-                    .background(onBlack ? PrintActivityLook.brandOnBlack : PrintActivityLook.brand, in: Capsule())
+            Group {
+                if asksPin {
+                    Link(destination: PrintActivityAttributes.sideTwo) { sideTwo("lock.fill") }.accessibilityHint("Opens PrintJet, which asks for the PIN.")
+                } else {
+                    Button(intent: PrintSideTwoIntent()) { sideTwo("printer.fill") }
+                }
             }
             .layoutPriority(1)
         }
         .buttonStyle(.plain)
         .font(.subheadline.weight(.semibold))
         .lineLimit(1)
+    }
+
+    private func sideTwo(_ symbol: String) -> some View {
+        Label("Print side 2", systemImage: symbol)
+            .frame(maxWidth: .infinity, minHeight: 34)
+            .foregroundStyle(.white)
+            .background(onBlack ? PrintActivityLook.brandOnBlack : PrintActivityLook.brand, in: Capsule())
     }
 }
 
@@ -195,7 +205,7 @@ struct PrintActivityLockScreen: View {
                 }
             }
             if state.stage == .turnOver {
-                PrintActivityButtons()
+                PrintActivityButtons(asksPin: state.asksPin == true)
             } else {
                 PrintActivitySteps(state: state)
             }
@@ -263,7 +273,7 @@ enum PrintActivityIsland {
                     }
                 }
                 if state.stage == .turnOver {
-                    PrintActivityButtons(onBlack: true)
+                    PrintActivityButtons(asksPin: state.asksPin == true, onBlack: true)
                 } else {
                     PrintActivitySteps(state: state, onBlack: true)
                 }

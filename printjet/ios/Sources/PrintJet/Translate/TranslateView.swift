@@ -484,7 +484,7 @@ private struct TranslateResult: View {
                 Button { model.make { file, _ in sharing = MadeFiles(urls: [file]) } } label: { Image(systemName: "square.and.arrow.up").frame(minHeight: 24) }
                     .secondaryActionStyle()
                     .accessibilityLabel("Share")
-                Button { model.make { file, _ in WebText.shared.handle(file, state: state, secret: model.isSecret || Locks.shared.showsPrivate ? true : nil, made: true) } } label: { Image(systemName: "printer").frame(minHeight: 24) }
+                Button { model.make { file, _ in WebText.shared.handle(file, state: state, from: model.printOrigin ?? Locks.shared.shownOrigin, made: true) } } label: { Image(systemName: "printer").frame(minHeight: 24) }
                     .secondaryActionStyle()
                     .accessibilityLabel("Print")
                 Menu {

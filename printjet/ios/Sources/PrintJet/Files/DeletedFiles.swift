@@ -64,7 +64,15 @@ final class DeletedFiles: ObservableObject {
         }
     }
 
-    static func empty() { Library.shared.delete(Library.shared.tree.bin(of: nil), forGood: true) }
+    /// Out of the bin, after the PINs of [docs] and of what they hold. [then]: once they are gone.
+    static func deleteForGood(_ docs: [Doc], _ then: @escaping @MainActor () -> Void = {}) {
+        Locks.shared.ask(docs) {
+            Library.shared.delete(docs, forGood: true)
+            then()
+        }
+    }
+
+    static func empty(_ then: @escaping @MainActor () -> Void = {}) { deleteForGood(Library.shared.tree.bin(of: nil), then) }
 }
 
 extension View {
@@ -127,11 +135,14 @@ private struct DeletedNotice: ViewModifier {
 }
 
 extension View {
-    func turnsBinOff(_ asking: Binding<Bool>) -> some View {
+    /// [then]: once it is off.
+    func turnsBinOff(_ asking: Binding<Bool>, _ then: @escaping @MainActor () -> Void = {}) -> some View {
         background { Color.clear.alert("Use no bin?", isPresented: asking) {
             Button("Use no bin", role: .destructive) {
-                DeletedFiles.empty()
-                FilePrefs.bin = false
+                DeletedFiles.empty {
+                    FilePrefs.bin = false
+                    then()
+                }
             }
             Button("Cancel", role: .cancel) {}
         } message: {

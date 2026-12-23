@@ -17,8 +17,7 @@ struct FileSettings: View {
         } footer: {
             Text(bin ? "What you delete stays in the bin until you empty it." : "What you delete is gone for good.")
         }
-        .turnsBinOff($turningOff)
-        .onChange(of: turningOff) { bin = FilePrefs.bin }
+        .turnsBinOff($turningOff) { bin = false }
         .onAppear {
             bin = FilePrefs.bin
             example = ScanInsights.names ? "Scans by AI" : DocNames.next(in: Library.shared.tree.docs)

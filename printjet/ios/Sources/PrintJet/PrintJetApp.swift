@@ -38,7 +38,9 @@ struct PrintJetApp: App {
                     // printjet://photos and the like from the widgets (WidgetLinks.swift).
                     .onOpenURL { url in
                         StartScreen.isTaken = true
-                        if let destination = WidgetDestination(url: url) {
+                        if url == PrintActivityAttributes.sideTwo {
+                            state.openBacks()
+                        } else if let destination = WidgetDestination(url: url) {
                             destination.open(state)
                         } else {
                             // Another request may come before the PIN: then this file is only offered to be kept.

@@ -60,7 +60,7 @@ final class AppState: ObservableObject {
             }
         }
         PrintActivityController.resume(waiting: pendingBacks.map {
-            PrintActivityAttributes.ContentState(stage: .turnOver, side: 1, sides: 2, sheets: $0.sheets)
+            PrintActivityAttributes.ContentState(stage: .turnOver, side: 1, sides: 2, sheets: $0.sheets, asksPin: $0.isPrivate)
         })
     }
 
@@ -210,13 +210,13 @@ final class AppState: ObservableObject {
     func reopen(_ doc: PrintDocument) {
         selectedPages = selectedPages.filter { $0 < doc.pageCount }
         if selectedPages.isEmpty { selectedPages = Set(0..<doc.pageCount) }
-        doc.isPrivate = document?.isPrivate
+        doc.origin = document?.origin ?? PrintOrigin()
         document = doc
     }
 
     /// What a document is called outside the print screen: at the printer, on the Lock Screen and in Activity.
     func publicTitle(_ doc: PrintDocument) -> String {
-        switch doc.isPrivate {
+        switch doc.origin.isPrivate {
         case true?: PublicName.locked
         case false?: doc.title
         case nil: PublicName.of(doc.title, Library.shared.tree)
@@ -243,8 +243,12 @@ final class AppState: ObservableObject {
         func isOne(_ title: String) -> Bool { Self.isOne(title, of: names) }
         func isTold(_ entry: HistoryEntry) -> Bool { entry.title != PublicName.locked && (isOne(entry.title) || entry.doc.map(ids.contains) == true) }
         hiddenNames += names
-        if let i = document?.title, isOne(i), document?.isPrivate == nil { document?.isPrivate = true }
-        if let title = pendingBacks?.title, isOne(title) { pendingBacks?.title = PublicName.locked }
+        func origin(_ title: String) -> PrintOrigin { PrintOrigin(docs: docs.filter { Self.isOne(title, of: [$0.name]) }.map(\.id), isPrivate: true) }
+        if let i = document?.title, isOne(i), document?.origin.isPrivate == nil { document?.origin = origin(i) }
+        if var pending = pendingBacks, isOne(pending.title) {
+            (pending.docs, pending.title) = (origin(pending.title).docs, PublicName.locked)
+            pendingBacks = pending
+        }
         if let title = activityJob?.title, isOne(title) { activityJob?.title = PublicName.locked }
         PrintActivityController.end(where: isOne)
         guard history.contains(where: isTold) else { return }
@@ -253,6 +257,8 @@ final class AppState: ObservableObject {
     }
 
     private func show(_ doc: PrintDocument) {
+        // How an earlier job went, or its side 2, is on Home: not over this document.
+        if document == nil { rest() }
         selectedPages = Set(0..<doc.pageCount)
         document = doc
     }
@@ -265,10 +271,29 @@ final class AppState: ObservableObject {
         if case .sending? = job { return }
         if case .turnOver? = job { pendingBacks = nil }
         job = nil
+        leaveDocument()
+    }
+
+    private func leaveDocument() {
         document = nil
         if let saved = restoreOptions {
             options = saved
             restoreOptions = nil
+        }
+    }
+
+    /// Nobody gave the PIN of the document on the print screen: it goes, but not its job. That is sent to
+    /// its end, a side 2 waits on, and Home shows both.
+    func putAway() {
+        rest()
+        leaveDocument()
+    }
+
+    /// A job that is over, or waits for its side 2, as after a new start of PrintJet: the Lock Screen keeps showing it.
+    private func rest() {
+        switch job {
+        case .preparing?, .sending?, nil: break
+        default: (activityJob, job) = (nil, nil)
         }
     }
 
@@ -281,7 +306,13 @@ final class AppState: ObservableObject {
         var options: PrintOptions
         var pages: Int
         var sheets: Int
+        /// The private documents it was printed from (PrintOrigin).
+        var docs: [String]?
+        /// After PrintJet was left, side 2 needs the PIN.
+        var isPrivate: Bool { title == PublicName.locked }
     }
+    /// How often PrintJet had come back when the PIN counted for side 2; nil if PrintJet was closed since.
+    private var backsSince: Int?
     @Published private(set) var pendingBacks: PendingBacks? {
         didSet {
             guard !DemoMode.isOn else { return }
@@ -321,7 +352,7 @@ final class AppState: ObservableObject {
             activityJob = info
             PrintActivityController.update(State(stage: .sending, side: side, sides: of, sheets: info.sheets))
         case let .turnOver(sheets)?:
-            PrintActivityController.update(State(stage: .turnOver, side: 1, sides: 2, sheets: sheets))
+            PrintActivityController.update(State(stage: .turnOver, side: 1, sides: 2, sheets: sheets, asksPin: pendingBacks?.isPrivate))
             PrintActivityController.releaseBackground()
         case let .done(ok, message)?:
             PrintActivityController.finish(State(stage: ok ? .done : .failed, side: info.side, sides: info.sides,
@@ -357,9 +388,9 @@ final class AppState: ObservableObject {
     }
 
     /// Screenshot mode: side 2 of a two-sided job left waiting, as after a relaunch.
-    func installDemoBacks(title: String, sheets: Int) {
-        guard let printer = selected else { return }
-        pendingBacks = PendingBacks(title: title, photos: false, printer: printer, options: options, pages: sheets * 2, sheets: sheets)
+    func installDemoBacks(title: String, sheets: Int, docs: [String]? = nil, printer: Printer? = nil) {
+        guard let printer = printer ?? selected else { return }
+        pendingBacks = PendingBacks(title: title, photos: false, printer: printer, options: options, pages: sheets * 2, sheets: sheets, docs: docs)
     }
 
     /// Pages ticked in the page picker when Pages is "Selected".
@@ -417,7 +448,8 @@ final class AppState: ObservableObject {
                     try backs.setResourceValues(values)
                     // The address that answered, for sending side 2 after a relaunch.
                     pendingBacks = PendingBacks(title: title, photos: doc.isPhotos, printer: target(printer), options: options,
-                                                pages: pages, sheets: sheets)
+                                                pages: pages, sheets: sheets, docs: doc.origin.docs)
+                    backsSince = Locks.shared.returns
                 } catch {
                     if !cancelling {
                         finish(ok: false, message: "Couldn't keep side 2 for later: \(error.localizedDescription)",
@@ -478,8 +510,8 @@ final class AppState: ObservableObject {
     /// Two-sided by hand: print the backs now that the stack is back in the tray. From the job
     /// screen, the Home card or the Live Activity's button; returns once the job is sent.
     func printBacks() async {
-        guard let pending = pendingBacks, !cancelling else { return }
-        if case .sending? = job { return }
+        func isFree() -> Bool { if case .sending? = job { false } else { !cancelling } }
+        guard isFree(), let waiting = pendingBacks, await mayPrint(waiting), isFree(), let pending = pendingBacks else { return }
         activityJob = ActivityJob(title: pending.title, printer: pending.printer.displayName, sides: 2, sheets: pending.sheets, side: 2)
         guard FileManager.default.fileExists(atPath: Self.backsFile.path) else {
             pendingBacks = nil
@@ -515,6 +547,29 @@ final class AppState: ObservableObject {
         }
         work = task
         await task.value
+    }
+
+    /// A private side 2 asks for the PIN, unless PrintJet has been in front since side 1.
+    private func mayPrint(_ pending: PendingBacks) async -> Bool {
+        let app = UIApplication.shared.applicationState
+        guard pending.isPrivate, backsSince != Locks.shared.returns || app != .active else { return true }
+        guard app != .background else {
+            // The Lock Screen still had a button that prints: now it has one that opens PrintJet.
+            PrintActivityController.update(.init(stage: .turnOver, side: 1, sides: 2, sheets: pending.sheets, asksPin: true))
+            return false
+        }
+        return await Locks.shared.unlockPrint(pending.docs ?? [], "Print side 2")
+    }
+
+    /// "Print side 2" on the Lock Screen, for a private document. Any app can open the link: it does nothing for others.
+    func openBacks() {
+        guard pendingBacks?.isPrivate == true else { return }
+        Locks.shared.whenOpen { Task { await self.printBacks() } }
+    }
+
+    /// The PINs of [ids] were given just now: also for their side 2.
+    func knows(_ ids: [String]) {
+        if let docs = pendingBacks?.docs, !docs.isEmpty, docs.allSatisfy(ids.contains) { backsSince = Locks.shared.returns }
     }
 
     // MARK: - Cancel print

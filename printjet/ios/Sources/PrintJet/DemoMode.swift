@@ -354,7 +354,7 @@ struct LiveActivityGallery: View {
         ]
         switch screen {
         case "live-activity-turnover":
-            return [all[1]]
+            return [all[1], ("Turn over, private", State(stage: .turnOver, side: 1, sides: 2, sheets: 3, asksPin: true))]
         case "live-activity-cancel":
             // Cancel while side 1 goes out, then the activity as it ends.
             let stopped = StopReport(kind: .stopped, sheetsDone: 1, jobState: 7).message(sheets: 3, part: .sideOne)

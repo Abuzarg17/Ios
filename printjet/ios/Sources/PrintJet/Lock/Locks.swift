@@ -26,6 +26,8 @@ final class Locks: ObservableObject {
     private var later: [() -> Void] = []
     private let lockWindow = LockWindow(over: .alert, by: 1)
     private let coverWindow = LockWindow(over: .alert, by: 2)
+    /// Over the print screen and all that is open there, but below the question for a PIN.
+    private let printWindow = LockWindow(over: .normal, by: 0.5)
 
     private init() {
         // The sample screens have no PINs of their own to lose.
@@ -67,7 +69,7 @@ final class Locks: ObservableObject {
             cover(scene)
         }
         on(UIScene.willEnterForegroundNotification) { [self] scene in
-            if left != nil { closePrivate() }
+            if left != nil { closePrivate(); closePrint(scene) }
             returns += 1
             comeBack(scene)
         }
@@ -80,6 +82,7 @@ final class Locks: ObservableObject {
         on(UIScene.didDisconnectNotification) { [self] scene in
             _ = lockWindow.drop(scene)
             _ = coverWindow.drop(scene)
+            _ = printWindow.drop(scene)
             PinDesk.shared.drop(scene)
         }
         on(UIApplication.protectedDataDidBecomeAvailableNotification) { [self] _ in readAgain() }
@@ -184,6 +187,29 @@ final class Locks: ObservableObject {
         open = OpenPins()
     }
 
+    /// What is printed from the Safe stays, with all that was set for it, but shows only after the PIN.
+    func closePrint(_ scene: UIWindowScene?) {
+        let tree = Library.shared.tree, print = AppState.shared.document?.origin
+        /// Those of the Safe, and those that are gone: they may have been in it.
+        func safe(_ from: PrintOrigin?) -> [String] { (from?.docs ?? []).filter { tree[$0].map { tree.root($0) != nil } != false } }
+        let all = safe(print) + safe(WebText.shared.shownOrigin) + safe(WordImport.shared.shownOrigin) + safe(FilesPrinting.shared.shownOrigin)
+        guard !all.isEmpty, !printWindow.isShowing else { return }
+        printWindow.show(LockCover(), in: scene)
+        Task {
+            // One question after the other: that for side 2 may be open already.
+            while PinDesk.shared.isShowing { try? await Task.sleep(for: .milliseconds(200)) }
+            if await unlockPrint(all, "Show what you are printing") { AppState.shared.knows(all) } else {
+                if !safe(AppState.shared.document?.origin).isEmpty { AppState.shared.putAway() }
+                if !safe(WebText.shared.shownOrigin).isEmpty { WebText.shared.composer = nil }
+                if !safe(WordImport.shared.shownOrigin).isEmpty { WordImport.shared.cancel() }
+                if !safe(FilesPrinting.shared.shownOrigin).isEmpty { FilesPrinting.shared.job.stop() }
+                // They go behind it.
+                try? await Task.sleep(for: .milliseconds(700))
+            }
+            printWindow.hide()
+        }
+    }
+
     /// Whether [tool] is open on one of the tabs.
     func shows(_ tool: Tool) -> Bool {
         screens.contains { $0.path.contains { if case .tool(let start) = $0 { start.tool == tool } else { false } } }
@@ -233,9 +259,15 @@ final class Locks: ObservableObject {
         return onScreen.contains { LibraryStore.isSafe($0) || tree[$0].map(tree.isPrivate) == true } || given.contains { tree.under($0).contains(where: tree.isPrivate) }
     }
 
+    /// For what is printed from the screen, if it shows something private.
+    var shownOrigin: PrintOrigin? {
+        let tree = Library.shared.tree
+        return showsPrivate ? PrintOrigin(docs: onScreen.filter { tree[$0].map(tree.isPrivate) == true }, isPrivate: true) : nil
+    }
+
     /// For the picture in the app switcher.
     private func cover(_ scene: UIWindowScene?) {
-        guard state.app != nil || !isRead || PinDesk.shared.isShowing || AppState.shared.printsPrivate || WebText.shared.showsPrivate || WordImport.shared.showsPrivate || showsPrivate else { return }
+        guard state.app != nil || !isRead || PinDesk.shared.isShowing || AppState.shared.printsPrivate || WebText.shared.shownOrigin != nil || WordImport.shared.shownOrigin != nil || showsPrivate else { return }
         coverWindow.show(LockCover(), takesKeys: false, in: scene)
     }
 }

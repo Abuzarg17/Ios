@@ -104,7 +104,7 @@ private struct TextSaving: ViewModifier {
             case .share: (sharing, self.made, stays) = (MadeFiles(urls: [made.file]), folder, true)
             case .print:
                 stays = true
-                WebText.shared.handle(made.file, state: state, secret: Locks.shared.showsPrivate ? true : nil, made: true)
+                WebText.shared.handle(made.file, state: state, from: Locks.shared.shownOrigin, made: true)
             }
         }
     }

@@ -54,8 +54,7 @@ enum SharePrint {
 
     /// Opens [file], which was made for printing, on the print screen. That has its own copy of a PDF: a private one doesn't lie around, unless it is one of [given].
     static func show(_ file: URL, given: [URL], state: AppState) {
-        let secrets = given.map { Library.shared.secrecy(of: $0) }
-        WebText.shared.handle(file, state: state, secret: secrets.contains(true) ? true : secrets.contains(nil) ? nil : false)
+        WebText.shared.handle(file, state: state, from: .of(given.map { Library.shared.origin(of: $0) }))
         if !given.contains(file), ToolFolder.holds(file), file.pathExtension.lowercased() == "pdf" { try? FileManager.default.removeItem(at: file) }
     }
 

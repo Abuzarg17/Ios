@@ -26,7 +26,12 @@ struct PrintActivityAttributes: ActivityAttributes {
         var message: String = ""
         /// Direct IPP: how much of the job has gone to the printer, 0-100.
         var percent: Int? = nil
+        /// Side 2 of a private document: its button opens PrintJet, which asks for the PIN.
+        var asksPin: Bool? = nil
     }
+
+    /// Opens PrintJet for that.
+    static let sideTwo = URL(string: "printjet://side2")!
 
     /// The document's name.
     var title: String

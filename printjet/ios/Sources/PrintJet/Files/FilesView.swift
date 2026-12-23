@@ -417,13 +417,13 @@ struct BinView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .primaryAction) { Button("Empty") { emptying = true }.disabled(docs.isEmpty) } }
         .alert("Empty the bin?", isPresented: $emptying) {
-            Button("Empty", role: .destructive) { library.delete(docs, forGood: true); dismiss() }
+            Button("Empty", role: .destructive) { DeletedFiles.deleteForGood(docs) { dismiss() } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This can't be undone.")
         }
         .alert("Delete “\(deleting.map { isHidden($0) ? PublicName.locked : $0.name } ?? "")” for good?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { doc in
-            Button("Delete", role: .destructive) { library.delete([doc], forGood: true) }
+            Button("Delete", role: .destructive) { DeletedFiles.deleteForGood([doc]) }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("This can't be undone.")

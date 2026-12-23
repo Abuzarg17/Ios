@@ -74,6 +74,21 @@ extension Locks {
         return true
     }
 
+    /// Before a print of the private documents [ids] goes on, or shows again, after PrintJet was left. [what]: that, for the iPhone's own question.
+    func unlockPrint(_ ids: [String], _ what: String) async -> Bool {
+        await untilOpen()
+        switch PrintPin.of(ids, library.tree, hasSafe: state.safe != nil) {
+        case .nobody: return true
+        case .owner:
+            // iOS shows its question only over a PrintJet that is in front.
+            while !isActive { try? await Task.sleep(for: .milliseconds(200)) }
+            return FaceCheck.hasCode ? await FaceCheck.askOwner(what) : true
+        case .pins:
+            defer { forgetSoon() }
+            return await unlock(ids.compactMap { library[$0] }, inside: false)
+        }
+    }
+
     private func enter(_ need: PinNeed) async -> PinAnswer? {
         if let safe = need.safe {
             let state = state

@@ -101,9 +101,15 @@ final class Library: ObservableObject {
         for doc in tree.docs where !doc.isFolder { if let old = before[doc.id], old.name != doc.name { AppState.shared.renamed(old) } }
     }
 
-    /// Whether [file] is that of a private document; nil if it isn't one of My files.
-    func secrecy(of file: URL) -> Bool? {
-        tree[file.deletingLastPathComponent().lastPathComponent].flatMap { doc in self.file(of: doc).standardizedFileURL == file.standardizedFileURL ? tree.isPrivate(doc) : nil }
+    /// What a print of [docs] is made of.
+    func origin(of docs: [Doc]) -> PrintOrigin {
+        let secret = docs.map { tree[$0.id] ?? $0 }.filter(tree.isPrivate)
+        return PrintOrigin(docs: secret.map(\.id), isPrivate: !secret.isEmpty)
+    }
+
+    /// The same for a file; nil if it isn't one of My files.
+    func origin(of file: URL) -> PrintOrigin? {
+        tree[file.deletingLastPathComponent().lastPathComponent].flatMap { doc in self.file(of: doc).standardizedFileURL == file.standardizedFileURL ? origin(of: [doc]) : nil }
     }
 
     /// The same for a change nothing waits for: a problem shows as an alert.

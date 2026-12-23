@@ -73,6 +73,7 @@ enum ToolChecks {
         ("Pages shows a page as its PDF has it", shownAsWritten),
         ("numbers and footer are known again after a password", numbered),
         ("what follows a PIN closes when PrintJet is left", leaving),
+        ("deleting for good, side 2 and the print screen ask for the PIN", again),
         ("what a copy of a PDF can't keep is known", traits),
         ("signatures and comments are printed", printing),
         ("filled-in fields are printed", fields),
@@ -451,6 +452,55 @@ enum ToolChecks {
         if let scene = LockWindow.scene { desk.drop(scene) }
         let nobody = await old.value
         try need(nobody == nil, "it was answered")
+    }
+
+    /// A document of the Safe, for one who doesn't know the PIN, and for one who does.
+    private static func again() async throws {
+        let library = Library.shared, locks = Locks.shared, state = AppState.shared, desk = PinDesk.shared
+        func soon() async { try? await Task.sleep(for: .milliseconds(1200)) }
+        func cancel(_ what: String) async throws {
+            for _ in 0..<30 where desk.screen == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            try need(desk.screen != nil, "\(what): no PIN is asked for")
+            if let scene = LockWindow.scene { desk.drop(scene) }
+            await soon()
+        }
+        let safe = locks.state.safe, options = state.options
+        try locks.change { $0.safe = Pins.keep("2468") }
+        let doc = try library.change { try $0.add([NewDoc(sample(), name: "From the Safe")], to: LibraryStore.safe)[0] }
+        defer {
+            (state.job, state.options) = (nil, options)
+            state.closeDocument()
+            library.delete([doc], forGood: true)
+            locks.entered(OpenPins())
+            try? locks.change { $0.safe = safe }
+        }
+
+        DeletedFiles.deleteForGood([doc])
+        try await cancel("deleting for good")
+        try need(library[doc.id] != nil, "it is deleted without the PIN")
+
+        // Its file is missing: with the PIN, PrintJet says that side 2 was lost, and no printer is asked.
+        state.installDemoBacks(title: PublicName.locked, sheets: 1, docs: [doc.id], printer: DemoMode.printers[0])
+        let side = Task { await state.printBacks() }
+        try await cancel("side 2")
+        await side.value
+        try need(state.pendingBacks != nil && state.job == nil, "side 2 goes out without the PIN")
+
+        guard let print = PrintDocument.file(at: library.file(of: doc)) else { throw Wrong(what: "it can't be printed") }
+        print.origin = library.origin(of: [doc])
+        state.open(print)
+        locks.closePrint(nil)
+        try await cancel("the print screen")
+        try need(state.document == nil && state.pendingBacks != nil, "the document still shows, or its side 2 is gone")
+
+        state.open(print)
+        state.options.copies = 3
+        locks.entered(OpenPins(safe: LibraryStore.safe))
+        locks.closePrint(nil)
+        await soon()
+        try need(state.document === print && state.options.copies == 3 && desk.screen == nil, "with the PIN, the print screen isn't as it was")
+        await state.printBacks()
+        try need(state.pendingBacks == nil, "side 2 asks once more")
     }
 
     /// If the note on them were lost with the password, new numbers would lie over the old ones.

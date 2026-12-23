@@ -7,9 +7,17 @@ final class FilesPrinting: ObservableObject {
 
     let job = ToolJob()
     let passwords = SharePasswords()
+    private var docs: [Doc] = []
+
+    /// The private documents that are being prepared.
+    var shownOrigin: PrintOrigin? {
+        let origin = Library.shared.origin(of: docs)
+        return job.doing != nil && origin.isPrivate == true ? origin : nil
+    }
 
     func print(_ docs: [Doc], state: AppState) {
         let library = Library.shared
+        self.docs = docs
         job.run("Preparing the pages") { [self] in
             let files = docs.map { (url: library.file(of: $0), name: $0.name) }
             let file = try await SharePrint.file(files, passwords: passwords) { [job] in job.far($0) }

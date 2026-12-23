@@ -190,6 +190,22 @@ enum PublicName {
     }
 }
 
+/// Who may go on with a private print after PrintJet was left.
+enum PrintPin {
+    /// Who knows the PINs of its documents.
+    case pins
+    /// Nobody can say which PIN it is, such as that of a document that is gone: whoever knows the iPhone's own code.
+    case owner
+    /// It isn't private any more.
+    case nobody
+
+    static func of(_ ids: [String], _ tree: DocTree, hasSafe: Bool) -> PrintPin {
+        let docs = ids.compactMap { tree[$0] }
+        if !PinNeed.all(docs, tree, open: OpenPins(), hasSafe: hasSafe, inside: false).isEmpty { return .pins }
+        return ids.isEmpty || docs.count < ids.count || docs.contains(where: tree.isPrivate) ? .owner : .nobody
+    }
+}
+
 /// When PrintJet locks itself again.
 enum AppLockRule {
     /// Long enough to photograph a stack of paper or to choose a file.
