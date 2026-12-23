@@ -57,8 +57,9 @@ jobs:
               filter { excludeTestsMatching "app.printjet.qr.CodeReaderTest.wordsAreNoBarCode" }
           } }
           G
-          classes=$(cd app/src/test/java && grep -rl '@Test' . | sort | awk 'NR % 4 == ${{ matrix.part }}' \
-            | sed -E 's#^\./##; s#\.kt$##; s#/#.#g; s#^#--tests #')
+          # By class, not by file: some files hold several.
+          classes=$(cd app/src/test/java && grep -rl '@Test' . | xargs grep -HE '^(internal )?class [A-Za-z0-9]+Test\b' \
+            | sed -E 's#^\./(.*)/[^/]*\.kt:(internal )?class ([A-Za-z0-9]+).*#\1/\3#; s#/#.#g; s#^#--tests #' | sort -u | awk 'NR % 4 == ${{ matrix.part }}')
           ./gradlew --console=plain -I "$RUNNER_TEMP/tests.gradle" testDebugUnitTest --continue $classes
 
       - name: Say what happened
