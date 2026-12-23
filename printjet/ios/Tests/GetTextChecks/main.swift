@@ -330,6 +330,20 @@ do {
     same("nothing", TextDetails.find("Nothing of the kind here."), [])
 }
 
+// A web page can be one page of a PDF. In processor time: other programs may keep this one waiting. The old way took minutes.
+do {
+    var lines: [OcrLine] = [], rows: [OcrLine] = []
+    for r in 0..<800 {
+        let y = 100 + Double(r) * 30, more = Double(r * 7 % 11)
+        lines += [at("the quick brown fox jumps over", 50, y, 420 + more), at("a lazy dog in the other column", 530, y, 420, high: 20 + more / 10)]
+        for x in [50.0, 300, 600] { rows.append(at("cell\(r)", x, y, 60 + more)) }
+    }
+    let begun = clock(), long = page(lines), took = Double(clock() - begun) / Double(CLOCKS_PER_SEC)
+    check("two columns of text on a very long page are no table", long.tables.isEmpty && long.text.textLines.count == 800 * 2)
+    check("read within seconds (\(took))", took < 15)
+    same("a table of 800 lines", page(rows).tables.map(\.rowCount), [800])
+}
+
 // MARK: - From right to left
 
 do {
@@ -340,6 +354,8 @@ do {
         "טלפון 03-555 בתל אביב": "ביבא לתב 03-555 ןופלט", "تاريخ ١٢/٣ اليوم": "مويلا ١٢/٣ خيرات", "שלום John Smith!": "!John Smith םולש",
     ]
     for (line, seen) in lines { same("“\(line)” as it is seen", TextBidi.seen(line), seen) }
+    // Programs turn it round again letter by letter: lam and alef, and the marks over letters, keep their order.
+    for line in ["سَلَّام عليكم", "لا إله لأحد الآن", "שָׁלוֹם"] { same("“\(line)” comes back", String(String.UnicodeScalarView(TextBidi.seen(line).unicodeScalars.reversed())), line) }
 }
 
 // MARK: - Unseen text in PDFs
@@ -647,6 +663,31 @@ do {
     same("a scan says more than its footer", TextOwn.better("Scanned with an app", "Invoice 4711 for the garden, three chairs"), "Invoice 4711 for the garden, three chairs")
     same("nothing read", TextOwn.better("Stamp", ""), "Stamp")
 
+    // Many programs give all pages one list of pictures: a scan is what draws them.
+    let scan = "/Type /XObject /Subtype /Image /Width 1190 /Height 1684 /ColorSpace /DeviceGray /BitsPerComponent 8", strip = scan.replacingOccurrences(of: "1684", with: "200"), form = "/Type /XObject /Subtype /Form /BBox [0 0 595 842]"
+    let drawings = [
+        ("BT /F1 12 Tf 60 40 Td (Scanned with an app) Tj ET", false, []), ("q 595 0 0 842 0 0 cm /Im1 Do Q BT /F1 12 Tf (/Im2 Do) Tj ET", true, ["Helvetica"]), ("% /Im1 Do\n/Im1 gs BI /W 1 /H 1 ID /Im1 Do EI", false, []),
+        ("/St Do /St Do", true, []), ("/St Do", false, []), ("/Fo Do", true, []), ("/Ta Do /Fr Do", false, ["ABCDEF+GlyphLessFont"]), ("] /No Do >> /Im#31 Do", true, []), ("", false, []),
+    ] as [(String, Bool, Set<String>)]
+    let shared = "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /XObject << /Im1 5 0 R /St 6 0 R /Fo 7 0 R /Ta 8 0 R /Fr 9 0 R >> >>"
+    let all = try! made([
+        "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [\(drawings.indices.map { "\($0 * 2 + 10) 0 R" }.joined(separator: " "))] /Count \(drawings.count) /MediaBox [0 0 595 842] /Resources 3 0 R >>", shared, "null",
+        stream("x", scan), stream("x", strip), stream("q /Im1 Do Q", form), stream("/Ta Do", form + " /Resources 3 0 R"), stream("/F1 9 Tf", form + " /Resources << /Font << /F1 << /Type /Font /BaseFont /ABCDEF+GlyphLessFont >> >> >>"),
+    ] + drawings.enumerated().flatMap { i, d in ["<< /Type /Page /Parent 2 0 R /Contents \(i * 2 + 11) 0 R >>", stream(d.0)] })
+    func list(_ resources: PdfObject?) -> TextDrawn.List {
+        { kind, name in
+            guard let one = all[all[resources ?? .null].dict[kind] ?? .null].dict[name].map({ all[$0] }) else { return nil }
+            if kind == "Font" { return one.dict["BaseFont"]?.name.map { .font($0) } }
+            if one.dict["Subtype"]?.name == "Image" { return .picture(dots: (one.dict["Width"]?.number ?? 0) * (one.dict["Height"]?.number ?? 0)) }
+            return all.decoded(one).map { .drawing($0, list(one.dict["Resources"] ?? resources)) }
+        }
+    }
+    for ((draws, isScan, fonts), page) in zip(drawings, all.pages()) {
+        let drawn = TextDrawn(all.content(page.dict)!, list(page.dict["Resources"]))
+        same("pictures by what is drawn: \(draws)", TextOwn.mayHoldText(dots: drawn.dots, on: CGSize(width: 595, height: 842)), isScan)
+        check("fonts, too: \(draws)", drawn.fonts.isSuperset(of: fonts) && drawn.fonts.contains { $0.contains("GlyphLess") } == !fonts.isDisjoint(with: ["ABCDEF+GlyphLessFont"]))
+    }
+
     // Copies of what was chosen, and the screens that need them.
     let one = URL(fileURLWithPath: "/a/1.jpg"), two = URL(fileURLWithPath: "/a/2.jpg"), given = URL(fileURLWithPath: "/b/3.pdf")
     var claims = ToolClaims()
@@ -685,6 +726,9 @@ do {
         let all = raw.streams(raw[n].dict).compactMap { raw.decoded(raw[$0]) }, last = all.last.map { String(decoding: $0, as: UTF8.self) } ?? ""
         check("the unseen text has a state of its own after \(draws)", all.count == 3 && PdfReader.even(all[1]) == nil && last.contains("Q\n"))
     }
+
+    raw[n].dict["Contents"] = .ref(raw.add(PdfEntry(object: .dict([:]), stream: Data("3 Tr Q (nobody sees this) Tj".utf8))))
+    check("one closed too many makes nothing seen", TextUnseen.isUnseen(raw[n].dict, in: raw))
 
     let day = TextDetails.date(DateComponents(year: 2027, month: 3, day: 1))!
     same("the year of the world's calendar", Calendar(identifier: .gregorian).component(.year, from: day), 2027)

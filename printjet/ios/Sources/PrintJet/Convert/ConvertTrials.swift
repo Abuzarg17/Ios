@@ -86,11 +86,15 @@ enum ConvertTrials {
     }
 
     /// Hebrew, and Arabic with letters drawn as one and a telephone number, shown by Unicode's rules or as people read it.
-    static func hebrew() throws {
-        for line in ["שלום לכל הילדים בגן", "سلام رقم الهاتف 03-1234567 في البيت", "سلام رقم الهاتف \(ConvertLayout.leftMark)03-1234567 في البيت"] {
-            let made = try Opened(pdf([(line, 200, 100, 14, false)], in: ToolFolder.new()))
+    static func hebrew() async throws {
+        for line in ["שלום לכל הילדים בגן", "سَلامٌ على الأولاد في البيت", "سلام رقم الهاتف 03-1234567 في البيت", "سلام رقم الهاتف \(ConvertLayout.leftMark)03-1234567 في البيت"] {
+            let file = try pdf([(line, 200, 100, 14, false)], in: ToolFolder.new()), made = try Opened(file)
             let text = ConvertLayout.plain(try made.words()).trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ConvertLayout.leftMark, with: "")
             try need(text == line.replacingOccurrences(of: ConvertLayout.leftMark, with: ""), "“\(text)” for “\(line)”; PDFKit says “\(made.page.string ?? "")”")
+            // Get text takes the order of the words from PDFKit; here it is about their letters.
+            func words(_ s: String) -> [String] { s.split(separator: " ").map(String.init).filter(ConvertLayout.hasRtl).sorted() }
+            let read = try await TextReader(file).own(0)?.text ?? ""
+            try need(words(read) == words(line), "Get text says “\(read)” for “\(line)”; PDFKit says “\(made.page.string ?? "")”")
         }
     }
 

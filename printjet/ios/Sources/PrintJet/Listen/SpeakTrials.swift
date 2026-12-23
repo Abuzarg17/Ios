@@ -25,9 +25,10 @@ enum SpeakTrials {
         view.layoutIfNeeded()
         for sentence in script.sentences {
             guard let range = view.range(sentence) else { throw LibraryError("“\(script.words(sentence.start, sentence.end))” isn't shown") }
-            // Its first letter: the middle of a sentence over two lines may be another one's.
-            let letter = view.frame(of: NSRange(location: range.location, length: 1)), found = view.sentence(at: CGPoint(x: letter.midX, y: letter.midY))
-            try need(found == sentence, "“\(script.words(sentence.start, sentence.end))” at \(Int(letter.midX)), \(Int(letter.midY)) gives “\(found.map { script.words($0.start, $0.end) } ?? "nothing")”")
+            // Its first word: the middle of a sentence over two lines may be another one's.
+            let length = (view.text as NSString).substring(with: range).prefix { $0 != " " }.utf16.count
+            let word = view.frame(of: NSRange(location: range.location, length: length)), found = view.sentence(at: CGPoint(x: word.midX, y: word.midY))
+            try need(found == sentence, "“\(script.words(sentence.start, sentence.end))” at \(Int(word.midX)), \(Int(word.midY)) gives “\(found.map { script.words($0.start, $0.end) } ?? "nothing")”; its letters are at \((max(0, range.location - 3)..<range.location + length).map { let box = view.frame(of: NSRange(location: $0, length: 1)); return "\(Int(box.minX))-\(Int(box.maxX))" })")
         }
         let number = view.frame(of: (view.text as NSString).range(of: "Page 2"))
         try need(view.sentence(at: CGPoint(x: number.midX, y: number.midY))?.page == 1, "a tap on “Page 2” isn't on that page")

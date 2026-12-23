@@ -92,7 +92,8 @@ enum TextUnseen {
                 guard case .word(let what) = item else { given.append(item); continue }
                 switch what {
                 case "q": outer.append(mode)
-                case "Q": mode = outer.popLast() ?? first
+                // Programs pass over one too many.
+                case "Q": mode = outer.popLast() ?? mode
                 case "Tr": mode = given.last?.int ?? mode
                 case "ID": skipPicture(&r)
                 case "Tj", "TJ", "'", "\"":

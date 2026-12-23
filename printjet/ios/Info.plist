@@ -5,9 +5,9 @@
     <key>CFBundleDisplayName</key>
     <string>PrintJet</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.7.2</string>
+    <string>0.8.0</string>
     <key>CFBundleVersion</key>
-    <string>15</string>
+    <string>16</string>
     <!-- The print job on the Lock Screen and in the Dynamic Island (the PrintJetLiveActivity
          extension, Widgets/). -->
     <key>NSSupportsLiveActivities</key>

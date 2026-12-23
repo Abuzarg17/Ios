@@ -258,13 +258,13 @@ enum ConvertLayout {
         return out
     }
 
-    /// The table that starts at line [start], and the line after it; nil if the lines don't stand in columns.
-    private static func table(_ rows: [ConvertRow], _ start: Int) -> ([[[ConvertWord]]], Int)? {
+    /// The table that starts at line [start], and the line after it; nil if the lines don't stand in columns. [stop]: where others begin.
+    private static func table(_ rows: [ConvertRow], _ start: Int, _ stop: Int = .max) -> ([[[ConvertWord]]], Int)? {
         var best: ConvertColumns?, last = start, end = start + 1
         // How many lines more lately didn't fit than did, and where the table ended before the first of them.
         var odd = 0, sure = (columns: best, last: start)
         // From the top: each line fits into the columns so far, or all of them are looked at anew.
-        while let next = near(rows, end), next - last <= misfits {
+        while let next = near(rows, end), next <= stop, next - last <= misfits {
             end = next
             if best?.take(rows[last..<next]) == true {
                 last = next
@@ -280,7 +280,8 @@ enum ConvertLayout {
                 break
             }
         }
-        guard best != nil, case let inside = Array(rows[start..<last]), let columns = ConvertColumns(inside[...]) ?? best else { return nil }
+        guard let best, case let columns = ConvertColumns(rows[start..<last]) ?? best else { return nil }
+        if let stop = columns.change(rows[start..<last]) { return table(rows, start, stop) }
         // The last cells can have more lines too.
         while last < rows.count, rows[last].pieces.count == 1, !columns.crosses(rows[last]), columns.sameCell(rows[last - 1], rows[last]) { last += 1 }
         return (cells(Array(rows[start..<last]), columns), last)
@@ -633,20 +634,52 @@ enum ConvertLayout {
     static func word(_ letters: [(text: String, at: Double?)]) -> String {
         let text = letters.map(\.text).joined(), isWord = isRtl(text)
         guard isWord || !text.unicodeScalars.contains(where: isLetter) else { return plain(text) }
-        // Letters that are drawn as one, such as lam and alef, share their place, or only the first has one.
-        var signs: [(text: String, at: Double)] = [], first = ""
-        for l in letters {
-            if let at = l.at, signs.last.map({ abs($0.at - at) > 0.01 }) ?? true {
-                signs.append((first + l.text, at))
-                first = ""
-            } else if signs.isEmpty { first += l.text } else { signs[signs.count - 1].text += l.text }
-        }
-        guard signs.count > 1 else { return plain(text) }
+        let signs = signs(letters)
+        guard signs.count > 1 else { return plain(signs.first?.text ?? text) }
         // In reading order already.
-        if isWord, signs[0].at > signs[signs.count - 1].at { return plain(text) }
+        if isWord, signs[0].at > signs[signs.count - 1].at { return plain(signs.map(\.text).joined()) }
         let seen = signs.sorted { $0.at < $1.at }.map(\.text)
         return isWord ? word(seen) : plain(seen.joined())
     }
+
+    /**
+     What was drawn as one sign each, in the order of [letters], with the marks over it. Programs that turn Arabic
+     round letter by letter also turn lam and alef, which are one sign, and put marks before their letters. Empty
+     if no letter has a place.
+     */
+    private static func signs(_ letters: [(text: String, at: Double?)]) -> [(text: String, at: Double)] {
+        // Letters that are drawn as one, such as lam and alef, share their place, or only the first has one.
+        var signs: [(text: String, at: Double)] = [], first = "", over = ""
+        for (i, l) in letters.enumerated() {
+            if isMark(l.text) {
+                // It belongs to the letter it stands over, whichever of the two comes first.
+                func far(_ from: Double?) -> Double { if let at = l.at, let from { abs(at - from) } else { .infinity } }
+                let isAhead = far(letters[(i + 1)...].first { !isMark($0.text) }?.at) < far(signs.last?.at)
+                if isAhead || signs.isEmpty && first.isEmpty { over += l.text } else if signs.isEmpty { first += l.text } else { signs[signs.count - 1].text += l.text }
+                continue
+            }
+            let new = l.text + over
+            over = ""
+            if let at = l.at, signs.last.map({ abs($0.at - at) > 0.01 }) ?? true {
+                signs.append((first + new, at))
+                first = ""
+            } else if signs.isEmpty {
+                first += new
+            } else if l.at != nil, l.text == "\u{644}", let alef = signs[signs.count - 1].text.unicodeScalars.first, "\u{622}\u{623}\u{625}\u{627}\u{671}".unicodeScalars.contains(alef) {
+                // As one sign it is always lam and then alef: these were turned round.
+                signs[signs.count - 1].text = new + signs[signs.count - 1].text
+            } else { signs[signs.count - 1].text += new }
+        }
+        return signs
+    }
+
+    /// The same without looking at the order: a word that a program has put into order already.
+    static func mended(_ letters: [(text: String, at: Double?)]) -> String {
+        let signs = signs(letters)
+        return plain((signs.isEmpty ? letters.map(\.text) : signs.map(\.text)).joined())
+    }
+
+    private static func isMark(_ s: String) -> Bool { s.unicodeScalars.allSatisfy { $0.properties.generalCategory == .nonspacingMark } }
 
     /// The letters themselves in place of shapes and of letters drawn as one, such as "ﬁ"; without signs that nobody sees.
     static func plain(_ s: String) -> String {

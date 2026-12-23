@@ -206,8 +206,12 @@ extension PdfRaw {
     private func note(on n: Int) -> String? {
         let page = self[n].dict
         if let said = page[Self.dress].flatMap({ self[$0].object.text }) { return said }
-        guard let text = streams(page).first.flatMap({ decoded(self[$0]) }), text.starts(with: Self.begin + Data("%".utf8)) else { return nil }
-        return String(decoding: text.dropFirst(Self.begin.count + 1).prefix { $0 != 10 }, as: UTF8.self)
+        for part in streams(page) {
+            // It may also have made one drawing of all, or put something before them.
+            guard let text = decoded(self[part]), let said = text.range(of: Self.begin + Data("%".utf8)) else { continue }
+            return String(decoding: text[said.upperBound...].prefix { $0 != 10 && $0 != 13 }, as: UTF8.self)
+        }
+        return nil
     }
 
     func isDressed(_ n: Int) -> Bool { note(on: n) != nil }

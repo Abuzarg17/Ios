@@ -18,6 +18,9 @@ enum TextOwn {
     /// Whether a page that says so many letters itself has to be read.
     static func isPart(_ count: Int, picture: @autoclosure () -> Bool) -> Bool { count < few || count < little && picture() }
 
+    /// Whether pictures with so many dots can hold text to read, on a page of this [size] in points: if they filled it, they would have 50 an inch.
+    static func mayHoldText(dots: Double, on size: CGSize) -> Bool { size.width > 0 && size.height > 0 && dots >= size.width * size.height / 2 }
+
     /// A few letters more are only misread.
     static func says(_ read: Int, moreThan own: Int) -> Bool { read * 4 > own * 5 }
 

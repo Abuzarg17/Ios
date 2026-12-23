@@ -131,18 +131,18 @@ enum ConvertPdfWords {
         return box.isNull ? nil : box
     }
 
-    /// Its letters, each with its place in the page's own points if PDFKit knows that.
-    private static func parts(_ w: Found, _ page: PDFPage) -> [(text: String, box: CGRect?)] {
-        var at = w.range?.location ?? 0
-        return w.text.map { letter in
+    /// These [letters], which begin at [from] in the page's text, each with its place in the page's own points if PDFKit knows that.
+    private static func parts(_ letters: [String], _ from: Int?, _ page: PDFPage) -> [(text: String, box: CGRect?)] {
+        var at = from ?? 0
+        return letters.map { letter in
             defer { at += letter.utf16.count }
-            return (String(letter), w.range == nil ? nil : box(NSRange(location: at, length: letter.utf16.count), page))
+            return (letter, from == nil ? nil : box(NSRange(location: at, length: letter.utf16.count), page))
         }
     }
 
     /// By where the first and the last letter of a word stand.
     private static func direction(_ w: Found, _ page: PDFPage, _ shown: (CGRect) -> CGRect) -> ConvertWay {
-        let letters = parts(w, page)
+        let letters = parts(w.text.map { String($0) }, w.range?.location, page)
         guard letters.count > 2, let first = letters[0].box.map(shown), let last = letters[letters.count - 1].box.map(shown) else { return .along }
         let rtl = ConvertLayout.isRtl(w.text), dx = last.midX - first.midX, dy = last.midY - first.midY
         if abs(dy) > abs(dx) { return (dy < 0) != rtl ? .up : .down }
@@ -153,23 +153,20 @@ enum ConvertPdfWords {
 
     /// What stands there. [along]: how far along its line a place is.
     private static func letters(_ w: Found, _ page: PDFPage, _ along: (CGRect) -> Double) -> String {
-        w.rtl ? ConvertLayout.word(parts(w, page).map { (text: $0.text, at: $0.box.map(along)) }) : ConvertLayout.plain(w.text)
+        // Marks over letters have places of their own.
+        w.rtl ? ConvertLayout.word(parts(w.text.unicodeScalars.map { String($0) }, w.range?.location, page).map { (text: $0.text, at: $0.box.map(along)) }) : ConvertLayout.plain(w.text)
+    }
+
+    /// A word of Hebrew or Arabic, which begins at [from] in the page's text, as PDFKit has put it into order, with lam and alef and the marks as they are read.
+    static func mended(_ word: String, _ from: Int, _ page: PDFPage) -> String {
+        let letters = parts(word.unicodeScalars.map { String($0) }, from, page), there = letters.compactMap(\.box)
+        guard let first = there.first, let last = there.last else { return ConvertLayout.plain(word) }
+        // It can run up the side of the page.
+        let isAcross = abs(last.midX - first.midX) >= abs(last.midY - first.midY)
+        return ConvertLayout.mended(letters.map { (text: $0.text, at: $0.box.map { isAcross ? $0.midX : $0.midY }) })
     }
 
     private static func isBold(_ font: UIFont) -> Bool { font.fontDescriptor.symbolicTraits.contains(.traitBold) || EditPdfFont.isBold(font.fontName) }
 
-    private static func hasUnseen(_ page: PDFPage) -> Bool {
-        var resources: CGPDFDictionaryRef?, fonts: CGPDFDictionaryRef?, found = false
-        guard let dict = page.pageRef?.dictionary, CGPDFDictionaryGetDictionary(dict, "Resources", &resources), let resources,
-              CGPDFDictionaryGetDictionary(resources, "Font", &fonts), let fonts else { return false }
-        CGPDFDictionaryApplyBlock(fonts, { _, object, _ in
-            var font: CGPDFDictionaryRef?, name: UnsafePointer<CChar>?
-            if CGPDFObjectGetValue(object, .dictionary, &font), let font, CGPDFDictionaryGetName(font, "BaseFont", &name), let name {
-                let name = String(cString: name)
-                found = found || unseen.contains(where: name.contains)
-            }
-            return !found
-        }, nil)
-        return found
-    }
+    private static func hasUnseen(_ page: PDFPage) -> Bool { TextDrawn(page)?.fonts.contains { font in unseen.contains(where: font.contains) } ?? false }
 }

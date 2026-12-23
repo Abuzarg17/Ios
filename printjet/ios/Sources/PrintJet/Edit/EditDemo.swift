@@ -33,7 +33,7 @@ extension EditDesk {
         case "tool-edit-covers":
             blur(CGRect(origin: at(0.12, 0.3), size: CGSize(width: w * 0.5, height: h * 0.06)))
             choose(.hide)
-            for one in line(at(0.14, 0.45), at(0.7, 0.45)) { add(one) }
+            for one in line(at(0.14, 0.222), at(0.7, 0.222)) { add(one) }
         default: break
         }
     }

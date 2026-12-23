@@ -424,9 +424,10 @@ enum ToolChecks {
         (edit.numbers, edit.footer, edit.pages[1].back) = (PagesNumbers(), footer, .plain(Argb(0xFFFFEECC)))
         try PdfFile.write(PagesFile.make(edit, .phone), to: plain)
         try PdfFile.write(PdfFile.open(plain), to: locked, password: "abc")
+        let written = try PdfFile.raw(PdfFile.open(locked, password: "abc")), first = written.pages()[0].dict
         let again = try Self.edit(PdfFile.open(locked, password: "abc"), in: folder)
         try need(again.numbers?.note == edit.numbers?.note && again.footer?.note == edit.footer?.note && again.pages.map(\.back) == edit.pages.map(\.back),
-                 "numbers \(again.numbers != nil), footer \(again.footer?.text ?? "none"), paper \(again.pages.map { $0.back != nil })")
+                 "numbers \(again.numbers != nil), footer \(again.footer?.text ?? "none"), paper \(again.pages.map { $0.back != nil }); a page has \(first.keys.sorted()) and draws “\(String(decoding: (written.content(first) ?? Data()).prefix(120), as: UTF8.self))”")
         let left = try PdfFile.open(again.base).page(at: 0)?.string ?? ""
         try need(!left.contains("Größe"), "the old footer stays: \(left)")
     }

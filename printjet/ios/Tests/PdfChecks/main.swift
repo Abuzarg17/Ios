@@ -418,6 +418,16 @@ do {
     same("a watermark is found again", n.map(p.watermarks), [[said], [], []])
     same("so are numbers", n.map(p.isAsDressed), [false, true, false])
     check("the third page has nothing of it", p.content(p[n[2]].dict) == from.content(from.pages()[2].dict))
+    // PDFKit, which writes PDFs with a password, leaves out what it doesn't know of a page, and may make one drawing of all.
+    for before in ["", "q\n"] {
+        let other = try bound(new), page = other.pages()[1].number
+        other[page].dict["PrintJetPages"] = nil
+        other[page].dict["Contents"] = .ref(other.add(PdfEntry(object: .dict([:]), stream: Data(before.utf8) + (other.content(other[page].dict) ?? Data()) + Data((before.isEmpty ? "" : "\nQ").utf8))))
+        let again = try bound(other), number = again.pages()[1].number, known = again.isAsDressed(number), note = again.undress(number)
+        same("the note is found among the drawings, too \(before.count)", note, said)
+        let left = try bound(again)
+        check("and taken off", known && !all(left).contains("%PrintJet") && !all(left).contains("PrintJetPages") && words(left) == ["one", "two", "three"])
+    }
     same("their note", p.undress(n[1]), said)
     p.removeWatermarks(on: n[0])
     let bare = try bound(p)

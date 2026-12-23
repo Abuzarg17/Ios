@@ -186,9 +186,10 @@ final class EditPdfFont {
     static func isBold(_ name: String) -> Bool {
         let low = name.lowercased()
         if ["bold", "black", "heavy"].contains(where: low.contains) { return true }
-        // Not "DemiLight", nor "Academic".
+        // Not "DemiLight", nor "Academic" and "Akademie".
         if name.range(of: "(Demi|(?<![A-Z])DEMI|(?<![A-Za-z])demi)(?![ _-]?[Ll](ight|IGHT))", options: .regularExpression) != nil { return true }
-        if low.range(of: "[-_ ](bd|blk|medi)([^a-z]|ital|mt|$)|(^|\\+)(cm|sf|ec|la|t5)(ss)?bx", options: .regularExpression) != nil { return true }
+        // Such as "-Bd", "-BdCnIt" and "-HvObl"; TeX has names of its own.
+        if low.range(of: "[-_ ](sm|x|ex|ult)?(bd|blk|hv|medi)(cn|cd|ex|it|ita|ital|o|ob|obl|ou|mt|ps)*([^a-z]|$)|(^|\\+)(cm|sf|ec|la|t5)(ss)?bx", options: .regularExpression) != nil { return true }
         guard let at = low.range(of: "wght") else { return false }
         let after = low[at.upperBound...].prefix(while: \.isHexDigit), before = low[..<at.lowerBound].reversed().prefix(while: \.isNumber)
         // Apple writes it as a number of 65,536 parts, in hexadecimal digits.

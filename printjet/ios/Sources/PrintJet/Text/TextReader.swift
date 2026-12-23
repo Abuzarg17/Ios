@@ -108,21 +108,22 @@ actor TextReader {
     /// Every word with its place, line by line; nil if PDFKit doesn't find one of them again.
     private static func words(_ text: String, on page: PDFPage) -> [[Word]]? {
         /// The words from [at] on, if they are [word].
-        func found(_ word: String, _ at: Int) -> CGRect? {
+        func found(_ word: String, _ at: Int) -> (at: Int, box: CGRect)? {
             guard let part = page.selection(for: NSRange(location: at, length: word.utf16.count)), part.string?.trimmingCharacters(in: .whitespacesAndNewlines) == word else { return nil }
             let box = part.bounds(for: page)
-            return box.width > 0 && box.height > 0 ? box : nil
+            return box.width > 0 && box.height > 0 ? (at, box) : nil
         }
         var out: [[Word]] = [], breaks = 0, counted = text.startIndex
         for line in text.split(whereSeparator: \.isNewline) {
             for sign in text[counted..<line.startIndex] where sign.isNewline { breaks += sign.utf16.count }
             counted = line.startIndex
             var words: [Word] = []
+            let rtl = ConvertLayout.hasRtl(String(line))
             for part in line.split(whereSeparator: \.isWhitespace) {
                 let word = String(part), at = part.startIndex.utf16Offset(in: text)
                 // Some versions of iOS don't count the line breaks.
-                guard let box = found(word, at) ?? found(word, at - breaks) else { return nil }
-                words.append((word, box))
+                guard let there = found(word, at) ?? found(word, at - breaks) else { return nil }
+                words.append((rtl ? ConvertPdfWords.mended(word, there.at, page) : word, there.box))
             }
             if !words.isEmpty { out.append(words) }
         }

@@ -6,8 +6,13 @@ struct MathsPageView: View {
     var page: String
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var size
+    @State private var isShown = false
 
-    var body: some View { MathsWeb(html: MathsPage.screen(page, style: MathsModel.style, colours: colours, size: letters)) }
+    var body: some View {
+        // The first page takes a moment, until iOS has started what shows it.
+        MathsWeb(html: MathsPage.screen(page, style: MathsModel.style, colours: colours, size: letters)) { isShown = true }
+            .overlay { if !isShown { ProgressView() } }
+    }
 
     private var letters: Double {
         Double(UIFontMetrics(forTextStyle: .body).scaledValue(for: 17, compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))))
@@ -27,8 +32,9 @@ struct MathsPageView: View {
 /// A page of PrintJet's own: no scripts, nothing loaded, two fingers enlarge it.
 private struct MathsWeb: UIViewRepresentable {
     var html: String
+    var shown: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(done: shown) }
 
     func makeUIView(context: Context) -> WKWebView {
         let settings = WKWebViewConfiguration()
@@ -55,6 +61,14 @@ private struct MathsWeb: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         var shown = ""
         private var again = 0
+        private let done: () -> Void
+
+        init(done: @escaping () -> Void) { self.done = done }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { done() }
+
+        // Nor shall it turn for ever if the page doesn't come.
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { done() }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy { action.navigationType == .other ? .allow : .cancel }
 

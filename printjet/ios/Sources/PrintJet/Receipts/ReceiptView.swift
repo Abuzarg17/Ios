@@ -211,7 +211,7 @@ private struct ReceiptOpenBody: View {
         let editing = model.draft != nil
         return ToolFrame(
             job: job, keeping: Keeping(from: model.sources, kind: .receipts), ready: !editing || model.canSave,
-            summary: editing ? "Your changes" : model.receipts.count == 1 ? "Data as a PDF" : "Data of \(model.receipts.count) receipts as a PDF", detail: editing ? nil : model.title,
+            summary: editing ? "Your changes" : model.receipts.count == 1 ? "Data as a PDF" : "\(model.receipts.count) receipts as a PDF", detail: editing ? nil : model.title,
             first: editing ? ToolStep(title: "Save") { model.save() } : nil, doing: "Making the PDF", make: model.makePdf
         ) {
             ScrollViewReader { scroll in

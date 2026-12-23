@@ -80,6 +80,41 @@ struct ConvertColumns {
         return true
     }
 
+    /**
+     Where two tables part that stand right above each other in [rows], such as the head of a bill, what was
+     bought and the sums: together they have only the columns of the narrower one, with two pieces of a line in
+     one cell. Nil if they are one.
+     */
+    func change(_ rows: ArraySlice<ConvertRow>) -> Int? {
+        let several = rows.indices.filter { rows[$0].pieces.count > 1 }, wide = several.filter { cells(rows[$0]) < rows[$0].pieces.count }
+        guard let first = wide.first, var last = wide.last, wide.count * 2 >= several.filter({ (first...last).contains($0) }).count,
+              case let lines = wide.map({ rows[$0] }), let own = ConvertColumns(lines[...]), own.count > count, own.isFiner(than: self, lines) else { return nil }
+        // Those that reach across its columns, or all the others.
+        let isWide = Set(wide), narrow = several.filter { !isWide.contains($0) }, across = narrow.filter { own.crosses(rows[$0].pieces) }, others = across.isEmpty ? narrow : across
+        if let after = others.first(where: { $0 > first }), after < last {
+            // Several in turn: each has some lines of its own, or it is one table with a few cells that differ.
+            let again = wide.first { $0 > after } ?? last
+            guard wide.filter({ $0 < after }).count > 2, others.filter({ (after..<again).contains($0) }).count > 2 else { return nil }
+            last = after - 1
+        }
+        // One or two lines above it are its heads.
+        if let end = others.last(where: { $0 < first }), several.filter({ $0 <= end }).count > 2, ConvertColumns(rows[...end]) != nil { return end + 1 }
+        return others.first { $0 > last }.flatMap { ConvertColumns(rows[..<$0]) == nil ? nil : $0 }
+    }
+
+    /// Whether it parts more than numbers from their units in [rows], such as "€" that stands apart from the price.
+    private func isFiner(than other: ConvertColumns, _ rows: [ConvertRow]) -> Bool {
+        var texts: [Int: [String]] = [:], within: [Int: Set<Int>] = [:]
+        for p in rows.lazy.flatMap(\.pieces) {
+            texts[column(of: p), default: []].append(p.text)
+            within[other.column(of: p), default: []].insert(column(of: p))
+        }
+        func isUnit(_ n: Int) -> Bool { texts[n].map { all in !all.contains { $0.contains(where: \.isNumber) } && Set(all).count <= max(1, all.count / 3) } ?? true }
+        return within.values.contains { $0.count > 1 && !$0.contains(where: isUnit) }
+    }
+
+    private func crosses(_ pieces: [ConvertPiece]) -> Bool { pieces.contains { p in cuts.contains { p.left < $0 && p.right > $0 } } }
+
     func crosses(_ row: ConvertRow) -> Bool { cuts.contains { row.left < $0 && row.right > $0 } }
 
     func column(of p: ConvertPiece) -> Int {

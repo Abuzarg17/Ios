@@ -158,6 +158,26 @@ p = made { p in
 same("cells of several lines stay whole", cells(p.blocks().first), [["Item", "Number", "Price"], ["A rose that climbs, two years old", "12", "250.00"], ["Spade", "1", "8.00"], ["Soil for the roses", "3", "9.00"]])
 same("the text below isn't in it", texts(Array(p.blocks().dropFirst())), ["Below the table the text goes on across all of its columns."])
 
+// Tables that stand right above each other: who the bill is for, what was bought, the sums.
+let head = [["Number of the bill", "4711"], ["Day it was written", "12 May"], ["To be paid until", "30 May"]], sums = [["All of it without tax", "307.75"], ["To be paid", "366.22"]]
+let items = [["No.", "What", "Number", "Price"], ["1", "Garden chair", "2", "99.00"], ["2", "Lamp", "", "8.75"], ["3", "Window", "1", "200.00"]]
+func bill(_ parts: [([[String]], [Double])]) -> Page {
+    made { p in
+        var y = 100.0
+        for (rows, at) in parts { for row in rows { for (c, t) in row.enumerated() where !t.isEmpty { p.at(at[c], y, t) }; y += 15 } }
+    }
+}
+let two = [50.0, 350], four = [50.0, 90, 250, 350]
+var stacked = bill([(head, two), (items, four), (sums, two)]).blocks()
+same("a table right below a narrower one", stacked.prefix(2).map { cells($0) }, [head, items])
+same("and the sums below it", texts(Array(stacked.dropFirst(2))), sums.map { $0.joined(separator: "\t") })
+let long30 = (1...30).map { ["day \($0)", "\($0 * 7) km"] }
+same("a short one below a long one", bill([(long30, [50, 250]), (items, four)]).blocks().map { cells($0) }, [long30, items])
+let heads = [["What was bought", "Price of one piece"], ["in this year", "without tax"], ["by the garden", "in euros"]], prices = [["Chair", "€", "49.50"], ["Lamp", "€", "8.75"], ["Window", "€", "200.00"], ["Paint", "€", "3.25"]]
+same("a sign apart from its number is no column", bill([(heads, [50, 250]), (prices, [50, 250, 290])]).blocks().map { cells($0) }, [heads + prices.map { [$0[0], "€ " + $0[2]] }])
+let names = [["Ann", "Example", "12 Long Street", "London"], ["Bob", "Sample", "3 Short Street", "Leeds"], ["Cat", "Other", "5 New Road", "York"]]
+same("one line of heads stays with its table", bill([([["Name of the person", "Where they live now"]], [50, 250]), (names, [50, 90, 250, 340])]).blocks().count, 1)
+
 // Gaps of one and a half letters part cells, those of one letter don't.
 p = made { p in
     for (r, row) in [["Tea", "12", "3.00"], ["Jam", "14", "4.50"], ["Oat", "11", "2.75"]].enumerated() { for (c, t) in row.enumerated() { p.at([50, 80, 105][c], 100 + 15 * Double(r), t) } }
@@ -207,6 +227,11 @@ p = made { p in for r in 0..<1600 { for c in 0..<6 { p.at(50 + 90 * Double(c), 1
 let begun = clock(), long = p.blocks(), took = Double(clock() - begun) / Double(CLOCKS_PER_SEC)
 same("a table of 1600 lines", cells(long.first).count, 1600)
 same("within seconds (\(took))", took < 15, true)
+// Many tables right below each other on it.
+p = made { p in for r in 0..<800 { for (c, x) in (r / 5 % 2 == 0 ? [50.0, 300] : [50, 130, 300, 400]).enumerated() { p.at(x, 100 + 15 * Double(r), r / 5 % 2 == 0 && c == 0 ? "a cell as wide as two" : "cell\(r)") } } }
+let since = clock(), tables = p.blocks(), spent = Double(clock() - since) / Double(CLOCKS_PER_SEC)
+same("tables of five lines", tables.map { cells($0).count }, Array(repeating: 5, count: 160))
+same("within seconds, too (\(spent))", spent < 15, true)
 
 // MARK: - From right to left
 
@@ -247,6 +272,17 @@ same("lam and alef share a place", placed(salam), "سلام")
 same("or only the first has one", placed([("س", 40), ("ل", 30), ("ا", nil), ("م", 20)]), "سلام")
 same("written as it is seen", placed([("م", 20), ("ل", 30), ("ا", 30), ("س", 40)]), "سلام")
 same("with the shapes of letters", placed([("ﺳ", 40), ("ﻼ", 30), ("ﻡ", 20)]), "سلام")
+same("lam and alef turned round with the others", [placed([("س", 40), ("ا", 30), ("ل", 30), ("م", 20)]), placed([("م", 20), ("ا", 30), ("ل", 30), ("س", 40)]), placed([("ا", 30), ("ل", 30)])], ["سلام", "سلام", "لا"])
+same("other alefs, and two signs", [placed([("أ", 30), ("ل", 30), ("م", 20)]), placed([("ا", 40), ("ل", 35), ("م", 20)])], ["لأم", "الم"])
+let shadda = "\u{651}", fatha = "\u{64E}"
+same("a mark goes with the letter it stands over", [
+    placed([("س", 40), (shadda, 40.4), ("ل", 30), ("ا", 30), ("م", 20)]), placed([(shadda, 40.4), ("س", 40), ("ل", 30), ("ا", 30), ("م", 20)]),
+    placed([("م", 20), ("ل", 30), ("ا", 30), ("س", 40), (shadda, 40.4)]), placed([("م", 20), ("ل", 30), ("ا", 30), (shadda, 40.4), ("س", 40)]),
+    placed([(shadda, nil), ("س", 40), ("ل", 30), ("ا", 30), ("م", 20)]), placed([("س", 40), (shadda, nil), ("ل", 30), ("ا", 30), ("م", 20)]),
+], Array(repeating: "س" + shadda + "لام", count: 6))
+func mended(_ letters: [(String, Double?)]) -> String { ConvertLayout.mended(letters.map { (text: $0.0, at: $0.1) }) }
+same("put into order by PDFKit", [mended([(shadda, 40.4), ("س", 40), ("ا", 30), ("ل", 30), ("م", 20)]), mended([("س", 1), ("ا", 2), ("ل", 3)]), mended([("ا", nil), ("ﻻ", nil)])], ["س" + shadda + "لام", "سال", "الا"])
+same("several marks", placed([("س", 40), (fatha, 40.2), (shadda, 40.2), ("م", 20), (fatha, 20.1)]), "س" + fatha + shadda + "م" + fatha)
 same("a word in reading order stays", placed([("ש", 40), ("ל", 30), ("ו", 20), ("ם", 10)]), "שלום")
 same("one that starts with its number", placed([("3", 20), ("+", 30), ("4", 40), ("ש", 10)]), "3+4ש")
 same("a number is as it is seen", [placed("1234567-03".enumerated().map { (String($1), Double($0 < 7 ? $0 + 3 : $0 == 7 ? 2 : $0 - 8)) }), placed([("(", 1), ("3", 2), (")", 3)])], ["03-1234567", "(3)"])

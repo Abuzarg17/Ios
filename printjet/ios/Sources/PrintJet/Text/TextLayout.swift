@@ -15,7 +15,8 @@ enum TextLayout {
             let from = all.count
             for p in some {
                 let b = TextBox(p.box)
-                all.append(Read(id: all.count, text: p.text.trimmingCharacters(in: .whitespacesAndNewlines), sure: Double(p.sure),
+                let text = p.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                all.append(Read(id: all.count, text: text, letters: Double(text.count), sure: Double(p.sure),
                                 box: TextBox(b.left * size.width, b.top * size.height, b.right * size.width, b.bottom * size.height)))
             }
             return Array(all[from...])
@@ -38,8 +39,8 @@ enum TextLayout {
         // Long lines count more than short ones.
         var letters = 0.0, sure = 0.0
         for p in all {
-            letters += Double(p.text.count)
-            sure += p.sure * Double(p.text.count)
+            letters += p.letters
+            sure += p.sure * p.letters
         }
         return TextPage(parts: parts, source: source, sure: letters == 0 ? 1 : sure / letters)
     }
@@ -59,6 +60,7 @@ enum TextLayout {
     private struct Read {
         var id: Int
         var text: String
+        var letters: Double
         var sure: Double
         var box: TextBox
 
@@ -109,7 +111,7 @@ enum TextLayout {
             var wide = 0.0, letters = 0.0, count = 0.0
             for p in rows.joined() {
                 wide += p.box.width
-                letters += Double(p.text.count)
+                letters += p.letters
                 count += 1
             }
             let isProse = wide > width * 0.3 * count || letters > 45 * count, marks = several.filter { TextLayout.isMark($0[0].text) }.count
@@ -127,11 +129,14 @@ enum TextLayout {
         var out: [Found] = [], from = 0
         while from < rows.count {
             guard rows[from].count > 1 else { from += 1; continue }
-            var to = from + 1
-            while to < rows.count, near(rows[to - 1], rows[to]), columns(rows[from...to]) != nil { to += 1 }
+            var to = from + 1, columns = Columns()
+            _ = columns.take(rows[from..<to])
+            while to < rows.count, near(rows[to - 1], rows[to]), case var next = columns, next.take(rows[from...to]) { (columns, to) = (next, to + 1) }
             // It ends with a row that has columns, or with the rest of a cell.
+            let end = to
             while rows[to - 1].count < 2, !goesOn(rows[to - 2], rows[to - 1]) { to -= 1 }
-            if let columns = columns(rows[from..<to]), case let found = Found(rows: Array(rows[from..<to]), columns: columns), found.isTable(width) {
+            if to < end { columns = Columns(rows[from..<to]) }
+            if let columns = columns.found, case let found = Found(rows: Array(rows[from..<to]), columns: columns), found.isTable(width) {
                 out.append(found)
                 from = to
             } else {
@@ -154,15 +159,69 @@ enum TextLayout {
 
     private static func column(_ p: Read, _ columns: [ClosedRange<Double>]) -> Int? { columns.firstIndex { p.box.left <= $0.upperBound && p.box.right >= $0.lowerBound } }
 
-    /// Where the columns are, if every row has at most one piece in each, with room between them; else nil.
-    private static func columns(_ rows: ArraySlice<[Read]>) -> [ClosedRange<Double>]? {
-        let all: [Read] = Array(rows.joined()), high: Double = all.reduce(0.0) { $0 + $1.high }, gap: Double = high / Double(max(1, all.count)) * 0.4
-        var out: [ClosedRange<Double>] = []
-        for p in all.sorted(by: { $0.box.left < $1.box.left }) {
-            if let last = out.last, p.box.left < last.upperBound + gap { out[out.count - 1] = last.lowerBound...max(last.upperBound, p.box.right) } else { out.append(p.box.left...max(p.box.left, p.box.right)) }
+    /// Where the columns of some rows are. A page can have thousands of rows, and most stand where those before them do.
+    private struct Columns {
+        /// Nil if a row has two pieces in one of them, or if there is only one.
+        private(set) var found: [ClosedRange<Double>]?
+        private var high = 0.0, count = 0.0
+        /// The widest gap within a column, and the narrowest between two: they stay as they are if the least gap that parts two lies between these.
+        private var hole = 0.0, room = 0.0
+        private var gap: Double { high / max(1, count) * 0.4 }
+
+        init() {}
+
+        init(_ rows: ArraySlice<[Read]>) {
+            rows.joined().forEach { add($0) }
+            look(rows)
         }
-        guard out.count > 1, rows.allSatisfy({ r in Set(r.map { column($0, out) }).count == r.count }) else { return nil }
-        return out
+
+        /// Whether [rows] have columns; all but the last of them were taken before.
+        mutating func take(_ rows: ArraySlice<[Read]>) -> Bool {
+            let new = rows[rows.endIndex - 1]
+            new.forEach { add($0) }
+            if !fit(new) { look(rows) }
+            return found != nil
+        }
+
+        private mutating func add(_ p: Read) {
+            high += p.high
+            count += 1
+        }
+
+        /// Puts a row where the others stand; false if it isn't as easy as that.
+        private mutating func fit(_ row: [Read]) -> Bool {
+            guard var all = found, case let gap = gap, gap > hole, gap <= room else { return false }
+            var last = -1
+            for p in row {
+                let near = all.indices.filter { p.box.left < all[$0].upperBound + gap && p.box.right > all[$0].lowerBound - gap }
+                guard near.count == 1, near[0] > last, case let c = all[near[0]] else { return false }
+                last = near[0]
+                hole = max(hole, p.box.left - c.upperBound, c.lowerBound - p.box.right)
+                all[last] = min(c.lowerBound, p.box.left)...max(c.upperBound, p.box.right)
+            }
+            found = all
+            room = zip(all, all.dropFirst()).map { $1.lowerBound - $0.upperBound }.min() ?? 0
+            return true
+        }
+
+        /// All of them anew.
+        private mutating func look(_ rows: ArraySlice<[Read]>) {
+            var out: [ClosedRange<Double>] = []
+            (hole, room) = (0, .infinity)
+            for p in rows.joined().sorted(by: { $0.box.left < $1.box.left }) {
+                let right = max(p.box.left, p.box.right)
+                if let last = out.last, case let free = p.box.left - last.upperBound {
+                    if free < gap {
+                        hole = max(hole, free)
+                        out[out.count - 1] = last.lowerBound...max(last.upperBound, right)
+                        continue
+                    }
+                    room = min(room, free)
+                }
+                out.append(p.box.left...right)
+            }
+            found = out.count > 1 && rows.allSatisfy { r in Set(r.map { column($0, out) }).count == r.count } ? out : nil
+        }
     }
 
     /// "•", "3." or "(a)".

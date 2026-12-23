@@ -82,7 +82,8 @@ final class Seer: @unchecked Sendable {
         var n = 0
         change { asked += 1; now += 1; most = max(most, now); n = asked }
         defer { change { now -= 1 } }
-        try await Task.sleep(nanoseconds: 2_000_000)
+        // While the ninth fails, the three before it are still being answered, and all others wait for their turn.
+        try await Task.sleep(nanoseconds: broken == 9 && 6...8 ~= n ? 300_000_000 : 2_000_000)
         if n == broken { throw LibraryError("No connection.") }
         let k = min(1, 2000 / max(seen.width, seen.height)), sent = CGSize(width: (seen.width * k).rounded(), height: (seen.height * k).rounded())
         let here = things.compactMap { t -> CGRect? in let i = t.intersection(seen); return i.isNull || i.width * i.height < t.width * t.height * 0.1 ? nil : i }
@@ -140,6 +141,12 @@ part("rest") {
         let broken = Seer(grid(36, 25, 80, 80), broken: 7)
         do { _ = try await broken.count(photo); later("a piece that fails", false) } catch { later("a piece that fails: \(error)", (error as? LibraryError)?.errorDescription == "No connection.") }
         later("and the others are stopped: \(broken.asked) of 21", broken.asked < 21)
+        var most = 0
+        for _ in 0..<60 {
+            let one = Seer(grid(36, 25, 80, 80), broken: 9)
+            do { _ = try await one.count(photo); most = 99 } catch { most = max(most, (error as? LibraryError)?.errorDescription == "No connection." ? one.asked : 98) }
+        }
+        later("nobody asks once one has failed, and why is told: \(most) questions", most == 9)
         let parts = Seer(grid(14, 11, 150, 150))
         _ = try? await parts.count(photo)
         later("the parts are told: \(parts.parts)", parts.parts.first == "0/4" && parts.parts.last == "4/4")

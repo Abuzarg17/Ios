@@ -9,6 +9,7 @@ enum DemoFiles {
         let dir = FileManager.default.temporaryDirectory.appending(path: "Demo files", directoryHint: .isDirectory)
         try? FileManager.default.removeItem(at: dir)
         guard DemoTools.withFiles else { return dir }
+        UserDefaults.standard.set(DemoMode.screen == "files-grid", forKey: "filesGrid")
         let store = LibraryStore(dir: dir, pagesIn: Library.pages)
         do {
             let bills = try store.addFolder("Bills")

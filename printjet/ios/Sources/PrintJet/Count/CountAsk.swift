@@ -232,9 +232,11 @@ struct CountSearch: Sendable {
         let reply: Reply
         do {
             try Task.checkCancellation()
+            // One that waited for its turn doesn't ask any more once another has failed.
+            if let problem = await state.problem { throw problem }
             reply = try await ask(piece.seen, last)
         } catch {
-            await state.leave()
+            await state.leave(error)
             throw error
         }
         await state.leave()
@@ -278,6 +280,8 @@ private actor CountProgress {
     private(set) var least: CGSize
     private var free: Int
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    /// Why the first piece that failed did. The others are of no use any more.
+    private(set) var problem: Error?
     private var finished = 0, all = 1
     /// How far it was when that was last told: more pieces don't put it back.
     private var told = -1.0
@@ -289,7 +293,10 @@ private actor CountProgress {
         if free > 0 { free -= 1 } else { await withCheckedContinuation { waiting.append($0) } }
     }
 
-    func leave() { if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() } }
+    func leave(_ problem: Error? = nil) {
+        self.problem = self.problem ?? problem
+        if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() }
+    }
 
     func atLeast(_ sizes: [CGSize]) {
         for s in sizes { least = CGSize(width: max(least.width, s.width), height: max(least.height, s.height)) }
