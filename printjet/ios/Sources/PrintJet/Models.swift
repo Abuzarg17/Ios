@@ -396,6 +396,8 @@ struct HistoryEntry: Identifiable, Codable {
     var message: String
     /// Stopped with Cancel print (then [ok] is false).
     var cancelled: Bool? = nil
+    /// The document of My files, once it has another name than [title]: it may become private later.
+    var doc: String? = nil
 }
 
 enum Readiness {

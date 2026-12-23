@@ -41,6 +41,8 @@ final class EditModel: ObservableObject {
     @Published private var chosen: EditPiece?
     /// What was written last: more can have been drawn since.
     private var written: (marks: EditMarks, kept: EditKept)?
+    /// The pages with objects when the document was opened.
+    private var had: Set<Int> = []
 
     /// Long edge of a page on the screen, in dots.
     private static let edge: CGFloat = 2400
@@ -72,7 +74,7 @@ final class EditModel: ObservableObject {
         notes = await saver.notes
         opened = file.id
         (self.saver, self.doc, name, from, folder, paper, written) = (saver, base, file.name, docs, own, nil, nil)
-        (found, chosen) = (nil, nil)
+        (found, chosen, had) = (nil, nil, Set(items.map(\.page)))
         desk = EditDesk(EditLettering.ruler, sizes: sizes, items: items.filter { sizes.indices.contains($0.page) }, prefs: .load())
         zoom.reset()
         isOpen = true
@@ -361,6 +363,12 @@ final class EditModel: ObservableObject {
     var pagesLeft: [Int?]? {
         guard let written, !written.marks.covered.isEmpty else { return nil }
         return desk.sizes.indices.map { written.marks.covered.contains($0) ? nil : $0 }
+    }
+
+    /// The pages of what was made that say something else than the document's: there are objects on them, or there were.
+    var anew: Set<Int> {
+        guard let marks = written?.marks else { return [] }
+        return had.union(marks.items.map(\.page)).union(marks.gone.filter { !$0.value.isEmpty }.keys)
     }
 
     /// The new document is in My files: its objects stay beside it, to be changed again.

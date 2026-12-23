@@ -83,6 +83,14 @@ enum ToolCopies {
     static func chosen(_ files: [ToolFile]) { noted += files.map(\.url) }
 }
 
+@MainActor
+final class Locks {
+    static let shared = Locks()
+    /// The tools that are open on a tab.
+    var open: Set<Tool> = []
+    func shows(_ tool: Tool) -> Bool { open.contains(tool) }
+}
+
 enum ToolJob { static func sentence(_ error: Error) -> String { error.localizedDescription } }
 
 @MainActor

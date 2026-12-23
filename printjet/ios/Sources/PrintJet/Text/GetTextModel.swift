@@ -108,6 +108,8 @@ final class GetTextModel: ObservableObject {
     private(set) var reader: TextReader?
     /// Which version of the document of My files is open (Doc.changed): another tool may change it meanwhile.
     private var version: Date?
+    /// What the document's own file has that a new one can't have.
+    private var traits = PdfTraits()
     /// How many photos were just taken for this, and are saved nowhere else.
     private var photos = 0
     /// What the last file made holds of the text.
@@ -168,6 +170,8 @@ final class GetTextModel: ObservableObject {
                     if pages[n] == nil, languages.needsAI { pages[n] = await reader.part(n) }
                 }
                 try Task.checkCancellation()
+                // One with a password can't be asked without it; that it goes is said anyway.
+                traits = made.typed ? PdfTraits() : await Self.traits(of: doc)
                 (self.reader, work, version, edits, showsPage) = (reader, made, doc?.changed, TextEdits(pages), !hides)
             } catch {
                 made.remove()
@@ -181,6 +185,11 @@ final class GetTextModel: ObservableObject {
             if let doc, let old = await Self.leftover(of: doc) { return askToGoOn(old) { [self] in readRest() } }
             readRest()
         }
+    }
+
+    private static func traits(of doc: Doc?) async -> PdfTraits {
+        guard let doc, doc.kind == .pdf, let pdf = try? PdfFile.open(Library.shared.file(of: doc)) else { return PdfTraits() }
+        return await PdfFile.traits(pdf)
     }
 
     /// Marks the document as open here; nil: none is.
@@ -211,7 +220,16 @@ final class GetTextModel: ObservableObject {
     var lostByReplacing: String? {
         var out: [String] = []
         if work?.typed == true { out.append("\(TextWork.noPassword) Anyone who gets the file can open it.") }
-        if converted != nil { out.append("The handwriting is gone then. Save the pages as a new file to keep both.") }
+        if converted != nil { out.append("The handwriting is gone then.") }
+        // Unless the file stays as it is.
+        if converted != nil || !edits.unwritten.isEmpty || traits.isLimited {
+            let library = Library.shared, written = converted != nil || !edits.unwritten.isEmpty
+            if let more = SignatureLoss.words(
+                scanned: converted != nil && library.hasScan(doc), signed: traits.isSigned, limited: traits.isLimited, attached: traits.losesFiles,
+                edited: written && library.isEdited(doc), locked: false
+            ) { return (out + [more]).joined(separator: " ") }
+        }
+        if converted != nil { out.append("Save the pages as a new file to keep both.") }
         return out.isEmpty ? nil : out.joined(separator: " ")
     }
 
@@ -448,7 +466,10 @@ final class GetTextModel: ObservableObject {
                     try TextUnseen.write(text, in: pdf) { try Task.checkCancellation() }
                     try PdfFile.write(pdf, to: out)
                 }
-                return Made(file: out, side: try Self.side(says, from: old, in: folder))
+                let side = try Self.side(says, from: old, in: folder)
+                // Edit PDF would begin with the pages as they were before this text was on them.
+                if !text.isEmpty { try? FileManager.default.removeItem(at: side.appendingPathComponent(EditKept.folder, isDirectory: true)) }
+                return Made(file: out, side: side)
             }
         case .pdf: try await HtmlPdf.write(TextFiles.html(pages), to: out, style: TextFiles.style)
         case .word: try await aside { try TextFiles.word(pages).write(to: out) }
@@ -569,6 +590,15 @@ final class GetTextModel: ObservableObject {
         live.remove(folder.lastPathComponent)
     }
 
+    /// The documents [ids] have become private: no draft of them stays. A tool that is still open has its own copy of the pages.
+    static func hide(_ ids: Set<String>) {
+        disk.async {
+            for folder in (try? FileManager.default.contentsOfDirectory(at: drafts, includingPropertiesForKeys: nil)) ?? [] {
+                if let draft = TextDraft.at(folder), draft.from.contains(where: { $0.map(ids.contains) == true }) { try? FileManager.default.removeItem(at: folder) }
+            }
+        }
+    }
+
     /// Drafts that no open tool has, the newest first; what can't be read, or has become private since, goes.
     private static func left() async -> [(folder: URL, draft: TextDraft)] {
         let live = live, drafts = drafts
@@ -622,6 +652,8 @@ final class GetTextModel: ObservableObject {
                 guard await reader.pages == draft.pages.count else { throw LibraryError("This text can’t be opened any more.") }
                 try Task.checkCancellation()
                 let files = draft.from.map { id in Library.shared[id].map { ToolFile($0) } ?? ToolFile(url: file, name: draft.name) }
+                traits = await Self.traits(of: files.count == 1 ? files[0].doc : nil)
+                try Task.checkCancellation()
                 hold(files.count == 1 ? files[0].doc?.id : nil)
                 self.draft = folder
                 Self.live.insert(folder.lastPathComponent)

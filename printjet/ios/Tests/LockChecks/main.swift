@@ -53,7 +53,8 @@ do {
 
 // Waiting after wrong ones.
 do {
-    let start = Date(timeIntervalSince1970: 1_700_000_000)
+    // Seconds since the iPhone was started: the time of day has no part in it.
+    let start = 50_000.0
     var t = PinTries(), waits: [Int] = []
     for _ in 0..<12 {
         t.failed(start)
@@ -62,11 +63,16 @@ do {
     same("more and more, up to a quarter of an hour", waits, [0, 0, 0, 0, 30, 60, 300, 900, 900, 900, 900, 900])
     same("it runs down", Int(t.left(start + 600)), 300)
     same("and is over", Int(t.left(start + 900)), 0)
-    // The clock is put back by a year: the wait begins again, but it ends.
-    let earlier = start - 365 * 86400
-    same("a clock put back", Int(t.left(earlier)), 900)
-    same("doesn't lock anybody out", Int(t.left(earlier + 900)), 0)
-    check("forgotten after a day", t.isOver(earlier + 90000) && !t.isOver(earlier + 1000))
+    check("forgotten after a day", t.isOver(start + 90000) && !t.isOver(start + 1000))
+    // The iPhone was restarted: the wait begins again, but it ends, and nothing is forgotten by it.
+    check("a restart ends nothing", !t.isOver(20))
+    same("the wait begins again", Int(t.left(20)), 900)
+    same("doesn't lock anybody out", Int(t.left(920)), 0)
+    // As an older PrintJet kept it, with the time of day.
+    var old = try JSONDecoder().decode(PinTries.self, from: Data(#"{"count": 8, "at": 700000000}"#.utf8))
+    check("an older one still counts", !old.isOver(5000) && old.left(5000) == 900 && old.left(5900) == 0)
+    let now = PinTries.clock()
+    check("the clock runs", now > 0 && PinTries.clock() >= now)
 }
 
 // The state: an older version's, and which PIN of the Safe is which.
@@ -331,11 +337,39 @@ do {
     check("a right one in between doesn't help", state.tries[LockState.safeKey]!.left() > 0)
     check("nor do new ones that are free", state.tries[LockState.newSafeKey]!.left() > 0)
     check("elsewhere it ends the counting", state.tries["doc"] == nil)
-    state.tried("doc", right: false, Date().addingTimeInterval(90000))
+    state.tried("doc", right: false, PinTries.clock() + 90000)
     check("a day later nothing is left of it", state.tries[LockState.safeKey] == nil && state.tries[LockState.newSafeKey] == nil)
 }
 
 check("a name with more pages", PublicName.isOf("Contract", "Contract + more") && !PublicName.isOf("Contract", "Contracts + more"))
+
+// PrintJet is closed while a new file made from something private is kept: seen at the moment the list is about to be written.
+do {
+    for (what, isSafe, copies) in [("a copy with a PIN", false, true), ("a copy in the Safe", true, true), ("one made from a locked one", false, false), ("one made in the Safe", true, false)] {
+        let at = dir(), out = Outside(), there = dir()
+        var isWatching = false
+        let shelter = LibraryStore.Shelter(set: { url, on in
+            try out.shelter.set(url, on)
+            if isWatching, !fm.fileExists(atPath: there.path), url.lastPathComponent.hasSuffix(".previous.json") { try fm.copyItem(at: at, to: there) }
+        }, isSet: out.shelter.isSet)
+        let l = LibraryStore(dir: at, shelter: shelter)
+        let doc = try l.add([NewDoc(try made("Secret.txt", "secret"))], to: isSafe ? LibraryStore.safe : nil) { if !isSafe { $0.lock = ItemLock(pin: "a", face: false) } }[0]
+        isWatching = true
+        let new = copies ? try l.copy([doc.id], to: doc.folder)[0] : try l.add([NewDoc(try made("New.txt", "new"))], from: [doc])[0]
+        isWatching = false
+        check("\(what): seen", fm.fileExists(atPath: there.path))
+        let before = LibraryStore(dir: there, shelter: out.shelter)
+        check("\(what): nothing in the open", before.docs.allSatisfy(before.tree.isPrivate) && before.docs.contains { $0.id == doc.id })
+
+        // A moment later: the list has it, but its folder isn't ready.
+        try fm.moveItem(at: at.appendingPathComponent(new.id), to: at.appendingPathComponent(new.id + ".part"))
+        // One that no list knows wasn't complete.
+        try fm.createDirectory(at: at.appendingPathComponent("half.part"), withIntermediateDirectories: true)
+        let after = LibraryStore(dir: at, shelter: out.shelter)
+        check("\(what): it isn't lost, and private", after.tree[new.id].map { after.tree.isPrivate($0) && text(after.file(of: $0)) == (copies ? "secret" : "new") } == true)
+        check("\(what): nothing half-made stays", try !fm.contentsOfDirectory(atPath: at.path).contains { $0.hasSuffix(".part") })
+    }
+}
 
 // What can't be kept out of the backup doesn't go into the Safe, and stays what it was.
 do {

@@ -117,7 +117,9 @@ private struct TextSaving: ViewModifier {
 
     private func keep(_ made: GetTextModel.Made) throws {
         let library = Library.shared, from = (model.work?.files ?? []).compactMap(\.current), folder = try library.place(for: .converted, from: from)
-        let new = try library.change { try $0.add([NewDoc(made.file, side: made.side, take: true)], to: folder, from: from) }
+        // Only the pages themselves show a signature, and typed letters aren't one.
+        let signed = made.side != nil && model.converted == nil && from.contains(where: \.signed)
+        let new = try library.change { try $0.add([NewDoc(made.file, side: made.side, take: true)], to: folder, from: from) { $0.signed = signed } }
         guard let doc = new.first else { return }
         // What was read from receipts belongs to the pages, however they look now.
         if made.side != nil, from.count == 1, model.work?.files.count == 1 { library.attempt { try $0.follow(from[0], to: doc) } }

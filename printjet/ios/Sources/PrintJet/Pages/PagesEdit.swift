@@ -198,6 +198,9 @@ struct PagesEdit: Equatable {
     /// Which of [old]'s pages each page is, itself or as its copy; nil for one from elsewhere.
     func order(in old: PagesEdit) -> [Int?] { pages.map { p in old.at(p.id) ?? old.pages.firstIndex { $0.part == p.part } } }
 
+    /// The pages that are turned, cut or on another paper, so that nothing stands where it did.
+    var changed: Set<Int> { Set(pages.indices.filter { pages[$0].turn != 0 || pages[$0].crop != nil || pages[$0].size != nil }) }
+
     /// Which page of [file] each page is; nil for one from elsewhere.
     func places(in file: URL) -> [Int?] { pages.map { $0.part.file == file ? $0.part.index : nil } }
 }

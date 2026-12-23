@@ -258,7 +258,8 @@ final class EditContent {
         let to = start.map { point($0, way / s.size, 0) } ?? from
         written.append(Written(at: from, end: to, angle: angle, size: high, font: font, isThick: thick))
         if let said = told.text, told.isUsed || letters == nil {
-            runs.append(Run(place: here, text: told.isUsed ? "" : said, at: from, end: to, angle: angle, size: high, colour: (s.mode % 4 == 1 ? s.line : s.fill).colour, font: font))
+            // In the order of the page, as letters are found on it.
+            runs.append(Run(place: here, text: told.isUsed ? "" : said.runsLeft ? said.asRead : said, at: from, end: to, angle: angle, size: high, colour: (s.mode % 4 == 1 ? s.line : s.fill).colour, font: font))
             told.isUsed = true
             return
         }

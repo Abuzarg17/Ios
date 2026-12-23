@@ -162,6 +162,7 @@ do {
     same("after more pages the next that is left", e.next(to: 4, without: [4, 1]), 5)
     same("after the last the one before it", e.next(to: 3, without: [3, 5]), 1)
     same("nothing is left", edit(1).next(to: 1, without: [1]), nil)
+    same("those that stand another way", e.changed, [1])
     same("which pages they were", edit(3, 1).order(in: edit(1, 2, 3)), [2, 0])
 }
 

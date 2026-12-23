@@ -100,6 +100,13 @@ enum ScanDates {
     /// Dates were looked for in it, whether there were any or not.
     static func isDone(_ side: URL) -> Bool { FileManager.default.fileExists(atPath: file(side).path) }
 
+    /// Takes them along when a new file with the same pages takes the document's place.
+    static func follow(_ from: URL, to: URL) throws {
+        guard isDone(from), !isDone(to) else { return }
+        try FileManager.default.createDirectory(at: to, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: file(from), to: file(to))
+    }
+
     static func keep(_ dates: [ScanDate], in side: URL) throws { try JSONEncoder().encode(dates).write(to: file(side), options: .atomic) }
 
     static func kept(in side: URL) -> [ScanDate] { (try? Data(contentsOf: file(side))).flatMap { try? JSONDecoder().decode([ScanDate].self, from: $0) } ?? [] }

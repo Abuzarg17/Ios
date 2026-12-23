@@ -370,6 +370,18 @@ do {
     d.didRead([TranslatePiece(page: 0, text: "", picture: true)])
     go("de")
     check("read by the AI instead", d.language == language("de") && d.readByAI && d.attempt == nil)
+    // Of a long document, two pages into one language and two others into the next.
+    func read(_ pages: ClosedRange<Int>) { d.didRead(pages.map { TranslatePiece(page: $0, text: "", picture: true) }) }
+    d = desk(["one"])
+    go("de")
+    d.aiReads = true
+    read(0...1)
+    go("fr", 1)
+    let half = d.attempt?.pieces.map(\.both)
+    read(2...3)
+    go("es")
+    d.editText(0, "of page 3")
+    check("a correction stays out of the other pages", d.language == language("es") && half != nil && d.attempt?.pieces.map(\.both) == half)
 }
 
 // The AI reads the pages itself.
@@ -628,6 +640,26 @@ do {
     model.enter([])
     await Phone.rest()
     check("not without the PIN", model.desk == nil && kept().isEmpty)
+
+    // It gets one, and My files says so at once, as Library.hideNew does.
+    for shows in [false, true] {
+        let doc = try filed("Diary \(shows).txt", "dear")
+        await model.run(ToolFile(doc))
+        model.keepDraft(now: true)
+        await Phone.rest()
+        check("a draft of it", kept().contains { $0.hasSuffix("draft.json") })
+        Locks.shared.open = shows ? [.translate] : []
+        try lock(doc, "1")
+        model.hide([doc.id])
+        await Phone.rest()
+        check("no draft any more", !kept().contains { $0.hasSuffix("draft.json") })
+        check(shows ? "who works on it goes on" : "gone where nobody works on it", (model.desk != nil) == shows)
+        // Even if the PIN is taken away again: what has been hidden isn't left for later.
+        try lock(doc, nil)
+        model.close()
+        check("nothing stays once it is left", model.desk == nil && !model.isSecret)
+    }
+    Locks.shared.open = []
 }
 
 // MARK: - The files

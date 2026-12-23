@@ -269,7 +269,7 @@ private struct DocScanDesk: View {
 
     private var keeping: Keeping {
         let model = model
-        return Keeping(from: model.sources, kind: .scans, replaces: Library.shared[model.editing?.id], side: { model.side }, pages: { model.order }, set: { doc in
+        return Keeping(from: model.sources, kind: .scans, replaces: Library.shared[model.editing?.id], version: model.editing?.changed, side: { model.side }, pages: { model.order }, set: { doc in
             // Its pages can be edited again only if they lie beside it.
             doc.scanned = MainActor.assumeIsolated { model.side != nil }
         })

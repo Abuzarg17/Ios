@@ -225,15 +225,30 @@ final class AppState: ObservableObject {
 
     var printsPrivate: Bool { document.map { publicTitle($0) == PublicName.locked } == true }
 
-    /// The documents [names] are private from now on: what was printed of them loses its name.
-    func hide(_ names: [String]) {
-        func isOne(_ title: String) -> Bool { names.contains { PublicName.isOf($0, title.replacingOccurrences(of: " + more", with: "")) } }
+    /// Names that became private while a job with one of them was on its way: Activity gets it at the end.
+    private var hiddenNames: [String] = []
+
+    private static func isOne(_ title: String, of names: [String]) -> Bool { names.contains { PublicName.isOf($0, title.replacingOccurrences(of: " + more", with: "")) } }
+
+    /// [old] has got another name.
+    func renamed(_ old: Doc) {
+        guard history.contains(where: { $0.doc == nil && Self.isOne($0.title, of: [old.name]) }) else { return }
+        for i in history.indices where history[i].doc == nil && Self.isOne(history[i].title, of: [old.name]) { history[i].doc = old.id }
+        save(history, "history")
+    }
+
+    /// These documents are private from now on: what was printed of them loses its name.
+    func hide(_ docs: [Doc]) {
+        let names = docs.map(\.name), ids = Set(docs.map(\.id))
+        func isOne(_ title: String) -> Bool { Self.isOne(title, of: names) }
+        func isTold(_ entry: HistoryEntry) -> Bool { entry.title != PublicName.locked && (isOne(entry.title) || entry.doc.map(ids.contains) == true) }
+        hiddenNames += names
         if let i = document?.title, isOne(i), document?.isPrivate == nil { document?.isPrivate = true }
         if let title = pendingBacks?.title, isOne(title) { pendingBacks?.title = PublicName.locked }
         if let title = activityJob?.title, isOne(title) { activityJob?.title = PublicName.locked }
         PrintActivityController.end(where: isOne)
-        guard history.contains(where: { isOne($0.title) }) else { return }
-        for i in history.indices where isOne(history[i].title) { history[i].title = PublicName.locked }
+        guard history.contains(where: isTold) else { return }
+        for i in history.indices where isTold(history[i]) { history[i].title = PublicName.locked }
         save(history, "history")
     }
 
@@ -359,6 +374,7 @@ final class AppState: ObservableObject {
 
     func print() {
         guard let doc = document, let printer = selected else { return }
+        hiddenNames = []
         let options = self.options, title = publicTitle(doc)
         let plan = doc.plan(options: options, selected: selectedPages, printerDuplex: printer.duplex == true)
         guard plan.sheets > 0 else {
@@ -395,6 +411,10 @@ final class AppState: ObservableObject {
             if plan.isManual && !cancelling {
                 do {
                     try await doc.writePDF(faces: plan.passes[1], options: options, to: Self.backsFile)
+                    // Pages of a document that may be in the Safe have no place in the iPhone's backup.
+                    var backs = Self.backsFile, values = URLResourceValues()
+                    values.isExcludedFromBackup = true
+                    try backs.setResourceValues(values)
                     // The address that answered, for sending side 2 after a relaunch.
                     pendingBacks = PendingBacks(title: title, photos: doc.isPhotos, printer: target(printer), options: options,
                                                 pages: pages, sheets: sheets)
@@ -646,6 +666,8 @@ final class AppState: ObservableObject {
     }
 
     private func record(_ entry: HistoryEntry, printer: Printer) {
+        var entry = entry
+        if Self.isOne(entry.title, of: hiddenNames) { entry.title = PublicName.locked }
         history.insert(entry, at: 0)
         history = Array(history.prefix(30))
         save(history, "history")

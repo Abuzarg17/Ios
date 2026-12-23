@@ -200,4 +200,17 @@ struct TextKept: Codable {
     static func write(_ data: Data, in side: URL) throws { try data.write(to: side.appendingPathComponent(name), options: .atomic) }
 
     static func keep(_ pages: [TextPage?], in side: URL) throws { try write(data(pages), in: side) }
+
+    /**
+     Takes what was read along to a file made from the document, from its side folder [from] into the new one [to].
+     [pages]: which of the old pages each new one is, nil for one from elsewhere or one with something covered; left out,
+     they are the same. [anew]: new pages that say something else now, or stand another way. Those are read again.
+     */
+    static func follow(_ from: URL, to: URL, pages: [Int?]? = nil, anew: Set<Int> = []) throws {
+        guard let old = layout(in: from) else { return }
+        let new = (pages ?? Array(old.indices)).enumerated().map { i, was in was.flatMap { !anew.contains(i) && old.indices.contains($0) ? old[$0] : nil } }
+        guard new.contains(where: { $0 != nil }) else { return }
+        try FileManager.default.createDirectory(at: to, withIntermediateDirectories: true)
+        try keep(new, in: to)
+    }
 }

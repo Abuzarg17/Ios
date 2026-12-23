@@ -111,10 +111,22 @@ private struct PagesWork: View {
 
     // MARK: - The pages
 
+    private func keeping(_ own: Doc?) -> Keeping {
+        let model = model, signed = own?.signed == true
+        var out = Keeping(from: model.sources, replaces: own, version: model.version)
+        out.pages = { model.order }
+        out.set = { $0.signed = signed }
+        if own != nil {
+            out.lost = model.losses.asked
+            out.anew = { model.anew }
+        }
+        return out
+    }
+
     private func frame(_ edit: PagesEdit) -> some View {
         let count = edit.pages.count, chosen = model.ticked.count, own = model.own
         return ToolFrame(
-            job: job, keeping: Keeping(from: model.sources, replaces: own, lost: own == nil ? nil : model.losses.asked, pages: { model.order }), ready: !isDragging,
+            job: job, keeping: keeping(own), ready: !isDragging,
             summary: PagesModel.count(count),
             detail: files.hadPassword ? "A new file has no password" : model.losses.isSigned ? "A copy has no digital signature" : model.isChanged && !job.saved ? "Not saved yet" : model.name,
             doing: "Writing the PDF", make: { try await model.make() }, onKept: model.isKept

@@ -67,7 +67,7 @@ struct CompressView: View {
         let done = made.map { Self.size($0.file) }, about = facts.map { level.estimate($0.size, pages: file.pages, scan: $0.scan) }, nothing = done == nil && useless.contains(level)
         let tooBig = facts?.tooBig == true
         return ToolFrame(
-            job: job, keeping: keeping(files.docs.first), ready: facts != nil && !tooBig,
+            job: job, keeping: keeping(files.docs.first, file), ready: facts != nil && !tooBig,
             summary: tooBig ? "Too big" : nothing ? "No smaller" : done.map(Self.text) ?? about.map { "About \(Self.text($0))" } ?? file.name,
             detail: tooBig || nothing ? nil : facts.flatMap { f in (done ?? about).map { Self.saved(f.size, $0) } },
             first: made == nil ? ToolStep(title: "Compress") { compress(file) } : nil, doing: "Saving", make: copy
@@ -98,8 +98,9 @@ struct CompressView: View {
     }
 
     /// Its pages look the same, so it is still what [doc] was.
-    private func keeping(_ doc: Doc?) -> Keeping {
-        Keeping(from: files.docs, replaces: files.original, version: files.version, keepsBeside: true, set: {
+    private func keeping(_ doc: Doc?, _ file: OpenPdf) -> Keeping {
+        let lost = SignatureLoss.words(scanned: false, signed: facts?.signed == true, limited: file.doc.isEncrypted, attached: false, locked: file.hadPassword)
+        return Keeping(from: files.docs, replaces: files.original, version: files.version, lost: lost, keepsBeside: true, samePages: true, anew: { [] }, set: {
             $0.signed = doc?.signed == true
             $0.scanned = doc?.scanned == true
         })

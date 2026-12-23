@@ -216,6 +216,12 @@ func hidden() throws {
     check("what was cut off a page is gone, too", try !everything(sideways).contains("OUTSIDE"))
     if let drawn = Drawn(sideways, 0) { near("its picture lies as it was seen", drawn.red, [60, 130, 140, 170]) }
 
+    // An ID card with its number covered is still printed at its real size.
+    let card = made([latin("<< /Type /Catalog /Pages 2 0 R /PrintJetRealSize true /PrintJetRealSizePages 1 /Metadata 4 0 R >>"), latin("<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 9 9] >>"), latin("<< /Type /Page /Parent 2 0 R >>"), stream("", "SECRET")])
+    let covered = try EditPdf(card)
+    try covered.replace([EditCovered(page: 0, picture: PdfPicture(data: Data([0]), isJpeg: false, width: 1, height: 1, parts: 1), covers: [])])
+    same("a card's real size stays", [covered.pdf.root[RealSize.mark], covered.pdf.root[RealSize.pages], covered.pdf.root["Metadata"]], [.bool(true), .int(1), nil])
+
     // A page whose drawings can't be read: better no file than one with something in it.
     let odd = made([latin("<< /Type /Catalog /Pages 2 0 R >>"), latin("<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 9 9] /Resources << /XObject << /X1 5 0 R >> >> >>"), latin("<< /Type /Page /Parent 2 0 R >>"), latin("<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>"), stream("/Subtype /Form /BBox [0 0 9 9]", "SECRET"), stream("/Filter /Unknown", "x")])
     var stopped = false
@@ -337,7 +343,7 @@ func leaks() throws {
         stream("", "/P << /MCID 0 >> BDC \(say("Old price", 50, 400)) EMC /P << /MCID 1 >> BDC \(say("Other line", 50, 300)) EMC"), stream("", "/P << /MCID 0 >> BDC \(say("Next page", 50, 400)) EMC"), helvetica,
         latin("<< /Type /StructTreeRoot /K 9 0 R >>"), latin("<< /S /Document /P 8 0 R /K [10 0 R 13 0 R] >>"),
         latin("<< /S /Sect /P 9 0 R /Pg 3 0 R /Alt (Old price above) /K [11 0 R 12 0 R << /S /Span /ActualText (Old price inside) /K << /Type /MCR /MCID 0 >> >>] >>"),
-        latin("<< /S /P /P 10 0 R /K 0 /ActualText (Old price told) >>"), latin("<< /S /P /P 10 0 R /K [1] /ActualText (Other line told) >>"), latin("<< /S /P /P 9 0 R /Pg 4 0 R /K 0 /ActualText (Next page told) >>")])
+        latin("<< /S /P /P 10 0 R /K 0 /T (Old price) /ActualText (Old price told) >>"), latin("<< /S /P /P 10 0 R /K [1] /ActualText (Other line told) >>"), latin("<< /S /P /P 9 0 R /Pg 4 0 R /K 0 /ActualText (Next page told) >>")])
     let out = try EditPdf(from), pieces = try out.content(0, measure: measure).pieces
     guard let old = pieces.first(where: { $0.text == "Old price" }) else { return check("the page's text is found", false) }
     try out.takeOut(0, old.places, measure: measure)

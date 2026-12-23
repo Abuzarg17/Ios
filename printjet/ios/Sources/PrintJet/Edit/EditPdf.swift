@@ -69,8 +69,8 @@ final class EditPdf {
         pdf[n].dict["Resources"] = .dict(resources)
     }
 
-    /// What readers are told in the place of what is drawn.
-    private static let said = ["ActualText", "Alt", "E"]
+    /// What readers are told in the place of what is drawn, or as its heading.
+    private static let said = ["ActualText", "Alt", "E", "T"]
 
     /// The numbers of the parts of a page that something was taken out of; what is told of the page names them.
     private var parts: Set<Int> = []
@@ -157,9 +157,11 @@ final class EditPdf {
             from = one.at.upperBound
         }
         out.append(content.subdata(in: from..<content.count))
-        // Drawings that nothing uses any more would stay in the file if they were still listed.
+        // Drawings and what is said of parts would stay in the file if they were still listed.
         let unused = names(content, resources, 0).subtracting(names(out, own, 0))
-        if let list = own["XObject"].map({ pdf[$0].dict }), list.keys.contains(where: unused.contains) { own["XObject"] = .dict(list.filter { !unused.contains($0.key) }) }
+        for kind in ["XObject", "Properties"] {
+            if let list = own[kind].map({ pdf[$0].dict }), list.keys.contains(where: unused.contains) { own[kind] = .dict(list.filter { !unused.contains($0.key) }) }
+        }
         resources = own
         return out
     }
@@ -325,7 +327,7 @@ final class EditPdf {
 
     /// What of a page and of the whole document stays when something was covered: only what can't tell of it.
     private static let ofPage = ["Type", "Parent", "MediaBox", "CropBox", "Rotate", "UserUnit", "Annots"]
-    private static let ofAll = ["Type", "Pages", "Outlines", "AcroForm", "OCProperties", "PageLabels", "Lang", "ViewerPreferences", "PageLayout", "PageMode", "OpenAction", "OutputIntents", "Version"]
+    private static let ofAll = ["Type", "Pages", "Outlines", "AcroForm", "OCProperties", "PageLabels", "Lang", "ViewerPreferences", "PageLayout", "PageMode", "OpenAction", "OutputIntents", "Version", RealSize.mark, RealSize.pages]
 
     /// The files in this PDF, which could hold what is covered, will be left out then.
     static func hasAttachments(_ pdf: PdfRaw) -> Bool {

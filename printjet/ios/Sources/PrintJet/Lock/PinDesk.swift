@@ -54,6 +54,8 @@ final class PinDesk: ObservableObject {
     func ask(_ new: PinScreen) async -> PinAnswer? {
         guard answer == nil else { return nil }
         window.show(PinDeskView())
+        // Without a scene nobody can answer it, and all later ones would wait for this one.
+        guard window.isShowing else { return nil }
         return await withCheckedContinuation { waiting in
             answer = waiting
             screen = new

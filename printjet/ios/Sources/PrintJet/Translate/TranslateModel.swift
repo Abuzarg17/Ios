@@ -47,7 +47,7 @@ final class TranslateModel: ObservableObject {
     private var sources: [Source] = []
     /// The copies of the document's files and the draft; a new one for each document.
     private var dir: URL?
-    /// It was private, or had a password, when it was opened.
+    /// It was private, or had a password, when it was opened, or has become private while it shows (hide).
     private var isLocked = false
     /// It can have got a PIN since.
     var isSecret: Bool { isLocked || !origin.filter(library.tree.isPrivate).isEmpty }
@@ -497,6 +497,16 @@ final class TranslateModel: ObservableObject {
         if desk?.loss == nil || isSecret { forget() }
     }
 
+    /// The documents [ids] have become private: nothing of them stays for later, or shows without their PIN.
+    func hide(_ ids: Set<String>) {
+        guard let desk, !isLocked, !ids.isDisjoint(with: desk.from) else { return }
+        guard Locks.shared.shows(.translate) else { return forget() }
+        // It is still being worked on: it goes when the tool is left (close).
+        isLocked = true
+        saving?.cancel()
+        if let dir { disk.async { try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.draft)) } }
+    }
+
     /// Back to the start: the copies and the draft go.
     func forget() {
         stop()
@@ -542,7 +552,8 @@ final class TranslateModel: ObservableObject {
         for folder in left {
             if desk == nil, !DemoMode.isOn, let data = try? Data(contentsOf: folder.appendingPathComponent(Self.draft)), var old = try? JSONDecoder().decode(TranslateDesk.self, from: data) {
                 old.resume()
-                if old.loss != nil {
+                let tree = library.tree
+                if old.loss != nil, !old.from.contains(where: { tree[$0].map(tree.isPrivate) == true }) {
                     desk = old
                     dir = folder
                     sources = old.sources.map { Source(url: folder.appendingPathComponent($0)) }

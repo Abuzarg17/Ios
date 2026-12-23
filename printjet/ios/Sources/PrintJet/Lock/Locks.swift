@@ -130,7 +130,8 @@ final class Locks: ObservableObject {
 
     func tried(_ key: String, right: Bool) {
         if right, state.tries[key] == nil, key != LockState.newSafeKey { return }
-        try? change { $0.tried(key, right: right) }
+        // Counted in any case, if only until PrintJet is closed: a Keychain that can't be written would allow guessing without a wait.
+        do { try change { $0.tried(key, right: right) } } catch { state.tried(key, right: right) }
     }
 
     /// Somebody gave a PIN of the Safe. Only the real one ends the counting of wrong ones.
@@ -178,7 +179,13 @@ final class Locks: ObservableObject {
         }
         for one in screens where one.path.contains(where: goes) { one.path.removeAll(where: goes) }
         DeletedFiles.shared.forget { id in tree[id].map(tree.isPrivate) != false }
-        forgetSoon()
+        // Also what a document or tool that stays would keep open: its folder, and all else in there, would open without a PIN.
+        open = OpenPins()
+    }
+
+    /// Whether [tool] is open on one of the tabs.
+    func shows(_ tool: Tool) -> Bool {
+        screens.contains { $0.path.contains { if case .tool(let start) = $0 { start.tool == tool } else { false } } }
     }
 
     func lockDemo() {
@@ -220,7 +227,9 @@ final class Locks: ObservableObject {
     /// A private document, a locked folder or the Safe is open on one of the tabs.
     var showsPrivate: Bool {
         let tree = Library.shared.tree
-        return onScreen.contains { LibraryStore.isSafe($0) || tree[$0].map(tree.isPrivate) == true }
+        // A tool gives away what is in the folders it was given, too.
+        let given = screens.flatMap(\.path).flatMap { (route: Route) -> [String] in if case .tool = route { route.shows } else { [] } }
+        return onScreen.contains { LibraryStore.isSafe($0) || tree[$0].map(tree.isPrivate) == true } || given.contains { tree.under($0).contains(where: tree.isPrivate) }
     }
 
     /// For the picture in the app switcher.

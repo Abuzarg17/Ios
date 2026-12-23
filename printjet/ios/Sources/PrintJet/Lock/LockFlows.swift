@@ -51,10 +51,12 @@ extension Locks {
 
     /// One PIN after the other; Face ID is asked for once, for all that allow it. False if the user cancels: then none counts.
     func unlock(_ docs: [Doc], inside: Bool = true) async -> Bool {
-        var got = open
+        var got = open, since = returns
         while let need = needs(docs, inside, got).first {
             await untilOpen()
             guard let answer = await enter(need) else { return false }
+            // PrintJet was left meanwhile: what was open before isn't any more.
+            if returns != since { (got, since) = (open, returns) }
             switch answer {
             case .forgot: guard await removeAll() else { return false }
             case .face: for one in needs(docs, inside, got) where one.lock?.face == true { got.pins.insert(one.key) }
@@ -185,7 +187,10 @@ extension Locks {
             return false
         }
         guard await FaceCheck.askOwner("Take the PIN of PrintJet away") else { return false }
-        do { try change { ($0.app, $0.appFace, $0.tries["app"]) = (nil, false, nil) } } catch { return false }
+        do { try change { ($0.app, $0.appFace, $0.tries["app"]) = (nil, false, nil) } } catch {
+            await sayOverLock("That didn't work", "The PIN couldn't be taken away: \(error.localizedDescription) Restart the iPhone, then try once more.")
+            return false
+        }
         return true
     }
 

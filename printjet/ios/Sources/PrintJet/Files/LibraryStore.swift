@@ -208,14 +208,17 @@ final class LibraryStore {
             made.append(doc)
             all.append(doc)
         }
-        if made.count > 1 {
-            // Should iOS end PrintJet now, each file still has its folder and its PIN.
-            let before = docs
-            undo.insert({ try? self.save(before) }, at: 0)
-            try save(all)
-        }
+        try list(all, &undo)
         for doc in made { try ready(doc) }
         return made
+    }
+
+    /// Before new files are [ready]: should iOS end PrintJet then, each has its folder and its PIN, and `load` does the rest.
+    /// A file that no list knows would turn up in the open.
+    private func list(_ all: [Doc], _ undo: inout Undo) throws {
+        let before = docs
+        undo.insert({ try? self.save(before) }, at: 0)
+        try save(all)
     }
 
     @discardableResult
@@ -383,6 +386,7 @@ final class LibraryStore {
                 return new
             }
             let tops = try before.outermost(ids.compactMap { before[$0] }).map { try copy($0, folder) }
+            try list(all, &undo)
             for doc in made where !doc.isFolder { try ready(doc) }
             return tops
         }
@@ -603,9 +607,14 @@ final class LibraryStore {
             return []
         }
         isClosed = false
+        // PrintJet was closed while these were written; one that is in a list was complete.
+        let listed = Set(((saved?.docs ?? []) + (inside?.docs ?? [])).map(\.id))
+        for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] where f.pathExtension == "part" {
+            let id = f.deletingPathExtension().lastPathComponent
+            if listed.contains(id), !fm.fileExists(atPath: home(id).path), (try? fm.moveItem(at: f, to: home(id))) != nil { continue }
+            try? fm.removeItem(at: f)
+        }
         let folders = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
-        // PrintJet was closed while these were written.
-        for f in folders where f.pathExtension == "part" { try? fm.removeItem(at: f) }
         autos = saved?.autos ?? [:]
         // In both lists, if PrintJet was closed between writing the two: then it is in the Safe.
         let hidden = inside?.docs ?? [], twice = Set(hidden.map(\.id))

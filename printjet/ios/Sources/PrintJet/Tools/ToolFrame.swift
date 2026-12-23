@@ -38,7 +38,8 @@ final class ToolJob: ObservableObject {
     func stop() { task?.cancel() }
 
     /// How far it is, from 0 to 1; from wherever the work is done.
-    nonisolated func far(_ part: Double) { Task { @MainActor in if isBusy { progress = part } } }
+    /// The main queue keeps their order, whatever each was told from; tasks needn't.
+    nonisolated func far(_ part: Double) { DispatchQueue.main.async { MainActor.assumeIsolated { if self.isBusy { self.progress = part } } } }
 
     static func sentence(_ error: any Error) -> String {
         if let known = error as? LibraryError { return known.errorDescription ?? "" }
@@ -71,8 +72,31 @@ struct Keeping {
     var side: @MainActor () -> URL? = { nil }
     /// Which page of the document it replaces each new page is (LibraryStore.replace); asked once it is made.
     var pages: @MainActor () -> [Int?]? = { nil }
+    /// The new file has the pages of the one document it is made from ([pages] says which): what was read from its receipts goes along to a new document, too.
+    var samePages = false
+    /// Those of the new pages that say something else now, or stand another way; asked once it is made. The text already read of the others goes along. Nil: of none.
+    var anew: (@MainActor () -> Set<Int>)?
     /// Notes something about the new documents, such as that they are signed.
     var set: (inout Doc) -> Void = { _ in }
+
+    /// The one document it is made from, as long as it is still the version that is open.
+    @MainActor
+    var source: Doc? {
+        guard let id = replaces?.id ?? (from.count == 1 ? from[0].id : nil), let doc = Library.shared[id] else { return nil }
+        return isStale(doc) ? nil : doc
+    }
+
+    /// What lies beside the one new document: what the tool gives, or what still fits of what lay beside the old one.
+    @MainActor
+    func beside(replacing: Bool) -> URL? {
+        if let own = side() { return own }
+        guard let anew, let doc = source else { return nil }
+        return Library.shared.store.handOver(doc, pages: pages(), anew: anew(), replacing: replacing, in: ToolFolder.new())
+    }
+
+    /// My files has its own copy of [beside]; a tool sees to its own.
+    @MainActor
+    func drop(_ beside: URL?) { if anew != nil, let beside { try? FileManager.default.removeItem(at: beside.deletingLastPathComponent()) } }
 
     static let stale = "This document was changed after you opened it here, and that change is lost."
 
@@ -219,7 +243,10 @@ struct ToolFrame<Content: View>: View {
         let library = Library.shared
         let near = keeping.from.contains { library[$0.id].map { !library.tree.isBinned($0) } == true }
         let folder = near ? try library.place(for: .converted, from: keeping.from) : try keeping.kind.flatMap { try library.place(for: $0) }
-        let docs = try library.change { try $0.add(files.map { NewDoc($0, side: files.count == 1 ? keeping.side() : nil, take: true) }, to: folder, from: keeping.from, set: keeping.set) }
+        let source = keeping.samePages && files.count == 1 ? keeping.source : nil, side = files.count == 1 ? keeping.beside(replacing: false) : nil
+        defer { keeping.drop(side) }
+        let docs = try library.change { try $0.add(files.map { NewDoc($0, side: side, take: true) }, to: folder, from: keeping.from, set: keeping.set) }
+        if let source { library.attempt { try $0.follow(source, to: docs[0], pages: keeping.pages()) } }
         job.saved = true
         // Something new, not made from a document that is there already.
         if !near, keeping.kind == .scans { for doc in docs { ScanInsights.shared.start(doc) } }
@@ -231,7 +258,9 @@ struct ToolFrame<Content: View>: View {
         guard let doc = keeping.replaces else { return }
         start { files in
             guard let file = files.first else { return }
-            let new = try Library.shared.change { try $0.replace(doc.id, with: file, side: keeping.keepsBeside ? $0.side(of: doc) : keeping.side(), pages: keeping.pages(), set: keeping.set) }
+            let side = keeping.keepsBeside ? nil : keeping.beside(replacing: true)
+            defer { keeping.drop(side) }
+            let new = try Library.shared.change { try $0.replace(doc.id, with: file, side: keeping.keepsBeside ? $0.side(of: doc) : side, pages: keeping.pages(), set: keeping.set) }
             guard let new else { throw LibraryError("This document is gone. Save it as a new one.") }
             // My files has its own copy.
             try? FileManager.default.removeItem(at: file)

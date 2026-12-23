@@ -130,6 +130,10 @@ func content() throws {
         near("which is as long as it looks", all[0].box.w, 20)
         let gone = try without(from, all[0].places, "swapped")
         check("nothing of it stays", try !everything(gone.file).contains("(:-)") && pieces(gone.pdf).map(\.text) == ["ac"])
+        let list = page("BT /F1 10 Tf 50 200 Td /P /M0 BDC (Old) Tj EMC 0 -40 Td /P /M1 BDC (New) Tj EMC ET", "/Font << /F1 5 0 R >> /Properties << /M0 << /MCID 0 /ActualText (SECRET) >> /M1 6 0 R >>", [helvetica, latin("<< /MCID 1 /ActualText (kept) >>")])
+        let left = try everything(without(list, pieces(list)[0].places, "listed").file)
+        check("nor in the list of the page", !left.contains("SECRET") && left.contains("(kept)"))
+        same("Hebrew that is told is read the right way", try pieces(say("/Span << /ActualText <FEFF05D005D105D2> >> BDC", "EMC")).map(\.text), ["bאבגa", "ac"])
         same("a line with letters that nothing explains isn't offered", try pieces(say("", "")).map(\.text), ["ac"])
         same("what can be read is", try pieces(page("BT /C 10 Tf 50 200 Td /Span << /ActualText (x) >> BDC <00100011> Tj EMC ET", "/Font << /C 5 0 R >>", [font, stream("", map)])).map(\.text), ["ab"])
     }

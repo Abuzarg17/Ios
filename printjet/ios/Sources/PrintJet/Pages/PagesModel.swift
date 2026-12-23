@@ -62,6 +62,10 @@ final class PagesModel: ObservableObject {
     @Published private(set) var losses = PagesLosses()
     /// Where the pages of the file made last come from.
     private var made = PagesOrigins()
+    /// Those of its pages that stand another way than in the document they are from.
+    private(set) var anew: Set<Int> = []
+    /// Which version of the document is open here (Doc.changed): another tool may change it meanwhile.
+    private(set) var version: Date?
     private var lastId = 0
     /// The page turned last, how far, and what was said about it.
     private var turned: (page: Int, by: Int, notice: UUID)?
@@ -97,6 +101,7 @@ final class PagesModel: ObservableObject {
                     opened.append((base, file.from))
                     let pages = found.pages.enumerated().map { i, size in PagesPage(id: nextId(), part: PagesPart(file: base, index: i, width: size.width, height: size.height), back: found.backs[i]) }
                     if history == nil {
+                        version = file.from?.changed
                         losses = await loses(file.from, file.doc, hadPassword: file.hadPassword)
                         let edit = PagesEdit(base: base, pages: pages, numbers: found.numbers, footer: found.footer, mark: found.mark, mixed: found.isMixed)
                         (history, saved) = (PagesHistory(edit), edit)
@@ -346,7 +351,7 @@ final class PagesModel: ObservableObject {
         guard let edit else { throw LibraryError("Choose a PDF first.") }
         let to = ToolFolder.new().appendingPathComponent(PdfNames.of(name, "(pages)") + ".pdf")
         try await write(edit, to: to)
-        made = origins(of: edit)
+        (made, anew) = (origins(of: edit), edit.changed)
         return [to]
     }
 
@@ -463,7 +468,7 @@ final class PagesModel: ObservableObject {
             try PagesHalf.finish(PagesHalf.moved(to: name, from: leaves ? own?.name : nil)) {
                 try Library.shared.change { store in for doc in docs { try origins.follow(to: doc, at: after, in: store) } }
                 guard leaves, let own, let rest else { return }
-                if let stays { try replace(own, with: stays, pages: rest.order(in: saved ?? rest)) } else { try bin(own) }
+                if let stays { try replace(own, with: stays, pages: rest.order(in: saved ?? rest), anew: rest.changed) } else { try bin(own) }
             }
             guard move else { return say("\(Self.count(ids.count)) copied to “\(name)”") }
             // Until it is saved, a document keeps its pages if only new ones are left; so does a file from elsewhere. That is a change like others.
@@ -484,8 +489,8 @@ final class PagesModel: ObservableObject {
         let traits = await PdfFile.traits(pdf)
         var out = PagesLosses(isSigned: traits.isSigned, hasFiles: traits.losesFiles, hadPassword: hadPassword, isLimited: traits.isLimited && !hadPassword)
         guard let doc else { return out }
-        out.isScan = doc.scanned
-        out.isEdited = FileManager.default.fileExists(atPath: Library.shared.store.side(of: doc).appendingPathComponent(EditKept.folder).path)
+        out.isScan = Library.shared.hasScan(doc)
+        out.isEdited = Library.shared.isEdited(doc)
         return out
     }
 
@@ -534,8 +539,12 @@ final class PagesModel: ObservableObject {
 
     /// [pages]: which of its pages the new ones are.
     @discardableResult
-    private func replace(_ doc: Doc, with file: URL, pages: [Int?]) throws -> Doc {
-        guard let new = try Library.shared.change({ try $0.replace(doc.id, with: file, pages: pages) }) else { throw LibraryError("“\(doc.name)” is gone.") }
+    private func replace(_ doc: Doc, with file: URL, pages: [Int?], anew: Set<Int> = []) throws -> Doc {
+        // Pages that came to its end are from elsewhere.
+        let folder = ToolFolder.new(), all = pages + Array(repeating: nil, count: max(0, Library.pages(in: file) - pages.count))
+        defer { try? FileManager.default.removeItem(at: folder) }
+        guard let new = try Library.shared.change({ try $0.replace(doc.id, with: file, side: $0.handOver(doc, pages: all, anew: anew, replacing: true, in: folder), pages: pages) }) else { throw LibraryError("“\(doc.name)” is gone.") }
+        if new.id == own?.id { version = new.changed }
         return new
     }
 }

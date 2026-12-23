@@ -110,10 +110,11 @@ private struct EditScreen: View {
     }
 
     private var keeping: Keeping {
-        let signed = model.isSigned
+        // What another tool signed is still signed.
+        let signed = model.isSigned || original?.signed == true
         return Keeping(
             from: original.map { [$0] } ?? [], replaces: original,
-            version: version, lost: lost, pages: { model.pagesLeft },
+            version: version, lost: lost, pages: { model.pagesLeft }, samePages: true, anew: { model.anew },
             set: { if signed { $0.signed = true } }
         )
     }
@@ -121,7 +122,7 @@ private struct EditScreen: View {
     /// What goes with the document when the new file takes its place.
     private var lost: String? {
         let attached = traits?.losesFiles == true || model.hasAttachments && !desk.marks.covered.isEmpty
-        return SignatureLoss.words(scanned: original?.scanned == true, signed: traits?.isSigned == true, limited: traits?.isLimited == true, attached: attached)
+        return SignatureLoss.words(scanned: Library.shared.hasScan(original), signed: traits?.isSigned == true, limited: traits?.isLimited == true, attached: attached)
     }
 
     /// A tool was tapped that first asks what to put on the page.

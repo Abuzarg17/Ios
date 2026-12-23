@@ -219,7 +219,7 @@ struct TranslateDesk: Codable, Equatable {
     mutating func editText(_ i: Int, _ text: String) {
         guard shown.pieces.indices.contains(i), shown.pieces[i].text != text else { return }
         // An unfinished translation of the same parts gets the new text too: only this part is done again.
-        if let a = attempt, a.ai == readByAI, a.pieces.count == shown.pieces.count {
+        if let a = attempt, a.ai == readByAI, a.pieces.map(\.page) == shown.pieces.map(\.page) {
             attempt?.pieces[i].text = text
             attempt?.pieces[i].typed = true
         }

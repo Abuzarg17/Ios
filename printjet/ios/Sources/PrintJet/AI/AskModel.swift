@@ -844,7 +844,9 @@ final class AskModel: ObservableObject {
 
     /// Which of the tools offered after the first answer can work on [doc].
     func tools(_ doc: Attached) -> [Tool] {
-        [Tool.sign, .edit, .text, .convert].filter { tool in tool.isHere && (!doc.isText || inLibrary(doc).map { tool.takes.contains($0.kind) } == true) }
+        // Only the document itself takes its PIN along: a copy of some private pages would be saved in the open.
+        let isPrivate = !doc.from.isEmpty && (doc.secret || doc.from.contains { library[$0].map(library.tree.isPrivate) == true })
+        return [Tool.sign, .edit, .text, .convert].filter { tool in tool.isHere && (!doc.isText && !isPrivate || inLibrary(doc).map { tool.takes.contains($0.kind) } == true) }
     }
 
     /// The document for [tool]: the one in My files, so that it can be replaced there, or a copy under its own name.

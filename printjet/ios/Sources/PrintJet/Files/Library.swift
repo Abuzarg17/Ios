@@ -56,12 +56,19 @@ final class Library: ObservableObject {
 
     func file(of doc: Doc) -> URL { store.file(of: doc) }
 
+    /// Whether the pages of a scan lie beside it, to be changed again. An ID card counts as scanned too, but has none.
+    func hasScan(_ doc: Doc?) -> Bool { doc.map { $0.scanned && LibraryStore.hasScan(store.side(of: $0)) } ?? false }
+
+    /// Whether Edit PDF put things on it that can still be changed there.
+    func isEdited(_ doc: Doc?) -> Bool { doc.map { FileManager.default.fileExists(atPath: store.side(of: $0).appendingPathComponent(EditKept.folder).path) } ?? false }
+
     /// Changes My files; a problem is thrown on, as a sentence for the user.
     @discardableResult
     func change<T>(_ by: (LibraryStore) throws -> T) throws -> T {
         let before = tree
         defer {
             tree = store.tree
+            noteNames(before)
             hideNew(before)
         }
         do { return try by(store) } catch let error as LibraryError { throw error } catch {
@@ -81,7 +88,17 @@ final class Library: ObservableObject {
         let new = now.subtracting(old).compactMap { id in before[id] == nil ? nil : tree[id] }
         guard !new.isEmpty else { return }
         Thumbnails.forget()
-        AppState.shared.hide(new.map(\.name))
+        AppState.shared.hide(new)
+        let ids = Set(new.map(\.id))
+        TranslateModel.shared.hide(ids)
+        GetTextModel.hide(ids)
+        ScanInsights.shared.hide(ids)
+    }
+
+    /// Activity knows a print by the name that the document had then.
+    private func noteNames(_ before: DocTree) {
+        guard !AppState.shared.history.isEmpty else { return }
+        for doc in tree.docs where !doc.isFolder { if let old = before[doc.id], old.name != doc.name { AppState.shared.renamed(old) } }
     }
 
     /// Whether [file] is that of a private document; nil if it isn't one of My files.

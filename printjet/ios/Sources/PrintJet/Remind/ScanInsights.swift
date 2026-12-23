@@ -47,6 +47,17 @@ final class ScanInsights: ObservableObject {
         run()
     }
 
+    /// These have become private: their names aren't kept here, and nothing of them is sent.
+    func hide(_ ids: Set<String>) {
+        guard waiting.all.contains(where: { ids.contains($0.doc) }) else { return }
+        for id in ids {
+            waiting.done(id)
+            naming[id] = nil
+            looking.remove(id)
+        }
+        checkQuestion?()
+    }
+
     /// A switch was changed.
     func switched() {
         checkQuestion?()
@@ -115,7 +126,11 @@ final class ScanInsights: ObservableObject {
             }
             if toDate(one) != nil {
                 let dates = ScanDates.read(try await ask(ScanBeginning.question(ScanDates.prompt, text), ScanDates.form) { [self] in toDate(one) != nil })
-                if let doc = toDate(one), doc.changed == first.changed { try library.store.beside(doc) { try ScanDates.keep(dates, in: $0) } }
+                if let doc = toDate(one) {
+                    // Another file took its place meanwhile, such as the signed one: that is looked at in its turn.
+                    guard doc.changed == first.changed else { return }
+                    try library.store.beside(doc) { try ScanDates.keep(dates, in: $0) }
+                }
             }
             waiting.done(one.doc)
         } catch is CancellationError {} catch {

@@ -10,6 +10,8 @@ struct ProtectView: View {
     @State private var password = ""
     @State private var again = ""
     @State private var remove = false
+    /// Nil until it is known.
+    @State private var traits: PdfTraits?
 
     init(start: ToolStart) { _start = State(initialValue: start) }
 
@@ -30,14 +32,20 @@ struct ProtectView: View {
             files.add(start.files)
             start.files = []
         }
+        .task(id: files.files.first?.id) {
+            traits = nil
+            guard let doc = files.files.first?.doc else { return }
+            let new = await PdfFile.traits(doc)
+            if !Task.isCancelled { traits = new }
+        }
     }
 
     private func frame(_ file: OpenPdf) -> some View {
         let original = files.original
         return ToolFrame(
             job: job,
-            keeping: Keeping(from: files.docs, replaces: original, version: files.version, lost: original?.scanned == true ? "Its pages can't be edited as a scan any more. Save it as a new file to keep both." : nil),
-            ready: remove || PdfPassword.problem(password, again) == nil,
+            keeping: Keeping(from: files.docs, replaces: original, version: files.version, lost: lost(original), samePages: true, set: { [signed = original?.signed == true] in $0.signed = signed }),
+            ready: traits != nil && (remove || PdfPassword.problem(password, again) == nil),
             summary: file.pages == 1 ? "1 page" : "\(file.pages) pages", canPrint: false, doing: remove ? "Removing the password" : "Adding the password", make: { try await make(file) }
         ) {
             ScrollView {
@@ -59,6 +67,11 @@ struct ProtectView: View {
         }
         .navigationTitle("Protect PDF")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// A password is what the user wants here: nothing is said of that.
+    private func lost(_ original: Doc?) -> String? {
+        SignatureLoss.words(scanned: Library.shared.hasScan(original), signed: traits?.isSigned == true, limited: false, attached: traits?.losesFiles == true, edited: Library.shared.isEdited(original))
     }
 
     private func make(_ file: OpenPdf) async throws -> [URL] {

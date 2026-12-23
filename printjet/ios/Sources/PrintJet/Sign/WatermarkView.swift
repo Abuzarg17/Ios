@@ -54,7 +54,7 @@ struct WatermarkView: View {
         let original = files.original, count = look.words.isEmpty ? 0 : look.pages?.count ?? file.pages
         return ToolFrame(
             job: job,
-            keeping: Keeping(from: files.docs, replaces: original, version: files.version, lost: lost(original), set: { [signed = original?.signed == true] in $0.signed = signed }),
+            keeping: Keeping(from: files.docs, replaces: original, version: files.version, lost: lost(original), samePages: true, anew: { [] }, set: { [signed = original?.signed == true] in $0.signed = signed }),
             ready: count > 0 && traits != nil, summary: count == 0 ? "No watermark yet" : count == 1 ? "On 1 page" : "On \(count) pages", detail: file.hadPassword ? "New file has no password" : nil,
             doing: "Adding the watermark", make: { try await make(file) }
         ) {
@@ -167,7 +167,7 @@ struct WatermarkView: View {
     }
 
     private func lost(_ original: Doc?) -> String? {
-        SignatureLoss.words(scanned: original?.scanned == true, signed: traits?.isSigned == true, limited: traits?.isLimited == true, attached: traits?.losesFiles == true, locked: files.files.first?.hadPassword)
+        SignatureLoss.words(scanned: Library.shared.hasScan(original), signed: traits?.isSigned == true, limited: traits?.isLimited == true, attached: traits?.losesFiles == true, edited: Library.shared.isEdited(original), locked: files.files.first?.hadPassword)
     }
 
     private func make(_ file: OpenPdf) async throws -> [URL] {

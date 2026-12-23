@@ -23,7 +23,7 @@ struct LockState: Codable, Equatable {
 
     /// Notes a try. A right one ends the counting, but not for a Safe: with the false PIN in between,
     /// one could look for the real one without ever waiting (Locks.knows).
-    mutating func tried(_ key: String, right: Bool, _ now: Date = Date()) {
+    mutating func tried(_ key: String, right: Bool, _ now: TimeInterval = PinTries.clock()) {
         tries = tries.filter { !$0.value.isOver(now) }
         if !right || key == Self.newSafeKey { tries[key, default: PinTries()].failed(now) } else if key != Self.safeKey { tries[key] = nil }
     }
@@ -84,26 +84,41 @@ enum SafePin: CaseIterable {
     }
 }
 
-/// Wrong PINs in a row. From the fifth on there is a wait before the next try, never longer than a quarter of an hour.
+/**
+ Wrong PINs in a row. From the fifth on there is a wait before the next try, never longer than a quarter of an hour.
+ Not by the time of day: whoever holds the iPhone could set that forward and go on guessing.
+ */
 struct PinTries: Codable, Equatable {
     var count = 0
-    var at = Date.distantPast
+    /// By [clock]; nil from an older version, which kept the time of day.
+    var since: TimeInterval?
 
     private var wait: TimeInterval { count < 5 ? 0 : [30, 60, 300][min(count - 5, 3), default: 900] }
 
-    mutating func failed(_ now: Date = Date()) {
-        count += 1
-        at = now
+    /// Seconds since the iPhone was started, asleep or not. Nobody can set it.
+    static func clock() -> TimeInterval {
+        var t = timespec()
+        clock_gettime(CLOCK_MONOTONIC_RAW, &t)
+        return TimeInterval(t.tv_sec) + TimeInterval(t.tv_nsec) / 1e9
     }
 
-    /// The seconds until the next try. A clock that was put back doesn't make it longer than it was.
-    mutating func left(_ now: Date = Date()) -> TimeInterval {
-        if now < at { at = now }
-        return max(0, wait - now.timeIntervalSince(at))
+    mutating func failed(_ now: TimeInterval = clock()) {
+        count += 1
+        since = now
+    }
+
+    /**
+     The seconds until the next try. After a restart of the iPhone the wait begins again. If the iPhone
+     has been on for longer than it was then, that can't be told, but it only makes the wait longer.
+     */
+    mutating func left(_ now: TimeInterval = clock()) -> TimeInterval {
+        let from = since.map { $0 <= now ? $0 : now } ?? now
+        since = from
+        return max(0, wait - (now - from))
     }
 
     /// Nothing of it matters any more.
-    func isOver(_ now: Date = Date()) -> Bool { now.timeIntervalSince(at) > 86400 }
+    func isOver(_ now: TimeInterval = clock()) -> Bool { since.map { now - $0 > 86400 } ?? false }
 }
 
 private extension Array {
