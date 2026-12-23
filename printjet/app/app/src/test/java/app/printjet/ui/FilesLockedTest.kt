@@ -91,6 +91,35 @@ class FilesLockedTest : FilesTab() {
     }
 
     @Test
+    fun aFolderDeletedForGoodAsksForWhatWasBinnedOutOfItEarlier() {
+        val (folder, doc) = runBlocking {
+            val folder = library.addFolder("Work")
+            val doc = library.add(text("Contract.txt"), folder = folder.id) { it.copy(lock = lock("1111")) }
+            library.bin(listOf(doc.id))
+            library.bin(listOf(folder.id))
+            folder to doc
+        }
+        assertEquals(listOf(folder.id, doc.id), library.tree.allOf(listOf(library.tree[folder.id]!!)).map { it.id })
+        show()
+        rule.runOnIdle { model.openFolder(FilesModel.binOf(null)) }
+        rule.until { shown("Work") }
+        tap("Menu of Work")
+        rule.onNodeWithText("Delete").performClick()
+        rule.until { shown("Enter its PIN.") }
+        dialogCancel()
+        assertNotNull("still there", library.tree[doc.id])
+        tap("Menu of Work")
+        rule.onNodeWithText("Delete").performClick()
+        type("1111")
+        rule.until { library.tree[doc.id] == null && library.tree[folder.id] == null }
+    }
+
+    private fun dialogCancel() {
+        rule.onNodeWithText("Cancel").performClick()
+        rule.until { !shown("Enter its PIN.") }
+    }
+
+    @Test
     fun theMessageGoesWithTheTab() {
         fill()
         show()

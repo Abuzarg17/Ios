@@ -83,7 +83,7 @@ fun rememberDocActions(model: FilesModel, host: ToolHost, unlock: Unlock = remem
             if (docs.isEmpty()) emptyList()
             else if (docs.all(tree::isBinned)) binMenu(
                 restore = { model.work(if (docs.size == 1) "Restored" else "${items(docs.size)} restored") { library.restore(outermostFirst(docs)) } },
-                delete = { ask.ask(docs) { model.work("Deleted for good") { model.erase(docs.map { it.id }) } } },
+                delete = { ask.ask(tree.allOf(docs)) { model.work("Deleted for good") { model.erase(docs.map { it.id }) } } },
                 empty = { show(Asking.EMPTY_BIN, docs) }
             )
             else docMenu(docs, tree, object : DocWork {
@@ -99,7 +99,7 @@ fun rememberDocActions(model: FilesModel, host: ToolHost, unlock: Unlock = remem
                 override fun rename(doc: Doc) = ask.enter(doc) { show(Asking.RENAME, docs) }
                 override fun move() = show(Asking.MOVE, docs)
                 override fun copy() = show(Asking.COPY, docs)
-                override fun delete() = ask.ask(docs) {
+                override fun delete() = ask.ask(if (FilePrefs.bin(model.getApplication())) docs else tree.allOf(docs)) {
                     if (FilePrefs.bin(model.getApplication()) && automatic(library, docs).isEmpty()) remove(docs) else show(Asking.DELETE, docs)
                 }
             })

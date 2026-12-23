@@ -301,6 +301,45 @@ class DocActionsTest : DocActionsScreen() {
     }
 
     @Test
+    fun deletingForGoodAsksForAllThatGoesAndRestoringForNothing() {
+        val a = add("A.txt") { it.copy(lock = lock) }
+        val b = add("B.txt") { it.copy(lock = lock) }
+        val work = folder("Work")
+        val will = add("Will.txt", work) { it.copy(lock = lock) }
+        offMain { library.bin(listOf(will.id)); library.bin(listOf(a.id, b.id, work.id)) }
+        start()
+        pinIsRight = false
+        choose("Delete", a, b, work)
+        rule.waitForIdle()
+        assertEquals(setOf(a.id, b.id, work.id, will.id), asked.single().map { it.id }.toSet())
+        assertTrue("without the PIN nothing goes", listOf(a, b, work, will).all { now(it) != null })
+        choose("Restore", a, b)
+        rule.until { now(a)?.binned == null && now(b)?.binned == null }
+        assertEquals("restoring asks for nothing", 1, asked.size)
+        pinIsRight = true
+        choose("Delete", work)
+        rule.until { now(work) == null && now(will) == null }
+    }
+
+    @Test
+    fun withTheBinOffAFolderAsksForWhatWasBinnedOutOfIt() {
+        val work = folder("Work")
+        val will = add("Will.txt", work) { it.copy(lock = lock) }
+        offMain { library.bin(listOf(will.id)) }
+        FilePrefs.setBin(app, false)
+        try {
+            start()
+            pinIsRight = false
+            choose("Delete", work)
+            rule.until { asked.isNotEmpty() }
+            assertTrue(will.id in asked.single().map { it.id })
+            assertNotNull(now(will))
+        } finally {
+            FilePrefs.setBin(app, true)
+        }
+    }
+
+    @Test
     fun theBinsMenuRestoresDeletesAndEmpties() {
         val bills = folder("Bills")
         val march = pdf("March", 1, bills)

@@ -10,6 +10,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ServiceCompat
+import app.printjet.files.Library
+import app.printjet.lock.isPrivate
 import app.printjet.widget.PrinterWidgets
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -85,6 +87,13 @@ class PrintJobService : Service() {
     private fun startBacks(intent: Intent): Int {
         val pending = ManualDuplex.current(this)
         val id = intent.getLongExtra(EXTRA_JOB, 0L).takeIf { it != 0L }
+        if (id == null && pending != null && Library.of(this).tree.isPrivate(pending)) {
+            // From a notification that is older than the document's PIN: nobody has entered that. The new one opens PrintJet for it.
+            goForeground(null)
+            if (!PrintJobs.busy) getSystemService(NotificationManager::class.java).notify(JobNotifications.ID_RESULT, JobNotifications.turnOver(this, pending))
+            main.post(::stopIfIdle)
+            return START_NOT_STICKY
+        }
         val job = pending?.let { PrintJobs.claimBacks(it, id) }
         goForeground(job)
         if (pending == null || job == null) {

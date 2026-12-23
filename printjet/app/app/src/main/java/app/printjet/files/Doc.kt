@@ -143,6 +143,14 @@ class DocTree(val docs: List<Doc>) {
     /** Everything in a folder, also in the folders within it, without what was binned from there. */
     fun under(folder: String?): List<Doc> = children(folder).flatMap { if (it.isFolder) listOf(it) + under(it.id) else listOf(it) }
 
+    /** [docs] with everything that goes when they are deleted for good: what was binned out of a folder earlier is still in it. */
+    fun allOf(docs: List<Doc>): List<Doc> {
+        val all = LinkedHashMap<String, Doc>()
+        fun add(some: List<Doc>) { for (d in some) if (all.put(d.id, d) == null && d.isFolder) add(inside[d.id].orEmpty()) }
+        add(docs)
+        return all.values.toList()
+    }
+
     /**
      * What a list of everything from [folder] on shows (filters, search, recent documents): also
      * what is in the folders within it, but nothing out of a locked one. The locked one itself is there.

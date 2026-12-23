@@ -6,6 +6,7 @@ import android.util.AtomicFile
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -139,6 +140,14 @@ class Locks internal constructor(internal val file: File, private val clock: () 
     /** How often PrintJet was left: what was asked for before that has to be asked for again. */
     var leaves by mutableIntStateOf(0)
         private set
+
+    /** The screens that show something of the Safe now: no picture of them among the recent apps. */
+    private val secret = mutableStateMapOf<Any, Unit>()
+    val isSecret: Boolean get() = secret.isNotEmpty()
+
+    fun setSecret(screen: Any, on: Boolean) {
+        if (on) secret[screen] = Unit else secret.remove(screen)
+    }
 
     fun unlockApp() {
         isAppLocked = false

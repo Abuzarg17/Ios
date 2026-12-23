@@ -36,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import app.printjet.ManualDuplex
 import app.printjet.PendingBacks
 import app.printjet.PrintJobs
+import app.printjet.files.Library
+import app.printjet.lock.privateOnes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -47,9 +49,23 @@ fun pendingBacks(): PendingBacks? {
     return flow.collectAsState().value
 }
 
-/** "Print side 2" and "Skip", for the job screen and the Home card. Skip writes to disk, so it runs off the main thread. */
-class BacksActions(private val context: Context, private val scope: kotlinx.coroutines.CoroutineScope) {
-    fun print(): Boolean = ManualDuplex.printSide2(context)
+/**
+ * "Print side 2" and "Skip", for the job screen, the Home card and the notification of a private
+ * document. Skip writes to disk, so it runs off the main thread.
+ */
+class BacksActions(private val context: Context, private val scope: kotlinx.coroutines.CoroutineScope, private val unlock: Unlock) {
+    /** Its question is on the screen. */
+    val isAsking: Boolean get() = unlock.isAsking
+
+    /** Asks for the PIN first if the document has one; [onStarted] once side 2 is on its way. After Cancel it goes on waiting. */
+    fun print(onStarted: () -> Unit = {}) {
+        val p = ManualDuplex.current(context) ?: return
+        unlock.open(Library.of(context).tree.privateOnes(p)) {
+            // Another one may wait by now, whose PIN nobody has entered.
+            if (ManualDuplex.current(context)?.jobId == p.jobId && ManualDuplex.printSide2(context)) onStarted()
+        }
+    }
+
     fun skip() {
         scope.launch(Dispatchers.IO) { ManualDuplex.skip(context) }
     }
@@ -59,7 +75,8 @@ class BacksActions(private val context: Context, private val scope: kotlinx.coro
 fun rememberBacksActions(): BacksActions {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    return remember(context, scope) { BacksActions(context, scope) }
+    val unlock = rememberUnlock()
+    return remember(context, scope, unlock) { BacksActions(context, scope, unlock) }
 }
 
 /** The steps for turning the stack over, as a numbered card. */
@@ -138,7 +155,7 @@ fun PendingBacksCard(onShowJob: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             OutlinedButton(onClick = { actions.skip() }, modifier = Modifier.weight(1f)) { Text("Skip") }
-            Button(onClick = { if (actions.print()) onShowJob() }, modifier = Modifier.weight(1f)) { Text("Print side 2") }
+            Button(onClick = { actions.print(onShowJob) }, modifier = Modifier.weight(1f)) { Text("Print side 2") }
         }
     }
 }

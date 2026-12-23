@@ -2,6 +2,7 @@ package app.printjet
 
 import android.app.Application
 import app.printjet.lock.LOCKED_DOCUMENT
+import app.printjet.lock.Locks
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -9,7 +10,10 @@ import android.os.Bundle
 import android.util.Log
 import android.webkit.WebView
 import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
@@ -185,6 +189,23 @@ class AppModel(app: Application, private val saved: SavedStateHandle = SavedStat
 
     private val _doc = MutableStateFlow<DocState?>(null)
     val document: StateFlow<DocState?> = _doc
+
+    private val locks = Locks.of(app)
+
+    /** How often PrintJet had been left when the open document was asked for, or its PIN was last entered ([Locks.leaves]). */
+    private var seen by mutableIntStateOf(locks.leaves)
+
+    /** PrintJet was left since: if the open document is in the Safe, the PIN comes first. */
+    val wasLeft: Boolean get() = locks.leaves != seen
+
+    /** The documents of My files behind the open one, by their ids; known before it has opened. */
+    var behind by mutableStateOf(emptyList<String>())
+        private set
+
+    /** The PIN of the open document was entered again. */
+    fun reveal() {
+        seen = locks.leaves
+    }
 
     // Compose state, not a StateFlow: the Pages sheet's range is a text field, whose value must
     // change in the same frame as the typing (see WebPageModel).
@@ -396,6 +417,9 @@ class AppModel(app: Application, private val saved: SavedStateHandle = SavedStat
     /** A widget button or Quick Settings tile asked for this; [PrintJetApp] acts on it once. */
     val quickAction = MutableStateFlow<QuickAction?>(null)
 
+    /** The notification asked for side 2 of this job, of a private document; [PrintJetApp] asks for the PIN and prints it. */
+    val side2 = MutableStateFlow<Long?>(null)
+
     /** A reminder asked for this document of My files, by its id; [PrintJetApp] opens it once. */
     val openDoc = MutableStateFlow<String?>(null)
 
@@ -433,6 +457,9 @@ class AppModel(app: Application, private val saved: SavedStateHandle = SavedStat
     fun openIntent(intent: Intent?): Boolean {
         if (intent == null) return false
         QuickAction.from(intent)?.let { onlyThis(); quickAction.value = it; return true }
+        // Opened again from the recent apps: the tap on the notification was carried out long ago.
+        if (intent.action == JobNotifications.ACTION_SIDE_2 && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return false
+        if (intent.action == JobNotifications.ACTION_SIDE_2) { onlyThis(); side2.value = intent.getLongExtra(JobNotifications.EXTRA_SIDE_2_OF, 0); return true }
         intent.getStringExtra(EXTRA_DOC)?.let { onlyThis(); openDoc.value = it; return true }
         if (intent.action == UpdateNotifications.ACTION_SHOW) { onlyThis(); showUpdate.value = true; return true }
         // A "Print to <printer>" target in the share menu names the printer to use.
@@ -473,6 +500,7 @@ class AppModel(app: Application, private val saved: SavedStateHandle = SavedStat
     /** While PrintJet is locked, requests wait for the PIN: only the last one is carried out. */
     private fun onlyThis() {
         quickAction.value = null
+        side2.value = null
         openDoc.value = null
         startCamera.value = false
         webLink.value = null
@@ -491,6 +519,7 @@ class AppModel(app: Application, private val saved: SavedStateHandle = SavedStat
         loadWith("Couldn't open that file.") { app, converting ->
             val library = Library.of(app)
             val (from, private) = withContext(Dispatchers.IO) { library.sourcesOf(uris) to library.isPrivate(uris) }
+            behind = from.map { it.id }
             val inMyFiles = withContext(Dispatchers.IO) { library.docAt(uris.singleOrNull()) } != null
             val staged = try {
                 finishing(renderDispatcher, ::discard) { PrintDocument.stage(app, uris, mimeHint) }
@@ -582,6 +611,7 @@ class AppModel(app: Application, private val saved: SavedStateHandle = SavedStat
         doc.retain()
         // The same document made again, not a new one: it keeps the settings and pages chosen for it.
         loadWith("Couldn't convert that Word file.", pages = _pages.value, settings = _settings.value) { app, converting ->
+            behind = doc.from.map { it.id }
             val made = try {
                 val staged = finishing(Dispatchers.IO, { s: PrintDocument.Staged.Word -> s.dir.deleteRecursively() }) {
                     PrintDocument.stageWordAgain(app, word, doc.title)
@@ -706,6 +736,7 @@ class AppModel(app: Application, private val saved: SavedStateHandle = SavedStat
             }
             if (state is DocState.Ready) {
                 val doc = state.doc
+                behind = doc.from.map { it.id }
                 thumbnails.show(doc)
                 _doc.value = state
                 saved[KEY_DOCUMENT] = doc.savedState()
@@ -739,6 +770,8 @@ class AppModel(app: Application, private val saved: SavedStateHandle = SavedStat
     }
 
     private fun replaceDocument(next: DocState?, settings: PrintSettings = newDocumentSettings()) {
+        behind = emptyList()
+        reveal()
         val old = (_doc.value as? DocState.Ready)?.doc
         _doc.value = next
         // Another document or none: all pages again, its own settings (a new one's when none are

@@ -7,7 +7,11 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import app.printjet.files.ItemLock
+import app.printjet.files.Library
+import app.printjet.lock.LOCKED_DOCUMENT
 import app.printjet.ui.BacksActions
+import app.printjet.ui.Unlock
 import app.printjet.widget.PrinterWidgets
 import app.printjet.widget.WidgetStore
 import app.printjet.widget.statusLine
@@ -17,6 +21,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -122,6 +127,60 @@ class ManualDuplexTest {
         assertEquals(1, PrintStore(app).history().size)
         assertEquals(3, PrintStore(app).history()[0].pages)
         assertEquals("Printed on ${printer.title}", nm.getNotification(JobNotifications.ID_RESULT).extras.getString(Notification.EXTRA_TITLE))
+    }
+
+    /** Side 1 of a job made from [name] in My files is out. [locked]: it has a PIN. */
+    private fun waiting(name: String, locked: Boolean): PendingBacks {
+        val library = Library.of(app)
+        val file = File(app.cacheDir, "$name.txt").apply { writeText("made up") }
+        val doc = runBlocking { library.add(file) { if (locked) it.copy(lock = ItemLock("kept", false)) else it } }
+        printSideOne()
+        val p = ManualDuplex.current(app)!!.let { it.copy(title = if (locked) LOCKED_DOCUMENT else it.title, from = listOf(doc.id)) }
+        ManualDuplex.keep(app, p)
+        return p
+    }
+
+    private fun lockIt(p: PendingBacks) = runBlocking { Library.of(app).update(p.from.single()) { it.copy(lock = ItemLock("kept", false)) } }
+
+    @Test
+    fun sideTwoOfAPrivateDocumentOpensPrintJetAlsoAfterTheProcessIsGone() {
+        val p = waiting("Contract", locked = true)
+        PrintJobs.reset()
+        ManualDuplex.forget()
+        for (n in listOf(
+            JobNotifications.turnOver(app, ManualDuplex.current(app)!!),
+            JobNotifications.result(app, JobState(p.jobId, p.title, p.printerName, JobStage.Connecting, side = 2, from = p.from), PrintResult.Failure("Out of paper"), retrySide2 = true)
+        )) {
+            val action = shadowOf(n.actions.last().actionIntent)
+            assertTrue("a screen, which can ask for the PIN", action.isActivityIntent)
+            assertEquals(JobNotifications.ACTION_SIDE_2, action.savedIntent.action)
+            assertEquals(p.jobId, action.savedIntent.getLongExtra(JobNotifications.EXTRA_SIDE_2_OF, 0))
+            assertFalse("no name", "Contract" in n.extras.toString() + n.extras.getString(Notification.EXTRA_BIG_TEXT) + n.extras.getString(Notification.EXTRA_TEXT))
+        }
+        // It lost its PIN since: it was private when side 1 was printed.
+        runBlocking { Library.of(app).update(p.from.single()) { it.copy(lock = null) } }
+        assertTrue(shadowOf(JobNotifications.printSide2Intent(app)).isActivityIntent)
+    }
+
+    @Test
+    fun anOldNotificationDoesNotPrintSideTwoOfWhatIsPrivateNow() {
+        val p = waiting("Letter", locked = false)
+        val old = shadowOf(JobNotifications.turnOver(app, p).actions[1].actionIntent)
+        assertTrue("not private: it prints at once", old.isForegroundService)
+        lockIt(p)
+        app.getSystemService(NotificationManager::class.java).cancelAll()
+        val before = PrintJobs.state.value
+        val service = shadowOf(runService(old.savedIntent, 2).get())
+        waitFor("the service to stop") { service.isStoppedBySelf }
+        assertEquals("nothing was started", before, PrintJobs.state.value)
+        assertEquals("it goes on waiting", p.jobId, ManualDuplex.current(app)?.jobId)
+        val new = nm.getNotification(JobNotifications.ID_RESULT)
+        assertTrue("the new one opens PrintJet", shadowOf(new.actions[1].actionIntent).isActivityIntent)
+        // From the app, after the PIN, it prints.
+        assertTrue(ManualDuplex.printSide2(app))
+        runService(shadowOf(app).nextStartedService, 3)
+        waitFor("side 2") { PrintJobs.state.value?.stage is JobStage.Done }
+        assertNull(ManualDuplex.current(app))
     }
 
     @Test
@@ -280,7 +339,7 @@ class ManualDuplexTest {
             val job = PrintJobs.state.value!!
             val kept = ManualDuplex.current(app)!!
             // Skip side 2 on the job screen.
-            BacksActions(app, CoroutineScope(Dispatchers.IO)).skip()
+            BacksActions(app, CoroutineScope(Dispatchers.IO), Unlock { _, then -> then() }).skip()
             waitFor("side 2 to be dropped") { ManualDuplex.current(app) == null }
             waitFor("the job to end") { PrintJobs.state.value?.stage is JobStage.Done }
             assertEquals(PrintResult.Success("Printed the first side only."), (PrintJobs.state.value!!.stage as JobStage.Done).result)

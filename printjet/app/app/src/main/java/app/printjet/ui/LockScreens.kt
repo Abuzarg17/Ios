@@ -144,7 +144,7 @@ fun AppLock(content: @Composable () -> Unit) {
     }
 
     // No screenshots, and nothing to read among the recent apps.
-    val secret = state.app != null
+    val secret = state.app != null || locks.isSecret
     DisposableEffect(activity, secret) {
         activity?.window?.run { if (secret) addFlags(WindowManager.LayoutParams.FLAG_SECURE) else clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
         onDispose {}
@@ -467,6 +467,7 @@ private fun RemovePins(onDone: (removed: Boolean) -> Unit) {
 @Stable
 class Unlock internal constructor(
     open: ((docs: List<Doc>, then: () -> Unit) -> Unit)? = null,
+    private val asking: () -> Boolean = { false },
     /**
      * Runs the action once the PINs of the locked ones among [docs] are entered, those locked
      * inside a folder too; at once if there are none. Not at all if the user cancels. For all
@@ -474,6 +475,9 @@ class Unlock internal constructor(
      */
     val ask: (docs: List<Doc>, then: () -> Unit) -> Unit
 ) {
+    /** A PIN is being asked for now. */
+    val isAsking: Boolean get() = asking()
+
     /** The same for opening or renaming: what is locked inside a folder doesn't count. */
     val open: (docs: List<Doc>, then: () -> Unit) -> Unit = open ?: ask
 }
@@ -512,7 +516,7 @@ fun rememberUnlock(): Unlock {
         }
     }
     val unlock = remember(locks) {
-        Unlock(open = { docs, then -> ask(docs, false, then) }, ask = { docs, then -> ask(docs, true, then) })
+        Unlock(open = { docs, then -> ask(docs, false, then) }, asking = { job != null }, ask = { docs, then -> ask(docs, true, then) })
     }
     job?.let { asked ->
         val needs = asked.needs

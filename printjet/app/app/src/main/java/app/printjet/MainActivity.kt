@@ -120,6 +120,7 @@ import app.printjet.ui.ImportScreen
 import app.printjet.ui.JobScreen
 import app.printjet.ui.OffScreen
 import app.printjet.ui.PrintJetTheme
+import app.printjet.ui.PrintLock
 import app.printjet.ui.PrintScreen
 import app.printjet.ui.PrinterPickerSheet
 import app.printjet.ui.PrintersScreen
@@ -129,6 +130,7 @@ import app.printjet.ui.StraysNote
 import app.printjet.ui.Tool
 import app.printjet.ui.ToolScreens
 import app.printjet.ui.findActivity
+import app.printjet.ui.rememberBacksActions
 import app.printjet.ui.rememberFilePicker
 import app.printjet.ui.rememberHost
 import app.printjet.ui.rememberTools
@@ -329,6 +331,21 @@ fun PrintJetApp(model: AppModel, checkUpdates: Boolean = true) {
         }
     }
 
+    // "Print side 2" on the notification of a private document: its PIN first.
+    val backs = rememberBacksActions()
+    LaunchedEffect(model) {
+        model.side2.filterNotNull().collect {
+            locks.awaitUnlocked()
+            val id = model.side2.value ?: return@collect
+            model.side2.value = null
+            // Printed or skipped meanwhile: an old notification asks for nothing.
+            if (ManualDuplex.current(context)?.jobId != id) return@collect
+            // Over the print screen, which would ask for the same PIN.
+            model.showJob()
+            backs.print { model.showJob() }
+        }
+    }
+
     LaunchedEffect(model) {
         model.startCamera.filter { it }.collect {
             model.startCamera.value = false
@@ -411,7 +428,7 @@ fun PrintJetApp(model: AppModel, checkUpdates: Boolean = true) {
 
     // Whether something lies over the print screen, the tools, the passport maker and the tabs:
     // only the screen on top hears Back (BackLayer), first what it shows, then the screen itself.
-    val overPrint = job != null && jobShown
+    val overPrint = job != null && jobShown || backs.isAsking
     val overTools = doc != null || overPrint
     // PrintJet's camera can also be opened from Settings, with no tool.
     val overPassport = tools.current != null || own.isOver(null) || overTools
@@ -552,7 +569,9 @@ fun PrintJetApp(model: AppModel, checkUpdates: Boolean = true) {
             doc?.let { last.value = it }
             last.value?.let { state ->
                 BackLayer(overPrint) {
-                    PrintScreen(model, state, onBack = { model.closeDocument() }, onPrinters = { picking = true }, onPrint = print)
+                    PrintLock(model, onBack = { model.closeDocument() }) {
+                        PrintScreen(model, state, onBack = { model.closeDocument() }, onPrinters = { picking = true }, onPrint = print)
+                    }
                 }
             }
         }

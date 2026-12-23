@@ -173,6 +173,14 @@ object ManualDuplex {
         _pending.value = p
     }
 
+    /** Keeps [p] in the place of the same job's side 2; false if that no longer waits. */
+    @Synchronized
+    fun replace(context: Context, p: PendingBacks): Boolean {
+        if (current(context)?.jobId != p.jobId) return false
+        keep(context, p)
+        return true
+    }
+
     @Synchronized
     fun clear(context: Context) {
         prefs(context).edit().remove(KEY).commit()

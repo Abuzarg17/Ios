@@ -11,6 +11,8 @@ import android.os.Build
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import app.printjet.files.Library
+import app.printjet.lock.isPrivate
 
 /**
  * The job's notifications: an ongoing one while it prints ("Printing <document> on <printer>",
@@ -33,6 +35,10 @@ object JobNotifications {
     const val ID_RESULT = 42
     const val EXTRA_JOB_TITLE = "app.printjet.jobTitle"
     const val EXTRA_JOB_FROM = "app.printjet.jobFrom"
+
+    /** Opens PrintJet to print side 2 of a private document, once its PIN is entered; the extra says of which job. */
+    const val ACTION_SIDE_2 = "app.printjet.action.ASK_FOR_SIDE_2"
+    const val EXTRA_SIDE_2_OF = "app.printjet.extra.SIDE_2_OF"
 
     /** Notification.EXTRA_REQUEST_PROMOTED_ONGOING (Android 16). */
     const val EXTRA_REQUEST_PROMOTED = "android.requestPromotedOngoing"
@@ -155,7 +161,8 @@ object JobNotifications {
     /**
      * Two-sided by hand: side 1 is out. "Print side 2" and "Skip" work with PrintJet closed:
      * the first starts [PrintJobService] (a notification action may start a foreground service
-     * from the background), the second goes to [BacksReceiver].
+     * from the background), the second goes to [BacksReceiver]. Of a private document
+     * "Print side 2" opens PrintJet, which asks for its PIN.
      */
     fun turnOver(context: Context, p: PendingBacks): Notification {
         val steps = ManualDuplex.steps(p)
@@ -169,7 +176,7 @@ object JobNotifications {
             .setContentIntent(openApp(context))
             .addExtras(about(p.title, p.from))
             .addAction(0, "Skip", skipIntent(context))
-            .addAction(0, "Print side 2", printSide2Intent(context))
+            .addAction(0, "Print side 2", printSide2Intent(context, p))
             .build()
     }
 
@@ -179,11 +186,18 @@ object JobNotifications {
         putStringArray(EXTRA_JOB_FROM, from.toTypedArray())
     }
 
-    fun printSide2Intent(context: Context): PendingIntent = PendingIntent.getForegroundService(
-        context, 1,
-        Intent(context, PrintJobService::class.java).setAction(PrintJobService.ACTION_PRINT_BACKS),
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-    )
+    fun printSide2Intent(context: Context, p: PendingBacks? = ManualDuplex.current(context)): PendingIntent {
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        if (p != null && Library.of(context).tree.isPrivate(p)) return PendingIntent.getActivity(
+            context, 5,
+            Intent(context, MainActivity::class.java)
+                .setAction(ACTION_SIDE_2)
+                .putExtra(EXTRA_SIDE_2_OF, p.jobId)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            flags
+        )
+        return PendingIntent.getForegroundService(context, 1, Intent(context, PrintJobService::class.java).setAction(PrintJobService.ACTION_PRINT_BACKS), flags)
+    }
 
     private fun skipIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
         context, 2,

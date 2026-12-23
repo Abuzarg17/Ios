@@ -5,9 +5,11 @@ import android.content.Context
 import app.printjet.JobNotifications
 import app.printjet.JobStage
 import app.printjet.ManualDuplex
+import app.printjet.PendingBacks
 import app.printjet.PrintDocument
 import app.printjet.PrintJobs
 import app.printjet.PrintStore
+import app.printjet.files.Doc
 import app.printjet.files.DocTree
 import app.printjet.files.Library
 import app.printjet.widget.PrinterWidgets
@@ -29,9 +31,12 @@ private val ENDING = Regex("( \\([^()]*\\)|,? pages? \\d+(-\\d+)?|,? \\d+ pages|
  * which nothing else is known; else see [jobTitle].
  */
 fun DocTree.publicTitle(title: String): String {
-    val hidden = docs.any { d -> !d.isFolder && title.startsWith(d.name, ignoreCase = true) && ENDING.matches(title.substring(d.name.length)) && isPrivate(d) }
-    return if (hidden) LOCKED_DOCUMENT else title
+    return if (privateNamed(title).isNotEmpty()) LOCKED_DOCUMENT else title
 }
+
+/** The private documents that [title] may be the name of, or of a file made from one. */
+private fun DocTree.privateNamed(title: String): List<Doc> =
+    docs.filter { d -> !d.isFolder && title.startsWith(d.name, ignoreCase = true) && ENDING.matches(title.substring(d.name.length)) && isPrivate(d) }
 
 /**
  * What [doc] is called outside the print screen: in notifications, the widget, the list of jobs
@@ -43,6 +48,15 @@ fun DocTree.jobTitle(doc: PrintDocument): String =
 /** Whether the document of a job may not be named. [from]: what of My files it was made from; not known if empty. */
 private fun DocTree.isPrivateJob(title: String, from: List<String>): Boolean = title != LOCKED_DOCUMENT &&
     if (from.isEmpty()) publicTitle(title) != title else from.any { id -> this[id]?.let(::isPrivate) == true }
+
+/** Whether side 2 that waits is of a private document: it was one when side 1 was printed (its title says so), or is one now. */
+fun DocTree.isPrivate(backs: PendingBacks): Boolean = backs.title == LOCKED_DOCUMENT || isPrivateJob(backs.title, backs.from)
+
+/** Those of the documents [ids] whose PIN has to be entered before what was made from them shows or prints. */
+fun DocTree.privateOnes(ids: Collection<String>): List<Doc> = ids.distinct().mapNotNull { this[it] }.filter(::isPrivate)
+
+/** Those whose PIN side 2 that waits needs. Which documents it was made from an older PrintJet didn't note: then the name says it. */
+fun DocTree.privateOnes(backs: PendingBacks): List<Doc> = if (backs.from.isEmpty()) privateNamed(backs.title) else privateOnes(backs.from)
 
 /**
  * Takes the names of private documents out of what earlier jobs have left in Activity, on the Home
@@ -66,9 +80,10 @@ suspend fun hidePrivateNames(context: Context, library: Library): Unit = withCon
         val waiting = ManualDuplex.current(context)
         if (waiting != null) {
             if (tree.isPrivateJob(waiting.title, waiting.from)) {
-                val new = waiting.copy(title = LOCKED_DOCUMENT)
-                ManualDuplex.keep(context, new)
-                if (shown != null) notifications.notify(JobNotifications.ID_RESULT, JobNotifications.turnOver(context, new))
+                // Without the name nobody could tell any more whose PIN it needs.
+                val new = waiting.copy(title = LOCKED_DOCUMENT, from = waiting.from.ifEmpty { tree.privateOnes(waiting).map { it.id } })
+                // Printed or skipped meanwhile: it doesn't come back.
+                if (ManualDuplex.replace(context, new) && shown != null) notifications.notify(JobNotifications.ID_RESULT, JobNotifications.turnOver(context, new))
             }
         } else shown?.notification?.extras?.run {
             val title = getString(JobNotifications.EXTRA_JOB_TITLE) ?: return@run

@@ -19,6 +19,7 @@ import android.graphics.Typeface
 import android.text.StaticLayout
 import android.text.TextPaint
 import app.printjet.files.Doc
+import app.printjet.files.Library
 import app.printjet.files.clearFolder
 import app.printjet.pdftools.PdfTools
 import app.printjet.scan.PdfWriter
@@ -284,6 +285,7 @@ class PrintDocument private constructor(
             putStringArray(SAVED_IMAGES, images.map(::name).toTypedArray())
             putInt(SAVED_DPI, actualDpi ?: 0)
             putString(SAVED_INTO, into)
+            putStringArray(SAVED_FROM, from.map { it.id }.toTypedArray())
             word?.let { w ->
                 putString(SAVED_WORD, name(w.source))
                 putString(SAVED_WORD_KIND, w.kind.name)
@@ -450,6 +452,7 @@ class PrintDocument private constructor(
         private const val SAVED_IMAGES = "images"
         private const val SAVED_DPI = "dpi"
         private const val SAVED_INTO = "into"
+        private const val SAVED_FROM = "from"
         private const val SAVED_WORD = "word"
         private const val SAVED_WORD_KIND = "word_kind"
         private const val SAVED_WORD_NOTES = "word_notes"
@@ -484,11 +487,15 @@ class PrintDocument private constructor(
                     state.getBoolean(SAVED_WORD_NUMBERS)
                 )
             }
+            val tree = Library.of(context).tree
+            val from = state.getStringArray(SAVED_FROM).orEmpty().mapNotNull { tree[it] }
+            // It got a PIN or went into the Safe after it was opened: nobody has entered that.
+            check(from.none(tree::isPrivate)) { "That document is locked." }
             return PrintDocument(
                 state.getString(SAVED_TITLE) ?: "Document", kind, pdf, images, dir,
                 actualDpi = state.getInt(SAVED_DPI).takeIf { it > 0 },
                 word = word
-            ).also { it.into = state.getString(SAVED_INTO) }
+            ).also { it.into = state.getString(SAVED_INTO); it.from = from }
         }
 
         private const val TEXT_PAGE_W = 595
