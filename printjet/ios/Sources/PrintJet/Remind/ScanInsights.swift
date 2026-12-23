@@ -166,6 +166,7 @@ final class ScanInsights: ObservableObject {
             if page == nil { page = await reader.own(n) }
             // Only the AI could read some languages: that would send the whole page.
             if page == nil, !languages.needsAI { page = try await reader.read(n, languages, priority: .utility) }
+            if page == nil { page = await reader.part(n) }
             texts.append(page?.text ?? "")
             if ScanBeginning.of(texts, most: most).count >= most { break }
         }

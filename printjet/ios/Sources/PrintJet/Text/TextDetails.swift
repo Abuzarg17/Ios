@@ -32,6 +32,9 @@ struct TextDetail: Hashable {
 
 /// Finds details by rules, on the iPhone. Names and businesses have no such rules: see TextAI.
 enum TextDetails {
+    /// The moment a day in a text begins, or its time: years are written as most of the world counts them, whatever calendar the iPhone shows.
+    static func date(_ day: DateComponents) -> Date? { Calendar(identifier: .gregorian).date(from: day) }
+
     /// What is in [text], each once, in the order it comes. [region] tells which of 3/4 is the month.
     static func find(_ text: String, region: String? = Locale.current.region?.identifier) -> [TextDetail] {
         // Whatever ends a line, one sign does here.

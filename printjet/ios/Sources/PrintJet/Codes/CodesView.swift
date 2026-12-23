@@ -282,7 +282,7 @@ private struct CodeCard: View {
         for link in CodeLinks.find(text) {
             guard let from = AttributedString.Index(link.place.lowerBound, within: out), let to = AttributedString.Index(link.place.upperBound, within: out), let url = URL(string: link.url) else { continue }
             out[from..<to].link = url
-            out[from..<to].underlineStyle = Text.LineStyle.single
+            out[from..<to].swiftUI.underlineStyle = .single
         }
         return out
     }

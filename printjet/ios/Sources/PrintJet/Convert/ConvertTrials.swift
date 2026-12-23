@@ -107,7 +107,8 @@ enum ConvertTrials {
         let docx = try await made(.word), word = OfficeText.read(docx)?.joined(separator: "\n") ?? ""
         try need(word.contains("Orders can be left at the door.") && word.contains("Firewood"), "Word: “\(word)”")
         let inside = String(decoding: try ZipArchive(url: docx).bytes("word/document.xml", limit: 1 << 20) ?? Data(), as: UTF8.self)
-        try need(inside.contains("<w:b/>"), "nothing is bold in Word: \(try Opened(from).font("Item"))")
+        let item = try Opened(from).font("Item")
+        try need(inside.contains("<w:b/>"), "nothing is bold in Word: \(item)")
         guard let picture = ScanImaging.load(try await made(.jpg), maxPixels: 5000), abs(picture.height - 2339) < 5 else { throw LibraryError("the JPG has the wrong size") }
         let photo = dir.appendingPathComponent("photo.jpg")
         try ConvertReader.write(picture, to: photo)

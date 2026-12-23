@@ -189,13 +189,24 @@ p = made { p in
 }
 same("words broken in a cell", ConvertSheets.of([p.page()])[0].map { $0.map(\.text) }, [["Item", "Notes"], ["Lamp", "stands in the garden house"], ["Oil", "document"]])
 
-// A list of a whole year on one long page: this took a minute.
-let clock = Date()
+// A list of a whole year on one long page. Below it, lines with gaps that only look like a part of it.
+p = made { p in
+    for r in 0..<800 { for c in 0..<6 { p.at(50 + 90 * Double(c), 100 + 15 * Double(r), "cell\(r % 7)") } }
+    for r in 800..<900 { p.at(50 + 30 * Double(r * 7 % 5), 100 + 15 * Double(r), "Some more words in a longer line"); p.at(300 + 30 * Double(r * 11 % 7), 100 + 15 * Double(r), "\(r) and more") }
+}
+let below = ConvertLayout.parts(p.page()).map { part -> Int in
+    switch part {
+    case .lines(let rows): rows.count
+    case .table(let rows): rows.count
+    }
+}
+same("the table ends where its columns do", [below.first, below.reduce(0, +)], [800, 900])
+
 p = made { p in for r in 0..<1600 { for c in 0..<6 { p.at(50 + 90 * Double(c), 100 + 15 * Double(r), "cell\(r % 7)") } } }
-same("a table of 1600 lines", cells(p.blocks().first).count, 1600)
-p = made { p in for r in 0..<1600 { p.at(50 + 30 * Double(r * 7 % 5), 100 + 15 * Double(r), "Some words in a line"); p.at(280 + 30 * Double(r * 11 % 7), 100 + 15 * Double(r), "\(r) and more") } }
-same("as many lines without columns stay lines", p.plain.components(separatedBy: "\n").count, 1600)
-same("both within seconds", Date().timeIntervalSince(clock) < 20, true)
+// In processor time: other programs may keep this one waiting. The old way took 19 seconds.
+let begun = clock(), long = p.blocks(), took = Double(clock() - begun) / Double(CLOCKS_PER_SEC)
+same("a table of 1600 lines", cells(long.first).count, 1600)
+same("within seconds (\(took))", took < 15, true)
 
 // MARK: - From right to left
 

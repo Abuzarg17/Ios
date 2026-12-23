@@ -80,7 +80,7 @@ private struct EditAmount: View {
     }
 }
 
-private func percent(_ part: CGFloat) -> String { "\(Int((part * 100).rounded())) %" }
+private func percent(_ part: CGFloat) -> String { "\(Int((part * 100).rounded()))%" }
 
 /// Said in the place of an amount when what is chosen has several.
 private let several = "Different"

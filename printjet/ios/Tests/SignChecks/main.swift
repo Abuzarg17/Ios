@@ -536,6 +536,7 @@ do {
     check("the text isn't kept", !small.habit.contains("secret") && habit?.size == 12 && habit?.pages == nil)
     // What is asked before a copy takes the place of its document.
     check("nothing to ask", SignatureLoss.words(scanned: false, signed: false, limited: false, attached: false) == nil)
+    check("it never had a password", SignatureLoss.words(scanned: false, signed: false, limited: true, attached: false, locked: false)?.contains("password") == false)
     let all4 = SignatureLoss.words(scanned: true, signed: true, limited: true, attached: true) ?? ""
     check("all of it is said", ["scan", "digital signature", "password", "attached"].allSatisfy(all4.contains))
     var there = s.all[0]

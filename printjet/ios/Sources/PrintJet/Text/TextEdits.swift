@@ -13,6 +13,8 @@ struct TextEdits {
     private(set) var changed = false
     /// What was last saved outside of here.
     private var safe: [TextPage?] = []
+    /// Pages whose text the AI read and that is kept nowhere: reading them again costs the user something.
+    private(set) var loose: Set<Int> = []
 
     private struct Step {
         var before: [TextPage?]
@@ -29,6 +31,13 @@ struct TextEdits {
     private static let most = 200
 
     init(_ pages: [TextPage?] = []) { (self.pages, read) = (pages, pages) }
+
+    /// As it was when PrintJet was closed; the steps are gone.
+    init(_ pages: [TextPage?], read: [TextPage?], loose: Set<Int>) {
+        (self.pages, self.loose) = (pages, loose.filter(pages.indices.contains))
+        self.read = read.count == pages.count ? read : pages
+        mark()
+    }
 
     var canUndo: Bool { !steps.isEmpty }
     var canRedo: Bool { !undone.isEmpty }
@@ -89,8 +98,10 @@ struct TextEdits {
     }
 
     /// Page [n] was read: it takes the place of what was there. Its corrections go; those of other pages can still be taken back.
-    mutating func arrived(_ n: Int, _ page: TextPage) {
+    /// [loose]: it is kept nowhere yet, and only the AI could read it again.
+    mutating func arrived(_ n: Int, _ page: TextPage, loose isLoose: Bool = false) {
         guard read.indices.contains(n) else { return }
+        if isLoose { loose.insert(n) } else { loose.remove(n) }
         // The AI looked at a page of a PDF: its own text is still what can be seen there.
         var new = page
         if read[n]?.source == .seen { new.source = .seen }
@@ -106,13 +117,34 @@ struct TextEdits {
     /// These pages were read in the wrong language: that is of no use.
     mutating func forget(_ which: [Int]) {
         for n in which where read.indices.contains(n) { (read[n], pages[n]) = (nil, nil) }
+        loose.subtract(which)
         (steps, undone) = ([], [])
         mark()
     }
 
-    /// This text is safe outside of here: leaving doesn't lose it any more.
-    mutating func saved(_ text: [TextPage?]) {
+    /// What was read is kept with the document.
+    mutating func kept() { loose = [] }
+
+    /// This text is safe outside of here: leaving doesn't lose it any more. [without]: pages of which the file doesn't hold it after all.
+    mutating func saved(_ text: [TextPage?], without: Set<Int> = []) {
         safe = text
+        loose = loose.filter { without.contains($0) || !text.indices.contains($0) || text[$0] == nil }
+        mark()
+    }
+
+    /// The file with this text took the document's place: its pages hold it unseen from now on, as if it had been read there.
+    mutating func tookPlace(_ text: [TextPage?]) {
+        for i in pages.indices where text.indices.contains(i) {
+            guard let old = text[i], old.source != .seen else { continue }
+            var new = old
+            new.source = .unseen
+            read[i] = new
+            if pages[i] == old { pages[i] = new }
+            if safe.indices.contains(i), safe[i] == old { safe[i] = new }
+            // Otherwise a step on another page would bring the old one back.
+            for s in steps.indices where steps[s].before[i] == old { steps[s].before[i] = new }
+            for s in undone.indices where undone[s][i] == old { undone[s][i] = new }
+        }
         mark()
     }
 

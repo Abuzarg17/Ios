@@ -15,6 +15,7 @@ private struct TextSteps: View {
     @ObservedObject var job: ToolJob
     @EnvironmentObject private var nav: Navigator
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
     @State private var page = 0
     @State private var looking = false
     @State private var choosing = false
@@ -44,11 +45,13 @@ private struct TextSteps: View {
                 guard depth == 0 else { return }
                 depth = nav.path.count
                 page = start.page
-                if !start.files.isEmpty { model.open(start.files) }
+                if !start.files.isEmpty { model.open(start.files) } else { model.offerDraft() }
                 if DemoMode.screen == "tool-text-languages" { choosing = true }
             }
             // Left with Back; a screen on top of this one leaves it at work.
             .onDisappear { if nav.path.count < depth { model.close() } }
+            // iOS may close PrintJet any time now.
+            .onChange(of: phase) { _, now in if now == .background { model.keepDraft(now: true) } }
             .task(id: model.work != nil) { if model.work != nil, let screen = DemoMode.screen { looking = model.demo(screen) } }
     }
 
@@ -88,7 +91,10 @@ private struct TextSteps: View {
             guard !converted.saved else { return model.dropConverted() }
             model.question = TextQuestion(title: "Discard the converted pages?", text: "They weren’t saved. The text itself stays.", yes: "Discard", no: "Keep them", loses: true) { model.dropConverted() }
         } else if let lost = model.loses {
-            model.question = TextQuestion(title: "Leave without saving?", text: lost, yes: "Leave", no: "Stay", loses: true) { dismiss() }
+            model.question = TextQuestion(title: "Leave without saving?", text: lost, yes: "Leave", no: "Stay", loses: true) {
+                model.forgetDraft()
+                dismiss()
+            }
         } else { dismiss() }
     }
 }
@@ -106,7 +112,7 @@ struct TextQuestions: ViewModifier {
             .background {
                 Color.clear.alert(model.question?.title ?? "", isPresented: Binding(get: { model.question != nil }, set: { if !$0 { model.question = nil } }), presenting: model.question) { q in
                     Button(q.yes, role: q.loses ? .destructive : nil) { Task { q.act() } }
-                    Button(q.no, role: .cancel) {}
+                    Button(q.no, role: .cancel) { if let other = q.otherwise { Task { other() } } }
                 } message: { Text($0.text) }
             }
             .background {

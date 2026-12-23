@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 out="${TMPDIR:-/tmp}/printjet-gettext-checks"
 s=Sources/PrintJet
 swiftc -swift-version 5 -o "$out" $s/Text/TextPage.swift $s/Text/TextTable.swift $s/Text/TextLayout.swift $s/Text/TextLanguages.swift $s/Text/TextDetails.swift \
-  $s/Text/TextBidi.swift $s/Text/TextUnseen.swift $s/Text/TextFiles.swift $s/Text/TextAI.swift $s/Text/TextEdits.swift $s/Text/TextTyped.swift $s/Text/TextFound.swift $s/Text/PlainText.swift $s/Text/OfficeText.swift \
+  $s/Text/TextBidi.swift $s/Text/TextUnseen.swift $s/Text/TextFiles.swift $s/Text/TextAI.swift $s/Text/TextEdits.swift $s/Text/TextDraft.swift $s/Text/TextOwn.swift $s/Tools/ToolClaims.swift $s/Text/TextTyped.swift $s/Text/TextFound.swift $s/Text/PlainText.swift $s/Text/OfficeText.swift \
   $s/AI/JSON.swift $s/AI/Markdown.swift $s/Word/DocxWriter.swift $s/Word/ZipArchive.swift $s/Pdf/PdfRaw.swift $s/Pdf/PdfPlace.swift $s/Pdf/PdfPictures.swift $s/Pdf/PdfStamps.swift $s/Pdf/PdfBinder.swift \
   Tests/WordChecks/Inflate.swift Tests/PdfChecks/Deflate.swift Tests/GetTextChecks/main.swift
 "$out" "$@"

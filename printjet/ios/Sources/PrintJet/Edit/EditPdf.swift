@@ -62,13 +62,47 @@ final class EditPdf {
         guard let old = pdf.content(pdf[n].dict) else { throw Self.unread() }
         // Pages can share their lists: this page gets its own.
         var resources = pdf[n].dict["Resources"].map { pdf[$0].dict } ?? [:]
+        parts = []
         let new = try without(places, old, &resources, moves, [])
+        hush(n)
         pdf[n].dict["Contents"] = .ref(pdf.add(pdf.packed([:], new)))
         pdf[n].dict["Resources"] = .dict(resources)
     }
 
     /// What readers are told in the place of what is drawn.
     private static let said = ["ActualText", "Alt", "E"]
+
+    /// The numbers of the parts of a page that something was taken out of; what is told of the page names them.
+    private var parts: Set<Int> = []
+
+    /// What readers are told of a page lies apart from it: there it would still say what has gone.
+    private func hush(_ page: Int) {
+        guard !parts.isEmpty, let root = pdf.trailer["Root"]?.ref, let tree = pdf[root].dict["StructTreeRoot"]?.ref else { return }
+        var seen: Set<Int> = []
+        /// [from] without what it says of these parts, if it is about one of them; else nil. [on]: the page it is about.
+        func quiet(_ from: PdfObject, _ on: Int?, _ depth: Int) -> PdfObject? {
+            if let n = from.int, from.ref == nil { return on == page && parts.contains(n) ? from : nil }
+            guard depth < 64, from.ref.map({ seen.insert($0).inserted }) != false else { return nil }
+            if case .array(let all) = pdf[from].object {
+                let new = all.map { quiet($0, on, depth + 1) }
+                guard new.contains(where: { $0 != nil }) else { return nil }
+                return put(.array(zip(all, new).map { $1 ?? $0 }), from)
+            }
+            var dict = pdf[from].dict
+            let own = dict["Pg"]?.ref ?? on
+            if let n = dict["MCID"].flatMap({ pdf[$0].object.int }) { return own == page && parts.contains(n) ? from : nil }
+            guard let below = dict["K"], let new = quiet(below, own, depth + 1) else { return nil }
+            dict["K"] = new
+            for key in Self.said { dict[key] = nil }
+            return put(.dict(dict), from)
+        }
+        func put(_ new: PdfObject, _ at: PdfObject) -> PdfObject {
+            guard let n = at.ref else { return new }
+            pdf[n].object = new
+            return at
+        }
+        if let below = pdf[tree].dict["K"], let new = quiet(below, nil, 0) { pdf[tree].dict["K"] = new }
+    }
 
     private func without(_ places: Set<EditPlace>, _ content: Data, _ resources: inout [String: PdfObject], _ moves: [EditPlace: Double], _ path: EditPlace) throws -> Data {
         var own = resources, edits: [(at: Range<Int>, new: String)] = [], n = -1, problem: (any Error)?
@@ -84,6 +118,7 @@ final class EditPdf {
         }
         func close() {
             guard let last = marked.popLast(), last.hit, last.all.count == 2, let tag = last.all[0].name, let dict = last.all[1].dict ?? last.all[1].name.flatMap({ name in own["Properties"].flatMap { pdf[$0].dict[name] }.map { pdf[$0].dict } }) else { return }
+            if let part = dict["MCID"].flatMap({ pdf[$0].object.int }) { parts.insert(part) }
             // It could say what has gone.
             let kept = dict.filter { !Self.said.contains($0.key) }
             if kept.count < dict.count { edits.append((last.at, "/\(tag.allSatisfy { $0.isLetter && $0.isASCII } ? tag : "Span") \(add("Properties", .dict(kept))) BDC")) }
@@ -167,7 +202,8 @@ final class EditPdf {
     /**
      Fields, stamps and comments that touch one of [areas] become part of the page, so that what is
      put there next stands over them: programs draw them over everything else. [draft] draws what was
-     typed in a field that leaves this to the program.
+     typed in a field that leaves this to the program. What isn't drawn stays as it is, such as a note
+     that opens with a tap.
      */
     func flatten(_ page: Int, under areas: [CGRect], draft: (_ typed: String, _ size: PdfSize, _ style: String) -> PdfRaw?) throws {
         let place = place(page), all = notes(page)
@@ -176,41 +212,82 @@ final class EditPdf {
             return areas.contains { $0.overlaps(at) }
         }
         guard !touched.isEmpty else { return }
-        var objects: [String: PdfObject] = [:], text = ""
+        var objects: [String: PdfObject] = [:], text = "", gone: Set<Int> = []
+        let leaves = pdf.root["AcroForm"].flatMap { pdf[$0].dict["NeedAppearances"] }.map { pdf[$0].object } == .bool(true)
         for n in touched {
             let note = pdf[n].dict
+            if opens(note) { continue }
             guard !flag(note, 32), let rect = pdf.box(note["Rect"]) else { continue }
-            var form = look(note)
-            if form == nil, let typed = typed(note), let own = draft(typed.text, PdfSize(width: rect.width, height: rect.height), typed.style) { form = try pdf.drawing(of: own) }
-            guard let form, let box = pdf.box(pdf[form].dict["BBox"]) else { continue }
-            // Its own box, by its own matrix, is stretched to its place.
-            let n = pdf.list(pdf[form].dict["Matrix"]).compactMap(\.number), from = (n.count == 6 ? PdfMatrix(a: n[0], b: n[1], c: n[2], d: n[3], x: n[4], y: n[5]) : PdfMatrix())(box)
-            guard from.width > 0, from.height > 0 else { continue }
-            let kx = rect.width / from.width, ky = rect.height / from.height, name = "N\(objects.count)"
-            objects[name] = .ref(form)
-            text += "q \(PdfMatrix(a: kx, d: ky, x: rect.x0 - from.x0 * kx, y: rect.y0 - from.y0 * ky).words) /\(name) Do Q\n"
+            var forms = look(note).map { [$0] } ?? []
+            // A field can have an empty look, or none, and leave it to the program to show what is in it.
+            if forms.isEmpty || leaves && !forms.contains(where: writes), let typed = typed(note), let own = draft(typed.text, PdfSize(width: rect.width, height: rect.height), typed.style) { forms.append(try pdf.drawing(of: own)) }
+            for form in forms {
+                guard let box = pdf.box(pdf[form].dict["BBox"]) else { continue }
+                // Its own box, by its own matrix, is stretched to its place.
+                let m = pdf.list(pdf[form].dict["Matrix"]).compactMap(\.number), from = (m.count == 6 ? PdfMatrix(a: m[0], b: m[1], c: m[2], d: m[3], x: m[4], y: m[5]) : PdfMatrix())(box)
+                guard from.width > 0, from.height > 0 else { continue }
+                let kx = rect.width / from.width, ky = rect.height / from.height, name = "N\(objects.count)"
+                objects[name] = .ref(form)
+                text += "q \(PdfMatrix(a: kx, d: ky, x: rect.x0 - from.x0 * kx, y: rect.y0 - from.y0 * ky).words) /\(name) Do Q\n"
+                gone.insert(n)
+            }
+            // A field with nothing to see in it makes room.
+            if !gone.contains(n), isEmpty(note) { gone.insert(n) }
         }
         if !objects.isEmpty {
             let sheet: [String: PdfObject] = ["Type": .name("XObject"), "Subtype": .name("Form"), "BBox": place.box.object, "Matrix": place.fromShown.inverse.object, "Resources": .dict(["XObject": .dict(objects)])]
             pdf.draw(pdf.add(pdf.packed(sheet, Data(text.utf8))), over: pages[page])
         }
-        drop(Set(touched), from: page)
+        drop(gone, from: page)
+    }
+
+    /// Says or holds something that a drawing of it doesn't show: a note, a file, a sound, a mark with a remark.
+    private func opens(_ note: [String: PdfObject]) -> Bool {
+        switch note["Subtype"]?.name {
+        case "Text", "FileAttachment", "Sound", "Movie", "Screen", "RichMedia", "3D": true
+        case "Highlight", "Underline", "StrikeOut", "Squiggly": note["Contents"].flatMap { pdf[$0].object.text }?.isEmpty == false
+        default: false
+        }
+    }
+
+    /// Whether this drawing has text in it, also in another one that it uses.
+    private func writes(_ form: Int) -> Bool { writes(form, 0) }
+
+    private func writes(_ form: Int, _ depth: Int) -> Bool {
+        guard depth < 8, let content = pdf.decoded(pdf[form]) else { return true }
+        let inner = pdf[form].dict["Resources"].flatMap { pdf[$0].dict["XObject"] }.map { pdf[$0].dict } ?? [:]
+        var out = false
+        EditCommands(content).each { command, operands in
+            if ["Tj", "TJ", "'", "\""].contains(command) { out = true }
+            if command == "Do", let next = operands.first?.name.flatMap({ inner[$0]?.ref }), pdf[next].dict["Subtype"]?.name == "Form" { out = writes(next, depth + 1) }
+            return !out
+        }
+        return out
+    }
+
+    /// A field that isn't ticked. What was typed in one is drawn, but for a password, which isn't to be read.
+    private func isEmpty(_ note: [String: PdfObject]) -> Bool {
+        guard note["Subtype"]?.name == "Widget" else { return false }
+        guard pdf.kind(of: note) == "Btn", (value("Ff", of: note)?.int ?? 0) & 1 << 16 == 0 else { return typed(note) == nil }
+        return [nil, "Off"].contains(note["AS"].flatMap { pdf[$0].object.name } ?? value("V", of: note)?.name)
     }
 
     /// What was typed in a field, and how it is to look; from its field if it doesn't say so itself.
     private func typed(_ note: [String: PdfObject]) -> (text: String, style: String)? {
         guard ["Tx", "Ch"].contains(pdf.kind(of: note)) else { return nil }
-        func say(_ key: String) -> PdfObject? {
-            var dict = note, steps = 0
-            while dict[key] == nil, let up = dict["Parent"], steps < 32 {
-                dict = pdf[up].dict
-                steps += 1
-            }
-            return dict[key].map { pdf[$0].object }
-        }
         // A password isn't to be read.
-        if pdf.kind(of: note) == "Tx", (say("Ff")?.int ?? 0) & 1 << 13 != 0 { return nil }
-        return say("V")?.text.flatMap { $0.isEmpty ? nil : ($0, say("DA")?.text ?? "") }
+        if pdf.kind(of: note) == "Tx", (value("Ff", of: note)?.int ?? 0) & 1 << 13 != 0 { return nil }
+        return value("V", of: note)?.text.flatMap { $0.isEmpty ? nil : ($0, value("DA", of: note)?.text ?? "") }
+    }
+
+    /// What a box says, or the field it belongs to.
+    private func value(_ key: String, of note: [String: PdfObject]) -> PdfObject? {
+        var dict = note, steps = 0
+        while dict[key] == nil, let up = dict["Parent"], steps < 32 {
+            dict = pdf[up].dict
+            steps += 1
+        }
+        return dict[key].map { pdf[$0].object }
     }
 
     /// Takes them off a page and out of the form, with what was typed in them and with their windows for comments.
@@ -251,7 +328,29 @@ final class EditPdf {
     private static let ofAll = ["Type", "Pages", "Outlines", "AcroForm", "OCProperties", "PageLabels", "Lang", "ViewerPreferences", "PageLayout", "PageMode", "OpenAction", "OutputIntents", "Version"]
 
     /// The files in this PDF, which could hold what is covered, will be left out then.
-    static func hasAttachments(_ pdf: PdfRaw) -> Bool { pdf.root["AF"] != nil || pdf.root["Names"].flatMap { pdf[$0].dict["EmbeddedFiles"] } != nil }
+    static func hasAttachments(_ pdf: PdfRaw) -> Bool {
+        pdf.root["AF"] != nil || pdf.root["Names"].flatMap { pdf[$0].dict["EmbeddedFiles"] } != nil || pdf.pages().contains { page in
+            pdf.list(page.dict["Annots"]).contains { $0.dict.map { isFile(pdf, $0) } == true }
+        }
+    }
+
+    /// A file that hangs on a page, to be opened with a tap.
+    private static func isFile(_ pdf: PdfRaw, _ note: [String: PdfObject]) -> Bool { note["Subtype"].flatMap { pdf[$0].object.name } == "FileAttachment" }
+
+    /// The pages with fields to fill in, and those with comments: both go when something on their page is covered.
+    static func notes(_ pdf: PdfRaw) -> (fields: Set<Int>, comments: Set<Int>) {
+        var out: (fields: Set<Int>, comments: Set<Int>) = ([], [])
+        for (i, page) in pdf.pages().enumerated() {
+            for note in pdf.list(page.dict["Annots"]) {
+                switch note.dict?["Subtype"].flatMap({ pdf[$0].object.name }) {
+                case nil, "Link", "Popup": break
+                case "Widget": out.fields.insert(i)
+                default: out.comments.insert(i)
+                }
+            }
+        }
+        return out
+    }
 
     /// Puts pictures in the place of all that these pages have. Links beside what is covered stay.
     func replace(_ covered: [EditCovered]) throws {
@@ -275,7 +374,12 @@ final class EditPdf {
             page["Contents"] = .ref(pdf.add(PdfEntry(object: .dict([:]), stream: Data("q \(PdfMatrix(a: place.shown.width, d: place.shown.height).then(place.fromShown).words) /PJPage Do Q".utf8))))
             pdf[n] = PdfEntry(object: .dict(page))
         }
-        for n in pages { pdf[n].dict["StructParents"] = nil }
+        for (page, n) in pages.enumerated() {
+            pdf[n].dict["StructParents"] = nil
+            drop(Set(notes(page).filter { Self.isFile(pdf, pdf[$0].dict) }), from: page)
+        }
+        // The form once more in another language has what was in the text around the fields as well.
+        if let form = pdf[root].dict["AcroForm"] { pdf[root].dict["AcroForm"] = .dict(pdf[form].dict.filter { $0.key != "XFA" && $0.key != "CO" }) }
     }
 
     /// A bookmark is often the page's own heading.

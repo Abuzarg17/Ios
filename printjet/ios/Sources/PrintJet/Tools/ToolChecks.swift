@@ -72,6 +72,7 @@ enum ToolChecks {
         ("pictures are packed again", pictures),
         ("a PDF gets smaller", smaller),
         ("text in a picture is read", seen),
+        ("a scan with a footer is read", footer),
         ("Word, RTF and web files are read", office),
         ("My files keeps, replaces and bins", library),
         ("the fonts for pages are in the app", fonts),
@@ -553,6 +554,33 @@ enum ToolChecks {
         }
         let text = try await DocText.inPicture(image.cgImage)
         try need(text.contains("4711") && text.contains("chairs"), "“\(text)”")
+    }
+
+    /// Its footer is all that the PDF itself says; a page with a heading and a picture without words keeps its own.
+    private static func footer() async throws {
+        func file(_ own: String, _ words: [String]) throws -> URL {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let scan = UIGraphicsImageRenderer(size: CGSize(width: 1190, height: 1600), format: format).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 1190, height: 1600))
+                for (i, line) in words.enumerated() { (line as NSString).draw(at: CGPoint(x: 100, y: 150 + i * 150), withAttributes: [.font: UIFont.systemFont(ofSize: 50)]) }
+            }
+            let to = fresh("pdf")
+            try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).writePDF(to: to) { ctx in
+                ctx.beginPage()
+                scan.draw(in: CGRect(x: 0, y: 0, width: 595, height: 800))
+                (own as NSString).draw(at: CGPoint(x: 60, y: 810), withAttributes: [.font: UIFont.systemFont(ofSize: 12)])
+            }
+            return to
+        }
+        let scan = try file("Scanned with an app", ["Invoice 4711 for the garden", "Three chairs and a table", "To be paid by the end of March"])
+        let read = try await DocText.read(scan).joined()
+        try need(read.contains("4711") && read.contains("chairs"), "the scan says “\(read)”")
+        let reader = try TextReader(scan), own = await reader.own(0), page = try await reader.read(0, TextLanguages())
+        try need(own == nil && page.text.contains("4711"), "Get text says “\(page.text)”")
+        let title = try await DocText.read(try file("The garden in spring 2027", [])).joined()
+        try need(title == "The garden in spring 2027", "the title page says “\(title)”")
     }
 
     private static func office() async throws {

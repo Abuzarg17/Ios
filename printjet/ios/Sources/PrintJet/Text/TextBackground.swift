@@ -23,6 +23,13 @@ enum TextBackground {
     private static var held = 0
     /// Couldn't be read: locked with a password, or damaged. Tried again when PrintJet starts anew, or the document changes.
     private static var failed: Set<String> = []
+    /// Have been read to their end: they needn't be opened again to see it.
+    private static var done: Set<String> = []
+    /// Open in Get text, which keeps what it reads itself; how often each.
+    private static var open: [String: Int] = [:]
+
+    /// The document changed, went where it is private, or was opened: another one is next.
+    private struct Gone: Error {}
 
     /// PrintJet came to the front.
     static func wake() {
@@ -45,6 +52,14 @@ enum TextBackground {
 
     static func hold(_ on: Bool) { held = max(0, held + (on ? 1 : -1)) }
 
+    /// Get text opened this document, or has left it.
+    static func has(_ id: String, open isOpen: Bool) {
+        let now = (open[id] ?? 0) + (isOpen ? 1 : -1)
+        open[id] = now > 0 ? now : nil
+        // It may have forgotten what was read in the wrong language.
+        done = done.filter { !$0.hasPrefix("\(id) ") }
+    }
+
     /// Asks once, after the first text was found.
     static func offer(_ ask: (TextQuestion) -> Void) {
         guard !isOn, !DemoMode.isOn, !UserDefaults.standard.bool(forKey: offered) else { return }
@@ -56,9 +71,9 @@ enum TextBackground {
         ) { isOn = true })
     }
 
-    /// Nothing else needs the iPhone: no reading by hand, no print screen, no low battery, and it isn't hot.
+    /// Nothing else needs the iPhone: no reading by hand, no tool at work, nothing that keeps the screen on such as the camera, no print screen, no low battery, and it isn't hot.
     private static var isIdle: Bool {
-        held == 0 && AppState.shared.document == nil && !ProcessInfo.processInfo.isLowPowerModeEnabled && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+        held == 0 && ToolJob.running == 0 && !UIApplication.shared.isIdleTimerDisabled && AppState.shared.document == nil && !ProcessInfo.processInfo.isLowPowerModeEnabled && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
     }
 
     private static func mark(_ doc: Doc) -> String { "\(doc.id) \(doc.changed.timeIntervalSince1970)" }
@@ -69,15 +84,19 @@ enum TextBackground {
         // Only the AI could read these, and it isn't asked without the user.
         guard !languages.needsAI else { return }
         func waits(_ doc: Doc) -> Bool {
-            guard !doc.isFolder, doc.kind == .pdf || doc.kind == .picture else { return false }
-            return !tree.isPrivate(doc) && !tree.isBinned(doc) && !failed.contains(mark(doc))
+            guard !doc.isFolder, doc.kind == .pdf || doc.kind == .picture, !failed.contains(mark(doc)), !done.contains(mark(doc)) else { return false }
+            return !tree.isPrivate(doc) && !tree.isBinned(doc) && open[doc.id] == nil
         }
         let waiting: [Doc] = tree.docs.filter(waits).sorted { $0.changed > $1.changed }
         for doc in waiting {
             if Task.isCancelled { return }
             let side = library.store.side(of: doc)
-            if (try? await aside { TextKept.known(in: side) != nil }) != false { continue }
-            do { try await read(doc, languages) } catch is CancellationError { return } catch { failed.insert(mark(doc)) }
+            guard let known = try? await aside({ TextKept.known(in: side) != nil }) else { continue }
+            do {
+                if !known { try await read(doc, languages) }
+                // Opened meanwhile, it may not be at its end any more.
+                if open[doc.id] == nil { done.insert(mark(doc)) }
+            } catch is CancellationError { return } catch is Gone {} catch { failed.insert(mark(doc)) }
         }
     }
 
@@ -91,15 +110,30 @@ enum TextBackground {
         if pages.count != work.pages { pages = Array(repeating: nil, count: work.pages) }
         for n in pages.indices where pages[n] == nil {
             try await untilIdle()
+            try check(doc)
             let time = BackgroundTime("Reading text")
             defer { time.end() }
             if let own = await reader.own(n) { pages[n] = own } else {
                 // Its page goes on to the end if PrintJet is left meanwhile.
                 pages[n] = try await Task { try await reader.read(n, languages, priority: .utility) }.value
             }
-            let now = pages, data = try await Task { try await aside { try TextKept.data(now) } }.value
+            try check(doc)
+            let new = pages
+            let (now, data) = try await Task { try await aside { () -> ([TextPage?], Data) in
+                let now = TextKept.filled(TextKept.layout(in: side), with: new)
+                return (now, try TextKept.data(now))
+            } }.value
+            // Get text may have come to it meanwhile, and what that keeps is better.
+            try check(doc)
+            pages = now
             try library.store.beside(doc) { try TextKept.write(data, in: $0) }
         }
+    }
+
+    /// Whether [doc] is still the one that was begun, and still may be read.
+    private static func check(_ doc: Doc) throws {
+        let tree = Library.shared.tree
+        guard open[doc.id] == nil, let now = tree[doc.id], now.changed == doc.changed, !tree.isPrivate(now), !tree.isBinned(now) else { throw Gone() }
     }
 
     private static func untilIdle() async throws {

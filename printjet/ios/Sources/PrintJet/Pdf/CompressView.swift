@@ -99,7 +99,7 @@ struct CompressView: View {
 
     /// Its pages look the same, so it is still what [doc] was.
     private func keeping(_ doc: Doc?) -> Keeping {
-        Keeping(from: files.docs, replaces: files.original, keepsBeside: true, set: {
+        Keeping(from: files.docs, replaces: files.original, version: files.version, keepsBeside: true, set: {
             $0.signed = doc?.signed == true
             $0.scanned = doc?.scanned == true
         })

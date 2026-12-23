@@ -261,15 +261,24 @@ enum ConvertLayout {
     /// The table that starts at line [start], and the line after it; nil if the lines don't stand in columns.
     private static func table(_ rows: [ConvertRow], _ start: Int) -> ([[[ConvertWord]]], Int)? {
         var best: ConvertColumns?, last = start, end = start + 1
-        // From the top: each line fits into the columns so far, or all of them are looked at anew. What follows
-        // may only look like a part of it, so many lines that don't fit end it.
+        // How many lines more lately didn't fit than did, and where the table ended before the first of them.
+        var odd = 0, sure = (columns: best, last: start)
+        // From the top: each line fits into the columns so far, or all of them are looked at anew.
         while let next = near(rows, end), next - last <= misfits {
-            if best?.take(rows[last..<next]) != true {
-                end = next
-                guard let new = ConvertColumns(rows[start..<next]) else { continue }
-                best = new
+            end = next
+            if best?.take(rows[last..<next]) == true {
+                last = next
+                odd = max(0, odd - 1)
+            } else {
+                let isFirst = best == nil
+                if let new = ConvertColumns(rows[start..<next]) { (best, last) = (new, next) }
+                if !isFirst { odd += 1 }
             }
-            (last, end) = (next, next)
+            if odd == 0 { sure = (best, last) } else if odd == misfits / 2 {
+                // What follows only looks like a part of it.
+                (best, last) = sure
+                break
+            }
         }
         guard best != nil, case let inside = Array(rows[start..<last]), let columns = ConvertColumns(inside[...]) ?? best else { return nil }
         // The last cells can have more lines too.

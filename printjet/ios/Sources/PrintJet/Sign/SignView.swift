@@ -57,8 +57,8 @@ struct SignView: View {
         let original = files.original, count = stamps.all.count
         return ToolFrame(
             job: job,
-            keeping: Keeping(from: files.docs, replaces: original, lost: lost(original), set: { $0.signed = true }),
-            ready: count > 0 && traits != nil, summary: count == 0 ? "Not signed yet" : count == 1 ? "1 signature" : "\(count) signatures", detail: file.doc.isEncrypted ? "New file has no password" : nil,
+            keeping: Keeping(from: files.docs, replaces: original, version: files.version, lost: lost(original), set: { $0.signed = true }),
+            ready: count > 0 && traits != nil, summary: count == 0 ? "Not signed yet" : count == 1 ? "1 signature" : "\(count) signatures", detail: file.hadPassword ? "New file has no password" : nil,
             doing: "Signing", make: { try await make(file) }
         ) {
             VStack(spacing: 8) {
@@ -196,7 +196,7 @@ struct SignView: View {
     }
 
     private func lost(_ original: Doc?) -> String? {
-        SignatureLoss.words(scanned: original?.scanned == true, signed: traits?.isSigned == true, limited: traits?.isLimited == true, attached: traits?.losesFiles == true)
+        SignatureLoss.words(scanned: original?.scanned == true, signed: traits?.isSigned == true, limited: traits?.isLimited == true, attached: traits?.losesFiles == true, locked: files.files.first?.hadPassword)
     }
 
     private func make(_ file: OpenPdf) async throws -> [URL] {

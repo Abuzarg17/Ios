@@ -351,5 +351,17 @@ do {
     same("copied once", try l.copy([bills.id, inside.id], to: nil).map(\.name), ["Bills"])
 }
 
+// Something was covered on the first page: what was read from its receipt goes, that of the second stays.
+do {
+    let l = library(pages: 2), side = made("receipt.json", #"{"pages":[{"page":0,"receipt":{"shop":"Covered shop"}},{"page":1,"receipt":{"shop":"Other shop"}}]}"#).deletingLastPathComponent()
+    let doc = try l.add([NewDoc(made("r.pdf"), side: side)])[0], kept = l.side(of: doc).appendingPathComponent("receipt.json")
+    same("both are there at first", text(kept)?.contains("Covered shop"), true)
+    try l.replace(doc.id, with: made("n.pdf", "y"), pages: [nil, 1])
+    same("the covered one is gone", text(kept)?.contains("Covered shop"), false)
+    same("the other stays", text(kept)?.contains("Other shop"), true)
+    try l.replace(doc.id, with: made("n.pdf", "z"), pages: [nil, nil])
+    same("nothing is left of either", fm.fileExists(atPath: kept.path), false)
+}
+
 print("My files: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

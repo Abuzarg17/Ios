@@ -74,12 +74,14 @@ private struct TextSaving: ViewModifier {
     @State private var saving: MadeFiles?
     /// How many screens were open with this one on top.
     @State private var depth = 0
+    /// The folder of what the open sheet shares or saves: it may be a copy without a password.
+    @State private var made: URL?
 
     func body(content: Content) -> some View {
         content
             .onAppear { depth = nav.path.count }
-            .sheet(item: $sharing) { ScanShareSheet(items: $0.urls).ignoresSafeArea().presentationDetents([.medium, .large]) }
-            .sheet(item: $saving) { FileSaver(files: $0.urls) { model.saved() }.ignoresSafeArea() }
+            .sheet(item: $sharing, onDismiss: drop) { ScanShareSheet(items: $0.urls).ignoresSafeArea().presentationDetents([.medium, .large]) }
+            .sheet(item: $saving, onDismiss: drop) { FileSaver(files: $0.urls) { model.saved(beside: false) }.ignoresSafeArea() }
             .onChange(of: way) { _, chosen in
                 guard let chosen else { return }
                 way = nil
@@ -90,16 +92,27 @@ private struct TextSaving: ViewModifier {
 
     private func start(_ way: TextWay) {
         model.job.run("Making the file") {
-            let made = try await make()
+            let made = try await make(), folder = made.file.deletingLastPathComponent()
+            var stays = false
+            // Nothing of it is left behind, but for what a sheet or the printing still needs.
+            defer { if !stays { try? FileManager.default.removeItem(at: folder) } }
             try Task.checkCancellation()
             switch way {
             case .replace: try replace(made)
             case .library: try keep(made)
-            case .files: saving = MadeFiles(urls: [made.file])
-            case .share: sharing = MadeFiles(urls: [made.file])
-            case .print: WebText.shared.handle(made.file, state: state)
+            case .files: (saving, self.made, stays) = (MadeFiles(urls: [made.file]), folder, true)
+            case .share: (sharing, self.made, stays) = (MadeFiles(urls: [made.file]), folder, true)
+            case .print:
+                stays = true
+                WebText.shared.handle(made.file, state: state)
             }
         }
+    }
+
+    /// The sheet has gone.
+    private func drop() {
+        if let made { try? FileManager.default.removeItem(at: made) }
+        made = nil
     }
 
     private func keep(_ made: GetTextModel.Made) throws {
@@ -108,7 +121,7 @@ private struct TextSaving: ViewModifier {
         guard let doc = new.first else { return }
         // What was read from receipts belongs to the pages, however they look now.
         if made.side != nil, from.count == 1, model.work?.files.count == 1 { library.attempt { try $0.follow(from[0], to: doc) } }
-        model.saved()
+        model.saved(beside: made.side != nil)
         show(doc)
     }
 

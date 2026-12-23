@@ -64,8 +64,8 @@ actor TextReader {
     private let raw: PdfRaw?
     private let dicts: [[String: PdfObject]]
 
-    /// With fewer letters and digits than this a page counts as a picture, such as a scan with a stamp.
-    private static let fewLetters = 12
+    /// The own text of pages where more may be seen (TextOwn).
+    private var parts: [Int: TextPage] = [:]
 
     init(_ file: URL) throws {
         doc = try PdfFile.open(file)
@@ -79,9 +79,12 @@ actor TextReader {
 
     // MARK: - The page's own text
 
-    /// What the PDF says on page [n]; nil if that is next to nothing.
+    /// What the PDF says on page [n] where `own` has nothing, because more may be seen there: better than nothing if that can't be read.
+    func part(_ n: Int) -> TextPage? { parts[n] }
+
+    /// What the PDF says on page [n]; nil if that is next to nothing, or may be only a part.
     func own(_ n: Int) -> TextPage? {
-        guard let page = doc.page(at: n), let text = page.string, text.filter({ $0.isLetter || $0.isNumber }).count >= Self.fewLetters else { return nil }
+        guard let page = doc.page(at: n), let text = page.string, TextOwn.count(text) >= TextOwn.few else { return nil }
         let box = page.bounds(for: .cropBox), turn = page.rotation, size = turn % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
         guard size.width > 0, size.height > 0 else { return nil }
         let ratio = size.width / size.height
@@ -92,6 +95,11 @@ actor TextReader {
         }
         let unseen = raw.map { dicts.indices.contains(n) && TextUnseen.isUnseen(dicts[n], in: $0) } ?? false
         let out = TextLayout.page(lines, size: size, source: unseen ? .unseen : .seen)
+        // A scan that was read before may say little, but that is all of it.
+        if !unseen, !out.isEmpty, DocText.isPart(text, page) {
+            parts[n] = out
+            return nil
+        }
         return out.isEmpty ? nil : out
     }
 
@@ -132,8 +140,17 @@ actor TextReader {
     // MARK: - What is seen on it
 
     func read(_ n: Int, _ languages: TextLanguages, priority: TaskPriority = .userInitiated) async throws -> TextPage {
-        guard let image = picture(n, edge: DocText.edge) else { throw LibraryError("This page can't be shown, so it can't be read.") }
-        return TextLayout.page(try await Ocr.pieces(in: image, languages: languages.phone(), priority: priority), size: CGSize(width: image.width, height: image.height), source: .phone)
+        if parts[n] == nil { _ = own(n) }
+        let own = parts[n]
+        do {
+            guard let image = picture(n, edge: DocText.edge) else { throw LibraryError("This page can't be shown, so it can't be read.") }
+            let seen = TextLayout.page(try await Ocr.pieces(in: image, languages: languages.phone(), priority: priority), size: CGSize(width: image.width, height: image.height), source: .phone)
+            if let own, !TextOwn.says(TextOwn.count(seen.text), moreThan: TextOwn.count(own.text)) { return own }
+            return seen
+        } catch {
+            guard let own, !(error is CancellationError) else { throw error }
+            return own
+        }
     }
 
     /// The page's picture goes to Anthropic: only after the user said so.
@@ -169,7 +186,7 @@ extension TextTyped {
             try Task.checkCancellation()
             step(i, hand.count)
             try autoreleasepool {
-                guard let page = doc.page(at: n), let said = text[n], let image = DocText.image(of: page, edge: edge) ?? DocText.image(of: page, edge: edge / 2), let picture = drawn(image, said) else {
+                guard let page = doc.page(at: n), let said = text[n], let image = DocText.image(of: page, edge: edge) ?? DocText.image(of: page, edge: edge / 2), let picture = try drawn(image, said, beside: out) else {
                     throw LibraryError("Page \(n + 1) can't be drawn. The text is still here.")
                 }
                 show(picture, on: n, in: pdf)
@@ -184,7 +201,8 @@ extension TextTyped {
     }
 
     /// [image] with every handwritten line covered in the paper's colour, and written again.
-    private static func drawn(_ image: CGImage, _ page: TextPage) -> PdfPicture? {
+    /// Many of these are too much for the memory: the picture stays a file, next to [out], which goes when it is of no more use.
+    private static func drawn(_ image: CGImage, _ page: TextPage, beside out: URL) throws -> PdfPicture? {
         let (w, h) = (image.width, image.height), typed = TextTyped(page, width: w, height: h), all = CGRect(x: 0, y: 0, width: w, height: h)
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
@@ -226,8 +244,11 @@ extension TextTyped {
                 text.draw(at: CGPoint(x: left, y: row.place.midY - size.height / 2))
             }
         }
-        guard let out = c.makeImage(), let data = UIImage(cgImage: out).jpegData(compressionQuality: 0.9) else { return nil }
-        return PdfPicture(data: data, isJpeg: true, width: w, height: h, parts: 3)
+        guard let made = c.makeImage(), let data = UIImage(cgImage: made).jpegData(compressionQuality: 0.9) else { return nil }
+        let file = out.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).jpg")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try data.write(to: file)
+        return PdfPicture(data: try Data(contentsOf: file, options: .alwaysMapped), isJpeg: true, width: w, height: h, parts: 3)
     }
 }
 

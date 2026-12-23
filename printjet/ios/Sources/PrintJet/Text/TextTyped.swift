@@ -65,8 +65,27 @@ struct TextTyped {
         let pages = pdf.pages()
         guard pages.indices.contains(n) else { return }
         let (number, page) = pages[n], place = pdf.place(page), at = PdfMatrix(a: place.shown.width, d: place.shown.height).then(place.fromShown)
+        dropNotes(from: number, in: pdf)
         pdf[number].dict["Resources"] = .dict(["XObject": .dict(["Page": .ref(pdf.add(picture))])])
         pdf[number].dict["Contents"] = .ref(pdf.add(PdfEntry(object: .dict([:]), stream: Data("q \(at.words) /Page Do Q".utf8))))
+    }
+
+    /// Notes, drawings and fields are in the picture now: over it, the old writing would stand on the typed letters. Links stay.
+    private static func dropNotes(from page: Int, in pdf: PdfRaw) {
+        let notes = pdf[page].dict["Annots"].flatMap { pdf[$0].object.array } ?? [], links = notes.filter { pdf[$0].dict["Subtype"]?.name == "Link" }
+        guard links.count < notes.count else { return }
+        pdf[page].dict["Annots"] = links.isEmpty ? nil : .array(links)
+        let gone = Set(notes.compactMap(\.ref)).subtracting(links.compactMap(\.ref))
+        if let root = pdf.trailer["Root"]?.ref, let form = pdf[root].dict["AcroForm"] {
+            var dict = pdf[form].dict
+            let fields = (dict["Fields"].flatMap { pdf[$0].object.array } ?? []).filter { $0.ref.map(gone.contains) != true }
+            dict["Fields"] = .array(fields)
+            // The same values a second time.
+            dict["XFA"] = nil
+            pdf[root].dict["AcroForm"] = fields.isEmpty ? nil : .dict(dict)
+        }
+        // Something could still lead there, such as a field with boxes on other pages.
+        for n in gone { pdf[n] = PdfEntry(object: .null) }
     }
 
     /// A photo as a PDF: one page of its shape, as long as A4, with nothing white around it.

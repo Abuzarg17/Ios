@@ -26,6 +26,8 @@ final class EditModel: ObservableObject {
     @Published private(set) var isOpen = false
     /// It has files attached, which can't stay when something is covered.
     @Published private(set) var hasAttachments = false
+    /// The pages with fields to fill in, and those with comments, which can't stay on a page with something covered.
+    @Published private(set) var notes: (fields: Set<Int>, comments: Set<Int>) = ([], [])
 
     let job = ToolJob(), zoom = Zoom(most: 6), art = EditArt()
     private var saver: EditSaver?
@@ -49,8 +51,13 @@ final class EditModel: ObservableObject {
 
     // MARK: - The document
 
-    /// Opens a PDF; one from My files comes back with its objects, on the PDF without them.
+    /// The file that is open.
+    private var opened: UUID?
+
+    /// Opens a PDF; one from My files comes back with its objects, on the PDF without them. The screen asks
+    /// again when it comes back from under another one: what was done to the document stays then.
     func open(_ file: OpenPdf, _ docs: [Doc], tool: EditTool?) async throws {
+        guard !isOpen || opened != file.id else { return }
         isOpen = false
         let own = ToolFolder.new(), doc = file.doc, store = Library.shared.store
         let side = docs.first.map { store.side(of: $0).appendingPathComponent(EditKept.folder, isDirectory: true) }
@@ -62,6 +69,8 @@ final class EditModel: ObservableObject {
         }
         let sizes = await saver.sizes
         hasAttachments = await saver.hasAttachments
+        notes = await saver.notes
+        opened = file.id
         (self.saver, self.doc, name, from, folder, paper, written) = (saver, base, file.name, docs, own, nil, nil)
         (found, chosen) = (nil, nil)
         desk = EditDesk(EditLettering.ruler, sizes: sizes, items: items.filter { sizes.indices.contains($0.page) }, prefs: .load())
@@ -101,6 +110,7 @@ final class EditModel: ObservableObject {
     /// Whether a finger that came down here does something on the page; otherwise it moves the page.
     func takes(_ finger: CGPoint) -> Bool {
         guard !job.isBusy else { return false }
+        mixed()
         var desk = desk
         drag = EditDrag(finger, &desk, zoom.place, paper: colour)
         self.desk = desk
@@ -142,6 +152,14 @@ final class EditModel: ObservableObject {
             desk.done()
             mixing = nil
         }
+    }
+
+    /// A finger does something else now: a colour that is still being mixed is a step of its own.
+    private func mixed() {
+        guard mixing != nil else { return }
+        mixing?.cancel()
+        mixing = nil
+        desk.done()
     }
 
     // MARK: - Pictures
@@ -337,6 +355,12 @@ final class EditModel: ObservableObject {
     func wasSaved() {
         if let written { desk.wasSaved(written.marks) }
         job.saved = false
+    }
+
+    /// Which pages of the document are still themselves in what was made: what was read from a covered one would tell what is gone. Nil if all are.
+    var pagesLeft: [Int?]? {
+        guard let written, !written.marks.covered.isEmpty else { return nil }
+        return desk.sizes.indices.map { written.marks.covered.contains($0) ? nil : $0 }
     }
 
     /// The new document is in My files: its objects stay beside it, to be changed again.

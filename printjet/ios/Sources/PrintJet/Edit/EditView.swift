@@ -12,7 +12,7 @@ struct EditView: View {
     var body: some View {
         Group {
             if let file = files.files.first {
-                EditScreen(model: model, job: model.job, file: file, original: files.original)
+                EditScreen(model: model, job: model.job, file: file, original: files.original, version: files.version)
                     .task(id: file.id) {
                         do { try await model.open(file, files.docs, tool: start.part?.editTool) } catch is CancellationError {} catch {
                             files.remove(file.id)
@@ -54,11 +54,15 @@ private struct EditScreen: View {
     @ObservedObject var job: ToolJob
     var file: OpenPdf
     var original: Doc?
+    /// Which version of that is open.
+    var version: Date?
     /// Where a picture comes from, and whether it takes the place of the chosen one.
     @State private var source: PickSource?
     @State private var replaces = false
     @State private var asksForPicture = false
     @State private var crops = false
+    /// Nil until it is known.
+    @State private var traits: PdfTraits?
     /// The pen's slider is held.
     @State private var dot = false
 
@@ -66,7 +70,7 @@ private struct EditScreen: View {
 
     var body: some View {
         ToolFrame(
-            job: job, keeping: keeping, ready: model.isOpen, summary: using?.title ?? file.name, detail: using == nil && file.hadPassword ? "New file has no password" : nil,
+            job: job, keeping: keeping, ready: model.isOpen && traits != nil, summary: using?.title ?? file.name, detail: using == nil && file.doc.isEncrypted ? "New file has no password" : nil,
             first: using.map { now in ToolStep(title: now.cancels ? "Cancel" : "Done") { if desk.panel == nil { model.desk.stop() } else { model.desk.finish() } } },
             doing: "Saving", make: model.make, onKept: model.wasKept
         ) {
@@ -76,6 +80,11 @@ private struct EditScreen: View {
                     if model.isOpen { tools(most: space.size.height * 0.45) }
                 }
             }
+        }
+        .task(id: file.id) {
+            guard traits == nil else { return }
+            traits = await PdfFile.traits(file.doc)
+            if traits?.isSigned == true { model.said = "This PDF is digitally signed. A changed copy has no digital signature." }
         }
         .navigationTitle("Edit PDF")
         .navigationBarTitleDisplayMode(.inline)
@@ -104,9 +113,15 @@ private struct EditScreen: View {
         let signed = model.isSigned
         return Keeping(
             from: original.map { [$0] } ?? [], replaces: original,
-            lost: original?.scanned == true ? "The pages of this scan can't be cropped, turned or filtered again after that. Save as a new file to keep both." : nil,
+            version: version, lost: lost, pages: { model.pagesLeft },
             set: { if signed { $0.signed = true } }
         )
+    }
+
+    /// What goes with the document when the new file takes its place.
+    private var lost: String? {
+        let attached = traits?.losesFiles == true || model.hasAttachments && !desk.marks.covered.isEmpty
+        return SignatureLoss.words(scanned: original?.scanned == true, signed: traits?.isSigned == true, limited: traits?.isLimited == true, attached: attached)
     }
 
     /// A tool was tapped that first asks what to put on the page.
@@ -156,7 +171,9 @@ private struct EditScreen: View {
             hint = !desk.framing ? "Drag a frame around the objects." : desk.part == nil ? "Drag over the part of the page you want." : nil
         }
         let covers = desk.marks.covered.contains(desk.page) || desk.tool == .blur || desk.sketch?.covers == true
-        let gone = "What you cover is removed for good. This page is saved as a picture, without text to search or copy." + (model.hasAttachments ? " Files attached to this PDF are left out, too." : "")
+        let gone = "What you cover is removed for good. This page is saved as a picture, without text to search or copy."
+            + (model.notes.fields.contains(desk.page) ? " Its form can't be filled in any more." : "") + (model.notes.comments.contains(desk.page) ? " Its comments go." : "")
+            + (model.hasAttachments ? " Files attached to this PDF are left out, too." : "")
         let all = [hint, covers && desk.panel != .type ? gone : nil].compactMap { $0 }
         return all.isEmpty ? nil : all.joined(separator: "\n")
     }

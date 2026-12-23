@@ -141,6 +141,8 @@ func pages() throws {
 
     try hidden()
     try fields()
+    try leftAlone()
+    try leaks()
     commands()
     try content()
 }
@@ -257,6 +259,91 @@ func fields() throws {
         same("the new object over it", drawn.dot(122, 108), [0, 0, 0])
         same("and the drafted one", drawn.dot(200, 160), [0, 0, 255])
     }
+}
+
+/// One page of 400 x 500 with these fields and comments, from number 6 on; [more] comes behind them.
+func noted(_ notes: [String], root: String, _ more: [Data] = []) -> PdfRaw {
+    made([latin("<< /Type /Catalog /Pages 2 0 R \(root) >>"), latin("<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 400 500] >>"),
+        latin("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [\(notes.indices.map { "\(6 + $0) 0 R" }.joined(separator: " "))] >>"), stream("", say("Page", 50, 460)), helvetica] + notes.map(latin) + more)
+}
+
+/// An object over fields and comments takes only those along that become part of the page.
+func leftAlone() throws {
+    let whole = [CGRect(x: 0, y: 0, width: 400, height: 500)]
+    func kinds(_ pdf: PdfRaw) -> [String] { pdf.list(pdf.pages()[0].dict["Annots"]).compactMap { $0.dict?["Subtype"]?.name } }
+    do {
+        let from = noted([
+            "<< /Type /Annot /Subtype /Highlight /Rect [50 400 200 420] /QuadPoints [50 420 200 420 50 400 200 400] /C [1 1 0] >>",
+            "<< /Type /Annot /Subtype /Square /Rect [60 300 160 360] /C [1 0 0] /BS << /W 4 >> >>",
+            "<< /Type /Annot /Subtype /Text /Rect [100 250 120 270] /Contents (A remark) /AP << /N 15 0 R >> >>",
+            "<< /Type /Annot /Subtype /FileAttachment /Rect [100 200 120 220] /AP << /N 15 0 R >> /FS << /Type /Filespec /F (a.txt) /EF << /F 14 0 R >> >> >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T (tick) /V /Yes /AS /Yes /Rect [100 150 120 170] /MK << /CA (4) >> >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T (off) /V /Off /AS /Off /Rect [100 120 120 140] >>",
+            "<< /Type /Annot /Subtype /Highlight /Rect [50 60 200 80] /Contents (Another remark) /AP << /N 15 0 R >> >>",
+            "<< /Type /Annot /Subtype /Stamp /Rect [250 60 300 80] /AP << /N 15 0 R >> >>",
+        ], root: "/AcroForm << /Fields [10 0 R 11 0 R] >>", [stream("/Type /EmbeddedFile", "The attached file"), stream("/Subtype /Form /BBox [0 0 10 10]", "1 0 0 rg 0 0 10 10 re f")])
+        check("a file that hangs on a page counts as attached", EditPdf.hasAttachments(from))
+        let notes = EditPdf.notes(from), both = EditPdf.notes(secret())
+        same("the page's fields and comments are known", [notes.fields, notes.comments, both.fields, both.comments], [[0], [0], [0, 1], [0]])
+        let out = try EditPdf(from)
+        try out.flatten(0, under: whole) { _, _, _ in nil }
+        let (file, pdf) = try written(out.pdf, "left-alone")
+        same("what isn't drawn, and what holds more than its drawing, stays", kinds(pdf), ["Highlight", "Square", "Text", "FileAttachment", "Widget", "Highlight"])
+        same("the ticked box is still in the form", pdf.list(pdf.root["AcroForm"].flatMap { pdf[$0].dict["Fields"] }).map { $0.dict?["T"]?.text ?? "" }, ["tick"])
+        let all = try everything(file)
+        for s in ["A remark", "Another remark", "The attached file"] { check("“\(s)” is still there", all.contains(s)) }
+        if let drawn = Drawn(file, 0) { same("a stamp is part of the page", drawn.dot(275, 430), [255, 0, 0]) }
+    }
+    // A form that leaves it to the program to show what is in its fields; the last has a look that says it.
+    for leaves in [true, false] {
+        let from = noted([
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (a) /V (Typed value) /DA (/F1 12 Tf 0 g) /Rect [50 400 200 420] /AP << /N 8 0 R >> >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (b) /V (Shown value) /DA (/F1 12 Tf 0 g) /Rect [50 300 200 320] /AP << /N 9 0 R >> >>",
+        ], root: "/AcroForm << /Fields [6 0 R 7 0 R] /NeedAppearances \(leaves) >>", [stream("/Subtype /Form /BBox [0 0 150 20]", "1 0 0 rg 0 0 150 20 re f /Tx BMC EMC"),
+            stream("/Subtype /Form /BBox [0 0 150 20] /Resources << /XObject << /In 10 0 R >> >>", "/In Do"), stream("/Subtype /Form /BBox [0 0 150 20] /Resources << /Font << /F1 5 0 R >> >>", say("Shown value", 2, 5, 12))])
+        let out = try EditPdf(from)
+        var asked: [String] = []
+        try out.flatten(0, under: whole) { typed, size, _ in
+            asked.append(typed)
+            return sheets([(Int(size.width), Int(size.height), "0 0 1 rg 0 0 20 20 re f")])
+        }
+        same("an empty look is drawn from what was typed, if the form says so (\(leaves))", asked, leaves ? ["Typed value"] : [])
+        let (file, _) = try written(out.pdf, "leaves-\(leaves)")
+        if let drawn = Drawn(file, 0) { same("over the field's own ground", [drawn.dot(55, 90), drawn.dot(190, 90)], [leaves ? [0, 0, 255] : [255, 0, 0], [255, 0, 0]]) }
+    }
+}
+
+/// Places in which words that were covered or taken out could stay behind.
+func leaks() throws {
+    let grey = PdfPicture(data: Data(repeating: 200, count: 20), isJpeg: false, width: 4, height: 5, parts: 1), bar = [CGRect(x: 40, y: 84, width: 160, height: 24)]
+    func two(_ root: String, _ more: [Data]) -> PdfRaw {
+        made([latin("<< /Type /Catalog /Pages 2 0 R \(root) >>"), latin("<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 400 500] >>"),
+            latin("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> >>"), latin("<< /Type /Page /Parent 2 0 R /Annots [8 0 R 9 0 R] >>"), stream("", say("SECRET", 50, 400)), helvetica] + more)
+    }
+    let field = latin("<< /Type /Annot /Subtype /Widget /FT /Tx /T (two) /V (kept) /Rect [50 200 200 220] >>")
+    for form in ["<< /Fields [8 0 R] /XFA 7 0 R /CO [8 0 R] >>", "10 0 R"] {
+        let from = two("/AcroForm \(form)", [stream("", "<xfa>SECRET</xfa>"), field, latin("<< /Type /Annot /Subtype /FileAttachment /Rect [100 100 120 120] /FS << /Type /Filespec /F (a.txt) /EF << /F 11 0 R >> >> >>"),
+            latin("<< /Fields [8 0 R] /XFA [(form) 7 0 R] >>"), stream("/Type /EmbeddedFile", "SECRET")])
+        let out = try EditPdf(from)
+        try out.replace([EditCovered(page: 0, picture: grey, covers: bar)])
+        let (file, pdf) = try written(out.pdf, "leak-form"), all = try everything(file)
+        check("a page without fields leaves nothing in the form of another, nor in a file there", !all.contains("SECRET") && !all.contains("XFA"))
+        same("and that field stays", pdf.list(pdf.root["AcroForm"].flatMap { pdf[$0].dict["Fields"] }).map { $0.dict?["T"]?.text ?? "" }, ["two"])
+    }
+
+    // What readers are told of a page's parts: only of the one that is taken out, and of what holds it, it goes.
+    let from = made([latin("<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 8 0 R /MarkInfo << /Marked true >> >>"), latin("<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 400 500] /Resources << /Font << /F1 7 0 R >> >> >>"),
+        latin("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /StructParents 0 >>"), latin("<< /Type /Page /Parent 2 0 R /Contents 6 0 R /StructParents 1 >>"),
+        stream("", "/P << /MCID 0 >> BDC \(say("Old price", 50, 400)) EMC /P << /MCID 1 >> BDC \(say("Other line", 50, 300)) EMC"), stream("", "/P << /MCID 0 >> BDC \(say("Next page", 50, 400)) EMC"), helvetica,
+        latin("<< /Type /StructTreeRoot /K 9 0 R >>"), latin("<< /S /Document /P 8 0 R /K [10 0 R 13 0 R] >>"),
+        latin("<< /S /Sect /P 9 0 R /Pg 3 0 R /Alt (Old price above) /K [11 0 R 12 0 R << /S /Span /ActualText (Old price inside) /K << /Type /MCR /MCID 0 >> >>] >>"),
+        latin("<< /S /P /P 10 0 R /K 0 /ActualText (Old price told) >>"), latin("<< /S /P /P 10 0 R /K [1] /ActualText (Other line told) >>"), latin("<< /S /P /P 9 0 R /Pg 4 0 R /K 0 /ActualText (Next page told) >>")])
+    let out = try EditPdf(from), pieces = try out.content(0, measure: measure).pieces
+    guard let old = pieces.first(where: { $0.text == "Old price" }) else { return check("the page's text is found", false) }
+    try out.takeOut(0, old.places, measure: measure)
+    let (file, _) = try written(out.pdf, "leak-tree"), all = try everything(file)
+    check("text that was taken out isn't read out any more", !all.contains("Old price"))
+    for s in ["Other line told", "Next page told", "Other line", "Next page"] { check("“\(s)” is", all.contains(s)) }
 }
 
 func commands() {

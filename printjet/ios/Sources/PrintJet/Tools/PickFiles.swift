@@ -34,6 +34,7 @@ private struct FilePicking: ViewModifier {
     var others: ((CameraMode, [ToolFile]) -> Void)?
     var onPick: ([ToolFile]) -> Void
     @Environment(\.pickableEndings) private var endings
+    @Environment(\.toolCopies) private var copies
     @State private var photos: [PhotosPickerItem] = []
     @State private var opening = false
     @State private var problem: String?
@@ -43,6 +44,17 @@ private struct FilePicking: ViewModifier {
 
     private func shows(_ which: PickSource) -> Binding<Bool> { Binding(get: { source == which }, set: { if !$0, source == which { source = nil } }) }
 
+    /// Hands on what was chosen; the screen takes care of the copies.
+    private func pick(_ files: [ToolFile]) {
+        note(files)
+        onPick(files)
+    }
+
+    private func note(_ files: [ToolFile]) {
+        ToolCopies.chosen(files)
+        copies?.claim(files)
+    }
+
     func body(content: Content) -> some View {
         content
             // A second tap while a file is still coming would open two; the way back stays free.
@@ -50,7 +62,7 @@ private struct FilePicking: ViewModifier {
             .sheet(isPresented: shows(.library)) {
                 DocPicker(kinds: kinds, many: many) { docs in
                     source = nil
-                    onPick(docs.map { ToolFile($0) })
+                    pick(docs.map { ToolFile($0) })
                 }
                 .themedPresentation()
             }
@@ -86,6 +98,7 @@ private struct FilePicking: ViewModifier {
         return CameraPick(plain: plain, pdf: !kinds.contains(.picture), mode: mode, limit: most(mode), side: side, others: others.map { go in
             { mode, files in
                 source = nil
+                note(files)
                 // Once the camera has gone: one change of screens at a time.
                 Task {
                     try? await Task.sleep(for: .milliseconds(450))
@@ -102,7 +115,7 @@ private struct FilePicking: ViewModifier {
                 }
                 return
             }
-            if !files.isEmpty { onPick(files) }
+            if !files.isEmpty { pick(files) }
         }
     }
 
@@ -110,7 +123,7 @@ private struct FilePicking: ViewModifier {
     private func open(_ asked: Int = 0, _ load: @escaping () async throws -> [ToolFile]) {
         opening = true
         Task {
-            do { let files = try await load(); opening = false; if !files.isEmpty { onPick(files) }; if files.count < asked { problem = ToolImport.missing(asked - files.count, of: asked) } } catch {
+            do { let files = try await load(); opening = false; if !files.isEmpty { pick(files) }; if files.count < asked { problem = ToolImport.missing(asked - files.count, of: asked) } } catch {
                 opening = false
                 problem = error.localizedDescription
             }

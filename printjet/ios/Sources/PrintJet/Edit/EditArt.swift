@@ -135,6 +135,7 @@ final class EditArt: @unchecked Sendable {
     static func flat(_ paper: CGImage, _ page: CGSize, _ items: [EditItem]) throws -> UIImage {
         let size = CGSize(width: paper.width, height: paper.height), format = UIGraphicsImageRendererFormat()
         (format.scale, format.opaque) = (1, true)
+        format.preferredRange = .standard
         var problem: (any Error)?
         let out = UIGraphicsImageRenderer(size: size, format: format).image { context in
             UIImage(cgImage: paper).draw(in: CGRect(origin: .zero, size: size))
@@ -247,6 +248,7 @@ final class EditArt: @unchecked Sendable {
     static func bitmap(_ size: CGSize, opaque: Bool, _ draw: (CGContext) -> Void) -> CGImage? {
         let format = UIGraphicsImageRendererFormat()
         (format.scale, format.opaque) = (1, opaque)
+        format.preferredRange = .standard
         return UIGraphicsImageRenderer(size: CGSize(width: max(1, size.width.rounded(.up)), height: max(1, size.height.rounded(.up))), format: format).image { context in
             if opaque {
                 UIColor.white.setFill()

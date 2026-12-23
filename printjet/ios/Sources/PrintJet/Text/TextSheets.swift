@@ -167,7 +167,7 @@ private struct TextCalendarEntry: UIViewControllerRepresentable {
     var onDone: () -> Void
 
     func makeUIViewController(context: Context) -> EKEventEditViewController {
-        let store = EKEventStore(), event = EKEvent(eventStore: store), start = Calendar.current.date(from: date.day) ?? Date()
+        let store = EKEventStore(), event = EKEvent(eventStore: store), start = TextDetails.date(date.day) ?? Date()
         // A day without a time lasts the whole day.
         event.isAllDay = date.day.hour == nil
         event.startDate = start

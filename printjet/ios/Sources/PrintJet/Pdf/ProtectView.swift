@@ -36,7 +36,7 @@ struct ProtectView: View {
         let original = files.original
         return ToolFrame(
             job: job,
-            keeping: Keeping(from: files.docs, replaces: original, lost: original?.scanned == true ? "Its pages can't be edited as a scan any more. Save it as a new file to keep both." : nil),
+            keeping: Keeping(from: files.docs, replaces: original, version: files.version, lost: original?.scanned == true ? "Its pages can't be edited as a scan any more. Save it as a new file to keep both." : nil),
             ready: remove || PdfPassword.problem(password, again) == nil,
             summary: file.pages == 1 ? "1 page" : "\(file.pages) pages", canPrint: false, doing: remove ? "Removing the password" : "Adding the password", make: { try await make(file) }
         ) {

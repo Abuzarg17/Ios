@@ -43,6 +43,8 @@ struct TextQuestion: Identifiable {
     /// Something is lost by it.
     var loses = false
     var act: @MainActor () -> Void
+    /// What the other answer does.
+    var otherwise: (@MainActor () -> Void)?
 }
 
 /// Get text: opens documents, has them read, keeps what is corrected, and makes files of it.
@@ -74,7 +76,12 @@ final class GetTextModel: ObservableObject {
     /// Opening, typing, looking for names, making files.
     let job = ToolJob()
     @Published private(set) var work: TextWork?
-    @Published private(set) var edits = TextEdits() { didSet { lookForDetails(oldValue.pages) } }
+    @Published private(set) var edits = TextEdits() {
+        didSet {
+            lookForDetails(oldValue.pages)
+            keepDraft()
+        }
+    }
     @Published private(set) var reading: Reading? {
         didSet {
             guard (reading == nil) != (oldValue == nil) else { return }
@@ -101,10 +108,20 @@ final class GetTextModel: ObservableObject {
     private(set) var reader: TextReader?
     /// Which version of the document of My files is open (Doc.changed): another tool may change it meanwhile.
     private var version: Date?
-    /// What else than corrections is saved nowhere: a sentence for the user.
-    private var onlyHere: String?
+    /// How many photos were just taken for this, and are saved nowhere else.
+    private var photos = 0
     /// What the last file made holds of the text.
     private var written: [TextPage?] = []
+    /// The pages whose text isn't in that file itself, only beside it in My files.
+    private var onlyBeside: Set<Int> = []
+    /// That file has the pages as they were.
+    private var holdsPages = false
+    /// The document that is marked as open here.
+    private var held: String?
+    private var isClosed = false
+    /// The folder of the draft, once there is one.
+    private var draft: URL?
+    private var drafting: Task<Void, Never>?
     private var task: Task<Void, Never>?
     private var finding: Task<Void, Never>?
     /// Counts the readings: one that was stopped may still be at its page as the next begins.
@@ -128,7 +145,13 @@ final class GetTextModel: ObservableObject {
         job.run("Opening") { [self] in
             let library = Library.shared, doc = files.count == 1 ? library[files[0].doc?.id] : nil
             let name = files[0].isPhoto ? DocNames.next(in: library.tree.docs) : LibraryStore.clean(files[0].name)
-            let made = try await opened(files, name)
+            // Before what is kept beside it is looked at: nobody else writes there from now on.
+            hold(doc?.id)
+            let made: TextWork
+            do { made = try await opened(files, name) } catch {
+                hold(nil)
+                throw error
+            }
             do {
                 let reader = try await aside { try TextReader(made.file) }, side = made.typed ? nil : doc.map(library.store.side)
                 var pages: [TextPage?] = Array(repeating: nil, count: made.pages), hides = false
@@ -141,17 +164,30 @@ final class GetTextModel: ObservableObject {
                     try Task.checkCancellation()
                     if made.pages > 1 { job.progress = Double(n) / Double(made.pages) }
                     pages[n] = await reader.own(n)
+                    // Only the AI could see more, and it is asked by hand.
+                    if pages[n] == nil, languages.needsAI { pages[n] = await reader.part(n) }
                 }
                 try Task.checkCancellation()
                 (self.reader, work, version, edits, showsPage) = (reader, made, doc?.changed, TextEdits(pages), !hides)
             } catch {
                 made.remove()
+                hold(nil)
                 throw error
             }
-            if files.contains(where: \.isTaken) { onlyHere = files.count == 1 ? "The photo is saved nowhere else." : "The photos are saved nowhere else." }
+            photos = files.filter(\.isTaken).count
+            keepDraft()
             await keep()
+            try Task.checkCancellation()
+            if let doc, let old = await Self.leftover(of: doc) { return askToGoOn(old) { [self] in readRest() } }
             readRest()
         }
+    }
+
+    /// Marks the document as open here; nil: none is.
+    private func hold(_ id: String?) {
+        if let held { TextBackground.has(held, open: false) }
+        held = isClosed ? nil : id
+        if let held { TextBackground.has(held, open: true) }
     }
 
     /// Asks for the password of each file that needs one, until all are open.
@@ -182,13 +218,13 @@ final class GetTextModel: ObservableObject {
     /// Beside a document that needs its password or a PIN, its text would lie open.
     private var keepsBeside: Doc? { work?.typed == false ? doc.flatMap { Library.shared.tree.isPrivate($0) ? nil : $0 } : nil }
 
-    /// What was read stays with the document.
+    /// What was read stays with the document. If that fails, such as on a full iPhone, what the AI read counts as not saved; the rest is only read again.
     private func keep() async {
         guard keepsBeside != nil else { return }
         let read = edits.read
         guard let data = try? await aside({ try TextKept.data(read) }), let doc = keepsBeside else { return }
-        // The document is still what it was; if this fails, it is only read again.
-        try? Library.shared.store.beside(doc) { try TextKept.write(data, in: $0) }
+        do { try Library.shared.store.beside(doc) { try TextKept.write(data, in: $0) } } catch { return }
+        if !edits.loose.isEmpty, edits.read == read { edits.kept() }
     }
 
     // MARK: - Reading
@@ -239,7 +275,7 @@ final class GetTextModel: ObservableObject {
     }
 
     private func start(_ which: [Int], ai: Bool = false) {
-        guard let reader, !which.isEmpty, reading == nil else { return }
+        guard let reader, !which.isEmpty, reading == nil, !isClosed else { return }
         note = nil
         readings += 1
         reading = Reading(page: which[0], of: which.count, ai: ai)
@@ -272,9 +308,8 @@ final class GetTextModel: ObservableObject {
     }
 
     private func arrived(_ n: Int, _ page: TextPage, ai: Bool) {
-        edits.arrived(n, page)
+        edits.arrived(n, page, loose: ai)
         names = nil
-        if ai, onlyHere == nil, keepsBeside == nil { onlyHere = "The text that the AI read is saved nowhere else." }
     }
 
     private func finished(_ which: [Int], _ failed: [Int], ai: Bool) {
@@ -315,7 +350,11 @@ final class GetTextModel: ObservableObject {
     func redo() -> Int? { edits.redo() }
 
     /// What is lost by leaving now, as a sentence; nil if nothing is.
-    var loses: String? { edits.changed ? "Your corrections are lost." : onlyHere }
+    var loses: String? {
+        if edits.changed { return "Your corrections are lost." }
+        if photos > 0 { return photos == 1 ? "The photo is saved nowhere else." : "The photos are saved nowhere else." }
+        return edits.loose.isEmpty ? nil : "The text that the AI read is saved nowhere else."
+    }
 
     private static nonisolated let textOnly = "text-only"
 
@@ -388,13 +427,21 @@ final class GetTextModel: ObservableObject {
 
     /// Writes what is to be saved, shared or printed.
     func make(_ format: TextFormat) async throws -> Made {
+        let folder = ToolFolder.new()
+        do { return try await make(format, in: folder) } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    private func make(_ format: TextFormat, in folder: URL) async throws -> Made {
         guard let work else { throw CancellationError() }
-        let pages = edits.pages, folder = ToolFolder.new(), out = folder.appendingPathComponent("\(work.name).\(format.ending)")
-        written = pages
+        let pages = edits.pages, out = folder.appendingPathComponent("\(work.name).\(format.ending)")
+        (written, onlyBeside, holdsPages) = (pages, [], format == .pages)
         switch format {
         case .pages:
             let text = edits.unwritten, says = edits.onPages, old = doc.map(Library.shared.store.side)
-            written = says
+            (written, onlyBeside) = (says, Set(says.indices.filter { says[$0]?.source == .seen }))
             return try await aside {
                 if text.isEmpty { try FileManager.default.copyItem(at: work.file, to: out) } else {
                     let pdf = try PdfFile.raw(PdfFile.open(work.file))
@@ -416,10 +463,18 @@ final class GetTextModel: ObservableObject {
         // What isn't on the pages can still get lost: corrections of printed words.
         written = edits.onPages
         for n in written.indices where converted.pages[n]?.handwritten == true { written[n] = converted.pages[n] }
+        // The writing itself is gone in it.
+        holdsPages = false
+        onlyBeside = Set(written.indices.filter { written[$0]?.source == .seen && converted.pages[$0]?.handwritten != true })
         let folder = ToolFolder.new(), out = folder.appendingPathComponent("\(work.name).pdf")
-        return try await aside {
-            try FileManager.default.copyItem(at: converted.file, to: out)
-            return Made(file: out, side: try Self.side(converted.pages, typed: true, from: nil, in: folder))
+        do {
+            return try await aside {
+                try FileManager.default.copyItem(at: converted.file, to: out)
+                return Made(file: out, side: try Self.side(converted.pages, typed: true, from: nil, in: folder))
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
         }
     }
 
@@ -435,12 +490,148 @@ final class GetTextModel: ObservableObject {
         return to
     }
 
-    /// The last file made is safe outside of here: leaving doesn't lose what is in it any more. [as]: it took the open document's place.
-    func saved(as new: Doc? = nil) {
+    /// The last file made is safe outside of here: leaving doesn't lose what is in it any more. [as]: it took the open document's place. [beside]: what goes beside it was kept, too.
+    func saved(as new: Doc? = nil, beside: Bool = true) {
+        edits.saved(written, without: beside ? [] : onlyBeside)
+        if holdsPages { photos = 0 }
         // The converted pages aren't the open ones: these can't take that place any more.
-        if converted != nil { converted?.saved = true } else if let new { version = new.changed }
-        edits.saved(written)
-        onlyHere = nil
+        if converted != nil { converted?.saved = true } else if let new { tookPlace(new) }
+        keepDraft()
+    }
+
+    /// The document has the text on its pages now, and the next file is made of these. If they can't be had, this isn't that document any more.
+    private func tookPlace(_ new: Doc) {
+        guard let old = work?.file else { return }
+        // A new name: the reader still has the old one open.
+        let file = old.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).pdf")
+        do { try FileManager.default.copyItem(at: Library.shared.file(of: new), to: file) } catch { return }
+        work?.file = file
+        version = new.changed
+        edits.tookPlace(written)
+    }
+
+    // MARK: - The draft
+
+    /// Beside the documents, not among the temporary files: those go when PrintJet starts.
+    private static let drafts = URL.applicationSupportDirectory.appending(path: "GetText", directoryHint: .isDirectory)
+    /// Writes and removes drafts one after the other: none comes back that was removed.
+    private static let disk = DispatchQueue(label: "GetTextModel.drafts", qos: .utility)
+    /// The drafts of the tools that are open, by the names of their folders.
+    private static var live: Set<String> = []
+
+    /// Nothing of what is private, or needed a password, goes into a draft.
+    private var mayDraft: Bool {
+        guard let work, !work.typed, !DemoMode.isOn else { return false }
+        return !work.files.contains { $0.doc != nil && $0.current.map(Library.shared.tree.isPrivate) != false }
+    }
+
+    /// Writes down what isn't saved a moment after the last change, or at once if iOS may close PrintJet; removes it when nothing would be lost.
+    func keepDraft(now: Bool = false) {
+        drafting?.cancel()
+        guard draft != nil || loses != nil else { return }
+        if now { return writeDraft() }
+        drafting = Task {
+            try? await Task.sleep(for: .milliseconds(800))
+            if !Task.isCancelled { writeDraft() }
+        }
+    }
+
+    private func writeDraft() {
+        guard let work, loses != nil, mayDraft else { return forgetDraft() }
+        let folder = draft ?? Self.drafts.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        draft = folder
+        Self.live.insert(folder.lastPathComponent)
+        let new = TextDraft(name: work.name, file: work.file.lastPathComponent, pages: edits.pages, read: edits.read, loose: edits.loose, photos: photos, mayChange: work.mayChange, from: work.files.map(\.doc?.id), version: version)
+        let time = BackgroundTime("Get text"), pdf = work.file
+        Self.disk.async {
+            // Without it only the next start would miss something.
+            try? new.write(to: folder, pages: pdf)
+            var all = Self.drafts, values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? all.setResourceValues(values)
+            DispatchQueue.main.async { MainActor.assumeIsolated { time.end() } }
+        }
+    }
+
+    /// Nothing of it is needed any more.
+    func forgetDraft() {
+        drafting?.cancel()
+        guard let folder = draft else { return }
+        draft = nil
+        Self.remove(folder)
+    }
+
+    private static func remove(_ folder: URL) {
+        disk.async { try? FileManager.default.removeItem(at: folder) }
+        live.remove(folder.lastPathComponent)
+    }
+
+    /// Drafts that no open tool has, the newest first; what can't be read, or has become private since, goes.
+    private static func left() async -> [(folder: URL, draft: TextDraft)] {
+        let live = live, drafts = drafts
+        let all = try? await aside { () -> [(folder: URL, draft: TextDraft?, at: Date)] in
+            var out: [(folder: URL, draft: TextDraft?, at: Date)] = []
+            for folder in (try? FileManager.default.contentsOfDirectory(at: drafts, includingPropertiesForKeys: nil)) ?? [] where !live.contains(folder.lastPathComponent) {
+                let about = try? folder.appendingPathComponent(TextDraft.list).resourceValues(forKeys: [.contentModificationDateKey])
+                out.append((folder, TextDraft.at(folder), about?.contentModificationDate ?? .distantPast))
+            }
+            return out.sorted { $0.at > $1.at }
+        }
+        let tree = Library.shared.tree
+        var out: [(folder: URL, draft: TextDraft)] = []
+        for one in all ?? [] where !Self.live.contains(one.folder.lastPathComponent) {
+            if let draft = one.draft, !draft.from.contains(where: { $0.flatMap { tree[$0] }.map(tree.isPrivate) == true }) { out.append((one.folder, draft)) } else { remove(one.folder) }
+        }
+        return out
+    }
+
+    private static func leftover(of doc: Doc) async -> (folder: URL, draft: TextDraft)? { await left().first { $0.draft.isOf(doc.id, doc.changed) } }
+
+    /// The tool was opened without a document: PrintJet may have been closed with something unsaved.
+    func offerDraft() {
+        guard !DemoMode.isOn else { return }
+        Task {
+            guard let old = await Self.left().first, work == nil, isFree, !isClosed else { return }
+            askToGoOn(old) {}
+        }
+    }
+
+    private func askToGoOn(_ old: (folder: URL, draft: TextDraft), otherwise: @escaping @MainActor () -> Void) {
+        askToGoOn(name: old.draft.name, go: { [self] in resume(old) }) {
+            Self.remove(old.folder)
+            otherwise()
+        }
+    }
+
+    private func askToGoOn(name: String, go: @escaping @MainActor () -> Void, otherwise: @escaping @MainActor () -> Void) {
+        ask(TextQuestion(title: "Go on where you stopped?", text: "PrintJet was closed before you saved the text of “\(name)”.", yes: "Go on", no: "Discard it", act: go, otherwise: otherwise))
+    }
+
+    private func resume(_ old: (folder: URL, draft: TextDraft)) {
+        let (folder, draft) = old, before = work
+        job.run("Opening") { [self] in
+            let to = ToolFolder.new(), file = to.appendingPathComponent(draft.file)
+            do {
+                let reader = try await aside {
+                    try FileManager.default.copyItem(at: folder.appendingPathComponent(draft.file), to: file)
+                    return try TextReader(file)
+                }
+                guard await reader.pages == draft.pages.count else { throw LibraryError("This text can’t be opened any more.") }
+                try Task.checkCancellation()
+                let files = draft.from.map { id in Library.shared[id].map { ToolFile($0) } ?? ToolFile(url: file, name: draft.name) }
+                hold(files.count == 1 ? files[0].doc?.id : nil)
+                self.draft = folder
+                Self.live.insert(folder.lastPathComponent)
+                (self.reader, version, photos) = (reader, draft.version, draft.photos)
+                work = TextWork(name: draft.name, file: file, pages: draft.pages.count, files: files, typed: false, mayChange: draft.mayChange)
+                edits = TextEdits(draft.pages, read: draft.read, loose: draft.loose)
+                before?.remove()
+                readRest()
+            } catch {
+                try? FileManager.default.removeItem(at: to)
+                throw error
+            }
+        }
     }
 
     // MARK: - Sample screens
@@ -450,6 +641,7 @@ final class GetTextModel: ObservableObject {
         guard var page = edits.pages.first ?? nil else { return false }
         switch screen {
         case "tool-text-details": return true
+        case "tool-text-draft": askToGoOn(name: work?.name ?? "", go: {}) {}
         case "tool-text-table":
             let place = TextBox(0.12, 0.3, 0.88, 0.62), rows = [["What", "When", "Sum"], ["Rent", "3rd working day", "740"], ["Heating", "with the rent", "85"], ["Deposit", "1 March 2027", "1,480"]]
             guard let table = TextTable.of(100, place, rows) else { return false }
@@ -472,13 +664,19 @@ final class GetTextModel: ObservableObject {
 
     /// The screen was left for good.
     func close() {
+        guard !isClosed else { return }
+        isClosed = true
         stop()
         finding?.cancel()
+        // Whoever left on purpose was asked, and the draft is gone. Otherwise something else was opened in this place: it is offered the next time.
+        keepDraft(now: true)
+        if let draft { Self.live.remove(draft.lastPathComponent) }
+        hold(nil)
         let reading = task, work = work
-        // The reader may still be at its page.
+        // The reader may still be at its page, and the draft may still take the pages from there.
         Task {
             await reading?.value
-            work?.remove()
+            Self.disk.async { work?.remove() }
         }
     }
 }

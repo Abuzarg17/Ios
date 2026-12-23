@@ -562,6 +562,118 @@ do {
     same("the form", TextAI.form["properties"]?["parts"]?["items"]?["required"]?.items.count, 7)
 }
 
+// MARK: - What a second reader found
+
+do {
+    func page(_ s: String, _ source: TextSource = .phone, _ box: TextBox = .page) -> TextPage { TextPage(parts: [.piece(TextPiece(id: 0, box: box, text: s))], source: source) }
+    func says(_ s: String) -> (TextPage) -> TextPage { { p in page(s, p.source) } }
+
+    // What the AI read is lost by leaving until it is kept, page by page.
+    var e = TextEdits([nil, page("printed", .seen), nil])
+    e.arrived(0, page("a", .ai), loose: true)
+    e.arrived(1, page("b", .ai), loose: true)
+    e.arrived(2, page("c"))
+    same("the AI's pages are kept nowhere", e.loose, [0, 1])
+    e.saved(e.onPages, without: [1])
+    same("the file lacks what is seen on its page", e.loose, [1])
+    e.saved(e.pages)
+    same("a text file has all", e.loose, [])
+    e.arrived(0, page("a2", .ai), loose: true)
+    e.kept()
+    same("kept beside the document", e.loose, [])
+    e.arrived(0, page("a3", .ai), loose: true)
+    e.arrived(0, page("a4"))
+    same("the iPhone can read it again", e.loose, [])
+
+    // The file took the document's place, and the tool stays open.
+    e = TextEdits([page("Rent 740"), page("printed", .seen)])
+    e.edit(0, by: says("Rent 750"))
+    e.edit(1, by: says("corrected"))
+    let written = e.onPages
+    e.saved(written)
+    e.tookPlace(written)
+    same("what is kept from now on is the corrected text", e.read[0], page("Rent 750", .unseen))
+    same("which the document has already", e.unwritten, [:])
+    check("the printed page isn't saved", e.changed)
+    same("taking that back is on its page", e.undo(), 1)
+    same("and leaves the other", e.pages[0], page("Rent 750", .unseen))
+    check("nothing is unsaved then", !e.changed)
+    same("then the first correction", e.undo(), 0)
+    check("which is unsaved again", e.changed && e.unwritten[0] == page("Rent 740"))
+
+    // Read in the background, while something better came there.
+    same("only gaps are filled", TextKept.filled([page("ai", .ai), nil], with: [page("phone"), page("two")]), [page("ai", .ai), page("two")])
+    same("other pages now", TextKept.filled([nil], with: [page("one"), nil]), [page("one"), nil])
+    same("nothing there", TextKept.filled(nil, with: [nil, page("two")]), [nil, page("two")])
+
+    // The draft.
+    let home = root.appendingPathComponent("draft"), pdf = root.appendingPathComponent("open.pdf")
+    try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try! Data("pages".utf8).write(to: pdf)
+    e = TextEdits([page("one"), nil])
+    e.edit(0, by: says("two"))
+    var draft = TextDraft(name: "Letter", file: "open.pdf", pages: e.pages, read: e.read, loose: [0], photos: 1, mayChange: true, from: ["x"], version: Date(timeIntervalSince1970: 1000.125))
+    check("there is none", TextDraft.at(home) == nil)
+    try! draft.write(to: home, pages: pdf)
+    same("a draft comes back", TextDraft.at(home), draft)
+    draft.pages[0] = page("three")
+    try! draft.write(to: home, pages: root.appendingPathComponent("gone.pdf"))
+    same("its pages are copied once", TextDraft.at(home), draft)
+    same("nothing else lies there", Set(try! FileManager.default.contentsOfDirectory(atPath: home.path)), ["open.pdf", TextDraft.list])
+    let back = TextEdits(draft.pages, read: draft.read, loose: [0, 9])
+    check("with its corrections", back.changed && back.pages[0] == page("three") && back.read[0] == page("one") && back.loose == [0] && back.missing == [1])
+    check("of this version", draft.isOf("x", Date(timeIntervalSince1970: 1000.125)) && !draft.isOf("x", Date(timeIntervalSince1970: 1001)) && !draft.isOf("y", Date(timeIntervalSince1970: 1000.125)))
+    try! FileManager.default.removeItem(at: home.appendingPathComponent("open.pdf"))
+    check("without its pages it is none", TextDraft.at(home) == nil)
+
+    // Typed letters over a page with notes, a link and a field.
+    let raw = TextTyped.pdf(PdfPicture(data: Data([255, 216]), isJpeg: true, width: 600, height: 800, parts: 3)), n = raw.pages()[0].number
+    func note(_ kind: String) -> Int { raw.add(PdfEntry(object: .dict(["Type": .name("Annot"), "Subtype": .name(kind), "Rect": PdfBox(x0: 0, y0: 0, x1: 9, y1: 9).object]))) }
+    let ink = note("Ink"), link = note("Link"), field = note("Widget"), other = note("Widget")
+    raw[n].dict["Annots"] = .array([.ref(ink), .ref(link), .ref(field)])
+    let top = raw.trailer["Root"]!.ref!
+    raw[top].dict["AcroForm"] = .dict(["Fields": .array([.ref(field), .ref(other)]), "XFA": .null])
+    let picture = PdfPicture(data: Data([255, 216]), isJpeg: true, width: 1200, height: 1600, parts: 3)
+    TextTyped.show(picture, on: 0, in: raw)
+    same("only the link stays on it", raw[n].dict["Annots"]?.array?.compactMap(\.ref), [link])
+    same("and the other page's field", raw[raw[top].dict["AcroForm"]!].dict["Fields"]?.array?.compactMap(\.ref), [other])
+
+    // Whether a page's own text is all of it.
+    check("next to nothing is read", TextOwn.isPart(11, picture: false))
+    check("a footer over a picture is read", TextOwn.isPart(20, picture: true) && TextOwn.isPart(199, picture: true))
+    check("without a picture it isn't", !TextOwn.isPart(12, picture: false))
+    check("nor is a page of text with a picture", !TextOwn.isPart(200, picture: true))
+    same("a title page keeps its own words", TextOwn.better("The garden in spring 2027", "The garden in sprlng 2O27 x"), "The garden in spring 2027")
+    same("a scan says more than its footer", TextOwn.better("Scanned with an app", "Invoice 4711 for the garden, three chairs"), "Invoice 4711 for the garden, three chairs")
+    same("nothing read", TextOwn.better("Stamp", ""), "Stamp")
+
+    // Copies of what was chosen, and the screens that need them.
+    let one = URL(fileURLWithPath: "/a/1.jpg"), two = URL(fileURLWithPath: "/a/2.jpg"), given = URL(fileURLWithPath: "/b/3.pdf")
+    var claims = ToolClaims()
+    claims.chosen([one, two])
+    let first = claims.claim([one, two, given])
+    same("only copies are its own", Set(first), [one, two])
+    same("a screen still needs them", claims.free(first), [])
+    let next = claims.claim([one])
+    claims.release(first)
+    same("the next tool has one of them", claims.free(first), [two])
+    claims.release(next)
+    same("then nobody", claims.free(next), [one])
+    same("and it goes once", claims.free([one, two]), [])
+
+    // A page whose own drawing leaves a state open, or closes one too many.
+    for draws in ["q 0.5 0 0 0.5 0 0 cm 0 0 9 9 re f", "Q 0.5 0 0 0.5 0 0 cm 0 0 9 9 re f"] {
+        raw[n].dict["Contents"] = .ref(raw.add(PdfEntry(object: .dict([:]), stream: Data(draws.utf8))))
+        try! TextUnseen.write([0: page("found", .phone, TextBox(0.1, 0.1, 0.5, 0.2))], in: raw)
+        let all = raw.streams(raw[n].dict).compactMap { raw.decoded(raw[$0]) }, last = all.last.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        check("the unseen text has a state of its own after \(draws)", all.count == 3 && PdfReader.even(all[1]) == nil && last.contains("Q\n"))
+    }
+
+    let day = TextDetails.date(DateComponents(year: 2027, month: 3, day: 1))!
+    same("the year of the world's calendar", Calendar(identifier: .gregorian).component(.year, from: day), 2027)
+    same("signs that Word can't open", Markdown.xml("a\u{FFFE}b\u{FFFF}c\u{1}\td<"), "abc\td&lt;")
+}
+
 if keep == nil { try? FileManager.default.removeItem(at: root) }
 print("Get text: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

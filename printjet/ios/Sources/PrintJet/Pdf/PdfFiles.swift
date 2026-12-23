@@ -35,6 +35,8 @@ final class PdfFiles: ObservableObject {
     var docs: [Doc] { files.compactMap { Library.shared[$0.from?.id] } }
     /// The document of My files whose place the result can take.
     var original: Doc? { files.count == 1 ? docs.first : nil }
+    /// Which version of that document is open.
+    var version: Date? { files.first?.from?.changed }
     var hadPassword: Bool { files.contains(where: \.hadPassword) }
 
     func add(_ new: [ToolFile]) {

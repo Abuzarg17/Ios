@@ -15,8 +15,6 @@ struct ConvertPage {
 
 /// The pages of PDFs and pictures, one file after the other: as pictures, or as words with their places.
 enum ConvertReader {
-    /// With fewer letters and digits than this a page of a PDF has no text of its own.
-    private static let few = 12
     /// On paper the short side of a picture is as wide as A4.
     fileprivate static let paper = 595.0
 
@@ -185,7 +183,7 @@ enum ConvertReader {
     }
 
     /// Whether it is more than a stamp on a scan.
-    static func enough(_ text: String) -> Bool { text.lazy.filter { $0.isLetter || $0.isNumber }.prefix(few).count == few }
+    static func enough(_ text: String) -> Bool { text.lazy.filter { $0.isLetter || $0.isNumber }.prefix(TextOwn.few).count == TextOwn.few }
 }
 
 extension ConvertWords {

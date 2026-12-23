@@ -11,6 +11,8 @@ final class ToolJob: ObservableObject {
     /// What was made is kept, in My files or elsewhere: nothing is lost by leaving.
     @Published var saved = false
     private var task: Task<Void, Never>?
+    /// How many of all tools are at work.
+    private(set) static var running = 0
 
     var isBusy: Bool { doing != nil }
 
@@ -21,7 +23,9 @@ final class ToolJob: ObservableObject {
         progress = nil
         problem = nil
         let began = Date()
+        Self.running += 1
         task = Task {
+            defer { Self.running -= 1 }
             var stopped = false
             do { try await work() } catch is CancellationError { stopped = true } catch { problem = Self.sentence(error) }
             // Said by a notification if the user went elsewhere meanwhile.
@@ -57,6 +61,8 @@ struct Keeping {
     var kind: AutoFolder?
     /// The document whose place the new file can take.
     var replaces: Doc?
+    /// Which version of it is open (Doc.changed), if that is known: another tool may change it meanwhile.
+    var version: Date?
     /// What is asked before that, if something goes with it.
     var lost: String?
     /// What My files keeps beside that document still fits the new file, as its pages look the same: it stays.
@@ -67,6 +73,11 @@ struct Keeping {
     var pages: @MainActor () -> [Int?]? = { nil }
     /// Notes something about the new documents, such as that they are signed.
     var set: (inout Doc) -> Void = { _ in }
+
+    static let stale = "This document was changed after you opened it here, and that change is lost."
+
+    /// Whether the document has another file now ([now]) than the one that is open.
+    func isStale(_ now: Doc?) -> Bool { version.flatMap { version in now.map { $0.changed != version } } == true }
 }
 
 /// What a tool does before there is anything to save, in place of the buttons that save it.
@@ -123,7 +134,7 @@ struct ToolFrame<Content: View>: View {
             Button("Replace") { replace() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(keeping.lost ?? "")
+            Text(lost ?? "")
         }
         .sheet(item: $sharing) { ScanShareSheet(items: $0.urls).ignoresSafeArea().presentationDetents([.medium, .large]) }
         .sheet(item: $saving) { FileSaver(files: $0.urls) { job.saved = true }.ignoresSafeArea() }
@@ -163,6 +174,9 @@ struct ToolFrame<Content: View>: View {
         .animation(.default, value: job.doing)
     }
 
+    /// What goes when the new file takes the document's place.
+    private var lost: String? { keeping.isStale(Library.shared[keeping.replaces?.id]) ? [Keeping.stale, keeping.lost].compactMap { $0 }.joined(separator: " ") : keeping.lost }
+
     @ViewBuilder
     private var buttons: some View {
         Button { start { sharing = MadeFiles(urls: $0) } } label: { Image(systemName: "square.and.arrow.up").frame(minHeight: 24) }
@@ -175,7 +189,7 @@ struct ToolFrame<Content: View>: View {
         }
         Menu {
             if let doc = keeping.replaces {
-                Button { if keeping.lost == nil { replace() } else { asking = true } } label: { Label("Replace “\(doc.name)”", systemImage: "arrow.triangle.2.circlepath") }
+                Button { if lost == nil { replace() } else { asking = true } } label: { Label("Replace “\(doc.name)”", systemImage: "arrow.triangle.2.circlepath") }
             }
             Button { start(keep) } label: { Label(keeping.replaces == nil ? "In My files" : "In My files, as a new file", systemImage: "folder") }
             Button { start { saving = MadeFiles(urls: $0) } } label: { Label("To the Files app", systemImage: "square.and.arrow.down") }

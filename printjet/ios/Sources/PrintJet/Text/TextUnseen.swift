@@ -30,7 +30,8 @@ enum TextUnseen {
                 var fonts = resources["Font"].map { pdf[$0].dict } ?? [:]
                 fonts[name] = .ref(ours)
                 resources["Font"] = .dict(fonts)
-                // What a page draws may leave a changed state behind, so it stands between the two.
+                // What a page draws may leave a changed state behind, so it stands between the two, and ends all that it begins.
+                if let even = content(parts, pdf).flatMap(PdfReader.even) { parts = [.ref(pdf.add(pdf.packed([:], even)))] }
                 parts = [.ref(pdf.add(PdfEntry(object: .dict([:]), stream: mark + Data("q\n".utf8))))] + parts + [.ref(pdf.add(pdf.packed([:], mark + Data("Q\n\(words)".utf8))))]
             }
             pdf[number].dict["Resources"] = .dict(resources)

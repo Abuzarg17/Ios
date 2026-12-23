@@ -96,7 +96,12 @@ struct ToolStack<Root: View>: View {
 private struct RouteScreen: View {
     var route: Route
 
-    var body: some View {
+    private var files: [ToolFile] { if case .tool(let start) = route { start.files } else { [] } }
+
+    var body: some View { screen.modifier(OwnsCopies(files: files)) }
+
+    @ViewBuilder
+    private var screen: some View {
         switch route {
         case .tool(let start): ToolScreen(start: start)
         case .allTools(let section): AllToolsView(section: section)

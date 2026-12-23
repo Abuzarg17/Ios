@@ -22,6 +22,9 @@ actor EditSaver {
 
     var hasAttachments: Bool { EditPdf.hasAttachments(from) }
 
+    /// The pages with fields to fill in, and those with comments.
+    var notes: (fields: Set<Int>, comments: Set<Int>) { EditPdf.notes(from) }
+
     /**
      Writes [marks] to [out], and to [base] the document with what can't be undone any more. Gives back
      the objects that aren't in [base]. [sizes]: the pages as the objects were placed on them.
