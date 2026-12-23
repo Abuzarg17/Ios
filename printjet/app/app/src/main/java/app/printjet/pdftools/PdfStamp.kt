@@ -258,6 +258,7 @@ object PdfStamp {
         try {
             PDDocument.load(from, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 work(doc)
+                doc.dropSignatures()
                 doc.save(out)
             }
         } catch (e: Throwable) {

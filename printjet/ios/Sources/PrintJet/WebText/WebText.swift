@@ -35,33 +35,45 @@ final class WebText: ObservableObject {
     /// Text longer than this skips the editor and goes straight to the preview.
     private static let editorLimit = 100_000
 
-    /// The text on the screen is that of a private document: it isn't kept for the next time.
-    private var isSecret = false
+    /// Whether the text on the screen is that of a private document, where My files know.
+    private var secret: Bool?
+    /// What was typed before a private text came: that one isn't kept for the next time.
+    private var ownDraft: String?
 
-    func show(_ composer: Composer, state: AppState, secret: Bool = false) {
-        isSecret = secret
-        if case .text(let text) = composer, !text.isEmpty { textDraft = text }
-        guard state.document != nil else {
-            self.composer = composer
-            return
+    /// For the picture in the app switcher.
+    var showsPrivate: Bool { composer != nil && secret == true }
+
+    private func show(_ new: Composer, _ secret: Bool?) {
+        // A text on the screen stays there.
+        self.secret = showsPrivate ? true : secret
+        if case .text(let text) = new, !text.isEmpty {
+            if secret == true { ownDraft = ownDraft ?? textDraft }
+            textDraft = text
         }
+        composer = new
+    }
+
+    func show(_ composer: Composer, state: AppState, secret: Bool? = nil) {
+        guard state.document != nil else { return show(composer, secret) }
         // The print screen is up: close it first (unless it is sending), then show the sheet.
         state.closeDocument()
         guard state.document == nil else { return }
         Task {
             try? await Task.sleep(for: .milliseconds(700))
-            self.composer = composer
+            show(composer, secret)
         }
     }
 
     /// The composer made [doc]; its sheet goes and the print screen opens.
     func finish(_ doc: PrintDocument) {
+        doc.isPrivate = doc.isPrivate ?? secret
         ready = doc
         composer = nil
     }
 
     fileprivate func sheetGone(state: AppState) {
-        if isSecret { (textDraft, isSecret) = ("", false) }
+        if let ownDraft { textDraft = ownDraft }
+        (ownDraft, secret) = (nil, nil)
         guard let doc = ready else { return }
         ready = nil
         state.open(doc)
@@ -75,9 +87,11 @@ final class WebText: ObservableObject {
      pictures, as before).
      */
     /// [secret]: whether it is a private document's; where nothing is said, My files know their own.
-    func handle(_ url: URL, state: AppState, secret: Bool? = nil) {
+    func handle(_ url: URL, state: AppState, secret: Bool? = nil, made: Bool = false) {
         let secret = secret ?? (url.isFileURL ? Library.shared.secrecy(of: url) : nil)
-        state.nextIsPrivate = secret
+        // A Word or text file is still to be read: it goes when PrintJet locks.
+        let made = made && secret == true
+        if made { Handover.printed(url, isRead: false) }
         switch url.scheme?.lowercased() {
         case "http", "https":
             show(.web(url.absoluteString), state: state)
@@ -92,14 +106,16 @@ final class WebText: ObservableObject {
         default:
             if url.isFileURL, WordImport.isWord(url) {
                 // .docx and the like: converted to PDF on the phone (Word/).
-                WordImport.shared.open(url, state: state)
+                WordImport.shared.open(url, state: state, secret: secret)
             } else if url.isFileURL, Self.isPlainText(url) {
-                openTextFile(url, state: state, secret: secret == true)
+                openTextFile(url, state: state, secret: secret)
             } else if let doc = PrintDocument.file(at: url) {
+                doc.isPrivate = secret
                 state.open(doc)
+                if made { Handover.printed(url, isRead: true) }
             } else if url.isFileURL, WordImport.looksLikeWord(url) {
                 // A Word file without its name's extension.
-                WordImport.shared.open(url, state: state)
+                WordImport.shared.open(url, state: state, secret: secret)
             } else if PrintDocument.isLocked(url) {
                 state.openError = "This PDF has a password. Make a copy without it with Protect, then print the copy."
             } else {
@@ -113,7 +129,7 @@ final class WebText: ObservableObject {
         return type.conforms(to: .plainText)
     }
 
-    private func openTextFile(_ url: URL, state: AppState, secret: Bool) {
+    private func openTextFile(_ url: URL, state: AppState, secret: Bool?) {
         let copies = ToolCopies.hold([url])
         Task {
             let text = await Task.detached(priority: .userInitiated) { Self.readText(url) }.value
@@ -135,7 +151,9 @@ final class WebText: ObservableObject {
                 TextPages.pdf(text, fontSize: size, margins: margins.points, paper: paper)
             }.value
             if state.document != nil { state.closeDocument() }
-            state.open(PrintDocument.pdf(data, title: title))
+            let doc = PrintDocument.pdf(data, title: title)
+            doc?.isPrivate = secret
+            state.open(doc)
         }
     }
 

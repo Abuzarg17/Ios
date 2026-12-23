@@ -79,6 +79,8 @@ final class PinDesk: ObservableObject {
         let waiting = answer
         answer = nil
         screen = nil
+        // What follows may need the keyboard at once.
+        window.rest()
         waiting?.resume(returning: with)
         close()
     }
@@ -87,8 +89,18 @@ final class PinDesk: ObservableObject {
         guard let waiting = read else { return }
         read = nil
         note = nil
+        window.rest()
         waiting.resume(returning: go)
         close()
+    }
+
+    /// iOS dropped [scene], and the question in it: nobody can answer it any more.
+    func drop(_ scene: UIWindowScene?) {
+        guard window.drop(scene) else { return }
+        let (asked, told) = (answer, read)
+        (answer, read, screen, note) = (nil, nil, nil, nil)
+        asked?.resume(returning: nil)
+        told?.resume(returning: false)
     }
 
     /// Unless another question follows.

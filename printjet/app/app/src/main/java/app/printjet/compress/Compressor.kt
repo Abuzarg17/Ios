@@ -6,6 +6,8 @@ import app.printjet.files.Library
 import app.printjet.markup.MarkupModel
 import app.printjet.pdftools.PdfPictures
 import app.printjet.pdftools.PdfTools
+import app.printjet.pdftools.dropSignatures
+import app.printjet.pdftools.isSigned
 import app.printjet.scan.PageStore
 import app.printjet.zip.Space
 import com.tom_roush.pdfbox.cos.COSName
@@ -13,7 +15,6 @@ import com.tom_roush.pdfbox.cos.COSStream
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
-import com.tom_roush.pdfbox.pdmodel.interactive.form.PDSignatureField
 import java.io.File
 import java.io.IOException
 import java.text.DecimalFormat
@@ -80,7 +81,7 @@ object Compressor {
     /** Whether it carries a digital signature, which can't hold for a smaller copy: [compress] takes it out. Blocking. */
     fun isSigned(context: Context, file: File): Boolean {
         PdfTools.init(context)
-        return runCatching { PDDocument.load(file, memory).use { it.signatureDictionaries.isNotEmpty() } }.getOrDefault(false)
+        return runCatching { PDDocument.load(file, memory).use { it.isSigned() } }.getOrDefault(false)
     }
 
     /**
@@ -110,7 +111,7 @@ object Compressor {
                         onPage(n + 1, doc.numberOfPages)
                     }
                     packStreams(doc)
-                    dropSignatures(doc)
+                    doc.dropSignatures()
                     if (doc.version < 1.5f) doc.version = 1.5f
                     ensureActive()
                     doc.save(out)
@@ -180,16 +181,6 @@ object Compressor {
             val plain = s.createRawInputStream().use { it.readBytes() }
             s.createOutputStream(COSName.FLATE_DECODE).use { it.write(plain) }
         }
-    }
-
-    /** What a signature looks like stays on the page; that it is one goes, or readers would warn that the file was tampered with. */
-    private fun dropSignatures(doc: PDDocument) {
-        if (doc.signatureDictionaries.isEmpty()) return
-        val form = doc.documentCatalog.acroForm ?: return
-        form.fieldTree.filterIsInstance<PDSignatureField>().forEach { it.cosObject.removeItem(COSName.V) }
-        form.isSignaturesExist = false
-        form.isAppendOnly = false
-        doc.documentCatalog.cosObject.removeItem(COSName.getPDFName("Perms"))
     }
 
     private const val MAX_PACKED = 32_000_000L

@@ -214,6 +214,12 @@ final class AskModel: ObservableObject {
         history = listed
     }
 
+    /// Other documents are private now. Those in [gone] were deleted for good: the chats about them have
+    /// a copy, and go too.
+    func changed(gone: Set<String>) {
+        if gone.isEmpty { history = listed } else { delete(store.list().filter { $0.from.contains(where: gone.contains) }) }
+    }
+
     /// The chats about the same document as the open one.
     var aboutThis: [SavedChat] {
         let ids = Set(documents.flatMap(\.from)), marks = Set(documents.compactMap(\.mark))

@@ -39,10 +39,12 @@ object PdfTools {
      * returns its page count. A file whose owner forbids changing its pages is refused, unless
      * [password] is the owner's. For [reading] it is enough that its text may be taken out, and for
      * [printing] that it may be printed. To be read [aloud] it needs no permission: nothing of it is taken out.
+     * [look] sees it before anything is changed.
      */
-    fun unlock(from: File, to: File, password: String = "", reading: Boolean = false, printing: Boolean = false, aloud: Boolean = false): Int = try {
+    fun unlock(from: File, to: File, password: String = "", reading: Boolean = false, printing: Boolean = false, aloud: Boolean = false, look: (PDDocument) -> Unit = {}): Int = try {
         PDDocument.load(from, password, memory).use { doc ->
             check(doc.numberOfPages > 0) { "This PDF has no pages." }
+            look(doc)
             if (doc.isEncrypted) {
                 val may = doc.currentAccessPermission
                 val allowed = when {
@@ -55,6 +57,7 @@ object PdfTools {
                     "The owner of this PDF doesn't allow ${if (printing) "printing" else if (reading) "copying from" else "changing"} it."
                 }
                 doc.isAllSecurityToBeRemoved = true
+                doc.dropSignatures()
                 doc.save(to)
             } else {
                 from.copyTo(to, overwrite = true)
@@ -191,6 +194,7 @@ object PdfTools {
     fun protect(from: File, out: File, password: String) {
         passwordProblem(password, password)?.let { throw IllegalArgumentException(it) }
         PDDocument.load(from, memory).use { doc ->
+            doc.dropSignatures()
             doc.protect(StandardProtectionPolicy(password, password, AccessPermission()).apply { encryptionKeyLength = 256 })
             doc.save(out)
         }

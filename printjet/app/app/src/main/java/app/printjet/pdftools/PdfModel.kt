@@ -26,9 +26,9 @@ import kotlinx.coroutines.withContext
 
 /**
  * A PDF the user picked: PrintJet's own copy, without its password. The original isn't touched.
- * [hadPassword] if it needed one: the new files won't. [from] is where it was picked.
+ * [hadPassword] if it needed one: the new files won't. [from] is where it was picked. [traits]: what the one that was picked has besides its pages.
  */
-data class PdfFile(val name: String, val file: File, val pages: Int, val hadPassword: Boolean = false, val from: Uri? = null, val password: String? = null)
+data class PdfFile(val name: String, val file: File, val pages: Int, val hadPassword: Boolean = false, val from: Uri? = null, val password: String? = null, val traits: PdfTraits = PdfTraits())
 
 /** A picked PDF waiting for its password; [wrong] after one that didn't open it. */
 data class LockedPdf(val name: String, val file: File, val wrong: Boolean = false, val from: Uri? = null)
@@ -145,16 +145,17 @@ abstract class PdfModel(app: Application, folder: String) : AndroidViewModel(app
 
     private suspend fun open(from: LockedPdf, password: String) {
         val to = newFile()
+        var traits = PdfTraits()
         runCatching {
             withContext(Dispatchers.IO) {
                 PdfTools.init(getApplication())
-                PdfTools.unlock(from.file, to, password)
+                PdfTools.unlock(from.file, to, password) { traits = PdfTraits.of(it) }
             }
         }.onSuccess { pages ->
             from.file.delete()
             if (replacing) forget()
             replacing = false
-            val file = loaded(PdfFile(from.name, to, pages, password.isNotEmpty(), from.from, password.ifEmpty { null }))
+            val file = loaded(PdfFile(from.name, to, pages, password.isNotEmpty(), from.from, password.ifEmpty { null }, traits))
             _files.value += file
             if (_locked.value?.file == from.file) _locked.value = waiting.removeFirstOrNull()
             runCatching { opened(file) }.onFailure {

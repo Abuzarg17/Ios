@@ -149,9 +149,8 @@ struct RootView: View {
     private func showDoc(_ id: String) {
         if tab != .home { tab = .files }
         let nav = tab == .home ? home : files
-        // Its screen may be open already, and then doesn't notice.
-        if let doc = Library.shared[id] { Reminders.shared.opened(doc) }
-        if nav.path.last != .doc(id) { nav.open(.doc(id)) }
+        // Its screen may be open already, and then doesn't notice. Otherwise it does that itself, after the PIN.
+        if nav.path.last != .doc(id) { nav.open(.doc(id)) } else if let doc = Library.shared[id] { Reminders.shared.opened(doc) }
     }
 
     /// Steps the print screen aside while a job runs, where the tab bar accessory can bring it back.

@@ -38,9 +38,8 @@ final class Locks: ObservableObject {
         isAppLocked = !isRead || state.app != nil
     }
 
-    /// Once, when PrintJet starts.
+    /// When PrintJet's first screen comes: also a new one, if iOS had dropped the old one.
     func start(_ screens: [Navigator]) {
-        guard self.screens.isEmpty else { return }
         self.screens = screens
         for one in screens { one.onChange = { [weak self] in self?.forgetSoon() } }
     }
@@ -68,6 +67,7 @@ final class Locks: ObservableObject {
             cover(scene)
         }
         on(UIScene.willEnterForegroundNotification) { [self] scene in
+            if left != nil { closePrivate() }
             returns += 1
             comeBack(scene)
         }
@@ -76,6 +76,11 @@ final class Locks: ObservableObject {
             left = nil
             isActive = true
             coverWindow.hide()
+        }
+        on(UIScene.didDisconnectNotification) { [self] scene in
+            _ = lockWindow.drop(scene)
+            _ = coverWindow.drop(scene)
+            PinDesk.shared.drop(scene)
         }
         on(UIApplication.protectedDataDidBecomeAvailableNotification) { [self] _ in readAgain() }
     }
@@ -90,12 +95,20 @@ final class Locks: ObservableObject {
         }
     }
 
-    /// PrintJet was started while the iPhone was locked.
-    private func readAgain() {
+    /// PrintJet was started while the iPhone was locked, or its Keychain had a problem.
+    func readAgain() {
         Library.shared.reopen()
         guard !isRead else { return }
         read()
         if isRead, state.app == nil { opened() }
+    }
+
+    /// The Keychain doesn't come back. Whoever knows the iPhone's code goes on as if there were no PINs
+    /// of the app and the Safe: otherwise nobody could ever open the documents again.
+    func goOnWithout() {
+        guard !isRead else { return }
+        (state, isRead) = (LockState(), true)
+        opened()
     }
 
     /// Nothing counts before it is saved.
@@ -116,11 +129,13 @@ final class Locks: ObservableObject {
     }
 
     func tried(_ key: String, right: Bool) {
-        if right, state.tries[key] == nil { return }
-        try? change {
-            $0.tries = $0.tries.filter { !$0.value.isOver() }
-            if right { $0.tries[key] = nil } else { $0.tries[key, default: PinTries()].failed() }
-        }
+        if right, state.tries[key] == nil, key != LockState.newSafeKey { return }
+        try? change { $0.tried(key, right: right) }
+    }
+
+    /// Somebody gave a PIN of the Safe. Only the real one ends the counting of wrong ones.
+    func knows(_ which: SafePin) {
+        if which == .real, state.tries[LockState.safeKey] != nil { try? change { $0.tries[LockState.safeKey] = nil } }
     }
 
     // MARK: - What is open
@@ -134,9 +149,9 @@ final class Locks: ObservableObject {
     func forgetSoon() {
         guard open != OpenPins() else { return }
         Task {
-            try? await Task.sleep(for: .milliseconds(700))
+            repeat { try? await Task.sleep(for: .milliseconds(700)) } while PinDesk.shared.isShowing
             let tree = Library.shared.tree, still = open.used(by: onScreen, tree)
-            guard still != open, !PinDesk.shared.isShowing else { return }
+            guard still != open else { return }
             if let safe = open.safe, still.safe == nil { DeletedFiles.shared.forget { tree[$0].map { tree.root($0) == safe } != false } }
             open = still
         }
@@ -151,6 +166,19 @@ final class Locks: ObservableObject {
             return route.shows.contains(where: isIn)
         }
         for one in screens where one.path.contains(where: goes) { one.path.removeAll(where: goes) }
+    }
+
+    /// PrintJet was left: the Safe and locked folders close, as on Android. A document outside the Safe stays open, and so do tools.
+    private func closePrivate() {
+        leave(SafePin.allCases.map(\.folder))
+        let tree = Library.shared.tree
+        func goes(_ route: Route) -> Bool {
+            guard case .folder(let id) = route, let folder = tree[id] else { return false }
+            return folder.lock != nil || tree.around(folder).contains { $0.lock != nil }
+        }
+        for one in screens where one.path.contains(where: goes) { one.path.removeAll(where: goes) }
+        DeletedFiles.shared.forget { id in tree[id].map(tree.isPrivate) != false }
+        forgetSoon()
     }
 
     func lockDemo() {
@@ -172,7 +200,10 @@ final class Locks: ObservableObject {
 
     private func comeBack(_ scene: UIWindowScene?) {
         readAgain()
-        if let left, state.app != nil, AppLockRule.locks(leftFor: .now - left) { isAppLocked = true }
+        if let left, state.app != nil, AppLockRule.locks(leftFor: .now - left) {
+            isAppLocked = true
+            Handover.clear()
+        }
         if isAppLocked { lockWindow.show(AppLockView(), in: scene) }
     }
 
@@ -186,11 +217,15 @@ final class Locks: ObservableObject {
         next?.then()
     }
 
+    /// A private document, a locked folder or the Safe is open on one of the tabs.
+    var showsPrivate: Bool {
+        let tree = Library.shared.tree
+        return onScreen.contains { LibraryStore.isSafe($0) || tree[$0].map(tree.isPrivate) == true }
+    }
+
     /// For the picture in the app switcher.
     private func cover(_ scene: UIWindowScene?) {
-        let tree = Library.shared.tree
-        guard state.app != nil || !isRead || PinDesk.shared.isShowing || AppState.shared.printsPrivate
-                || onScreen.contains(where: { LibraryStore.isSafe($0) || tree[$0].map(tree.isPrivate) == true }) else { return }
+        guard state.app != nil || !isRead || PinDesk.shared.isShowing || AppState.shared.printsPrivate || WebText.shared.showsPrivate || WordImport.shared.showsPrivate || showsPrivate else { return }
         coverWindow.show(LockCover(), takesKeys: false, in: scene)
     }
 }
@@ -221,7 +256,34 @@ private struct AppLockView: View {
                 if answer == .forgot { Task { if await Locks.shared.forgotApp() { locks.opened() } else { number += 1 } } } else { locks.opened() }
             }
             .id(number)
-        } else { LockCover() }
+        } else { UnreadPins() }
+    }
+}
+
+/// There are PINs, but the iPhone doesn't give them: mostly for a moment only.
+private struct UnreadPins: View {
+    @State private var isLong = false
+
+    var body: some View {
+        LockCover().overlay(alignment: .bottom) {
+            if isLong {
+                VStack(spacing: 14) {
+                    Text("The iPhone doesn't give PrintJet its PINs just now. Wait a moment, or restart the iPhone.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Button("Go on with the iPhone's code") { Task { if await Locks.shared.goOnWithCode() { Locks.shared.goOnWithout() } } }.font(.subheadline.weight(.semibold))
+                }
+                .padding(32)
+            }
+        }
+        .task {
+            var tries = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard Locks.shared.isActive else { continue }
+                Locks.shared.readAgain()
+                tries += 1
+                if tries > 3 { isLong = true }
+            }
+        }
     }
 }
 

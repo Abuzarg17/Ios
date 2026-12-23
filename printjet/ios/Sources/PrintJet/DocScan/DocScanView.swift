@@ -279,6 +279,7 @@ private struct DocScanDesk: View {
         let files = try await model.makePDF(full: false, job)
         guard let file = files.first, let data = try? Data(contentsOf: file, options: .alwaysMapped), let doc = PrintDocument.pdf(data, title: model.editing?.name ?? "Scanned document") else { throw LibraryError("The pages couldn't be made into a PDF.") }
         try Task.checkCancellation()
+        doc.isPrivate = model.isPrivate
         guard mode == .print else {
             state.append(doc)
             return leave()
@@ -484,8 +485,11 @@ struct ScanShareSheet: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIActivityViewController {
         let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
         sheet.completionWithItemsHandler = { [items, paper] activity, done, _, _ in if paper { Eco.shared.shared(activity, done, items) } }
+        context.coordinator.began(items.compactMap { $0 as? URL })
         return sheet
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+    func makeCoordinator() -> GivenAway { GivenAway() }
+    static func dismantleUIViewController(_ controller: UIActivityViewController, coordinator: GivenAway) { coordinator.ended() }
 }

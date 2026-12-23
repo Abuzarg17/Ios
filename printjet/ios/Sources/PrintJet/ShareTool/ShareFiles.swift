@@ -105,10 +105,13 @@ struct ShareOut: UIViewControllerRepresentable {
             Eco.shared.shared(activity, done, files, pages: pages)
             if done { onDone() }
         }
+        context.coordinator.began(files)
         return sheet
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+    func makeCoordinator() -> GivenAway { GivenAway() }
+    static func dismantleUIViewController(_ controller: UIActivityViewController, coordinator: GivenAway) { coordinator.ended() }
 }
 
 private final class ShareOutItem: NSObject, UIActivityItemSource {

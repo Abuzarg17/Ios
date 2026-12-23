@@ -29,6 +29,8 @@ struct Conversion: Identifiable {
     var from: String
     var to: ConvertFormat
     var stage = Stage.running(0)
+    /// The documents of My files it is made from.
+    var docs: [Doc] = []
 
     /// "PDF to DOCX". A PDF of several pages becomes a ZIP of JPGs.
     var change: String { "\(from.uppercased()) to \(to.ext.uppercased())" }
@@ -63,7 +65,7 @@ final class Conversions: ObservableObject {
 
     /// One that still runs is stopped, and this one begins once that has ended.
     func start(_ what: ConvertOrder) {
-        let before = task, new = Conversion(name: what.name, from: what.ext, to: what.to)
+        let before = task, new = Conversion(name: what.name, from: what.ext, to: what.to, docs: what.from)
         before?.cancel()
         now = new
         used[what.folder, default: 0] += 1
@@ -82,7 +84,7 @@ final class Conversions: ObservableObject {
             if left.contains(what.folder) { release(what.folder) }
             // Stopped at the last moment, when it was in My files already: it goes again.
             if now?.id == new.id {
-                now = end.map { Conversion(name: what.name, from: what.ext, to: what.to, stage: $0) }
+                now = end.map { Conversion(name: what.name, from: what.ext, to: what.to, stage: $0, docs: what.from) }
                 if let now { Reminders.shared.ended(now, from: what.from) }
             } else if case .done(let result) = end { Library.shared.attempt { try $0.delete([result.doc.id]) } }
         }

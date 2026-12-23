@@ -71,8 +71,14 @@ final class Library: ObservableObject {
 
     /// What became private with a change no longer shows where it was seen before: small pictures, Activity, the Lock Screen.
     private func hideNew(_ before: DocTree) {
-        guard tree.docs.contains(where: { $0.lock != nil || LibraryStore.isSafe($0.folder) }) else { return }
-        let new = tree.docs.filter { doc in !doc.isFolder && tree.isPrivate(doc) && before[doc.id].map(before.isPrivate) == false }
+        func secrets(_ tree: DocTree) -> Set<String> {
+            guard tree.docs.contains(where: { $0.lock != nil || LibraryStore.isSafe($0.folder) }) else { return [] }
+            return Set(tree.docs.filter { !$0.isFolder && tree.isPrivate($0) }.map(\.id))
+        }
+        let old = secrets(before), now = secrets(tree)
+        guard old != now else { return }
+        AskModel.shared.changed(gone: old.filter { tree[$0] == nil })
+        let new = now.subtracting(old).compactMap { id in before[id] == nil ? nil : tree[id] }
         guard !new.isEmpty else { return }
         Thumbnails.forget()
         AppState.shared.hide(new.map(\.name))

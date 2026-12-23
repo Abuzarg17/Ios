@@ -450,7 +450,8 @@ final class LibraryStore {
     }
 
     /// Out of the bin, back to where they were; to the top if that folder is gone or in the bin
-    /// itself, as it is for something out of a binned folder. What was in the Safe stays in it.
+    /// itself, as it is for something out of a binned folder. What was in the Safe stays in it, and
+    /// what was in a locked folder gets the PIN of that folder if it can't go back there.
     func restore(_ ids: [String]) throws {
         try change { all, undo in
             for id in ids {
@@ -461,6 +462,7 @@ final class LibraryStore {
                 let folder = there ? old.folder : tree.root(old)
                 var new = old
                 new.binned = nil
+                if !there, new.lock == nil { new.lock = tree.around(old).last { $0.lock != nil }?.lock }
                 new.folder = folder
                 new.place = Self.nextPlace(folder, all)
                 new.name = Self.free(old.name, old.ext, old.isFolder, folder, all.filter { $0.id != id })
@@ -564,16 +566,32 @@ final class LibraryStore {
         return Set(docs.filter { !$0.isFolder && tree.isInSafe($0) }.map(\.id))
     }
 
-    /// Nil if there is none, or it is damaged; then it is kept beside. Throws if it can't be read now.
+    /// The lists that are as PrintJet wrote them.
+    private var good: Set<URL> = []
+
+    /// A list as it was before the last change: for one that is damaged. PINs and folders are only there.
+    private func previous(_ list: URL) -> URL { list.deletingPathExtension().appendingPathExtension("previous.json") }
+
+    /// Nil if there is none. One that is damaged is kept beside, and the one before it counts. Throws if it can't be read now.
     private func read(_ list: URL) throws -> Index? {
-        guard fm.fileExists(atPath: list.path) else { return nil }
-        let data = try Data(contentsOf: list)
-        if let known = try? JSONDecoder().decode(Index.self, from: data) { return known }
-        let aside = list.appendingPathExtension("damaged")
-        try? fm.removeItem(at: aside)
-        try? fm.copyItem(at: list, to: aside)
-        if list == safeIndex { try? shelter.set(aside, true) }
-        return nil
+        if fm.fileExists(atPath: list.path) {
+            let data = try Data(contentsOf: list)
+            if let known = try? JSONDecoder().decode(Index.self, from: data) {
+                good.insert(list)
+                return known
+            }
+            let aside = list.appendingPathExtension("damaged")
+            try? fm.removeItem(at: aside)
+            try? fm.copyItem(at: list, to: aside)
+            try? shelter.set(aside, true)
+        }
+        return (try? Data(contentsOf: previous(list))).flatMap { try? JSONDecoder().decode(Index.self, from: $0) }
+    }
+
+    /// The one file in a document's folder; nil if there is none, or more.
+    private func only(_ folder: URL) -> URL? {
+        let files = ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.lastPathComponent != Self.sideName }
+        return files.count == 1 ? files[0] : nil
     }
 
     /// The lists, without files that are gone, and with files that they don't know (a list was damaged,
@@ -592,11 +610,17 @@ final class LibraryStore {
         // In both lists, if PrintJet was closed between writing the two: then it is in the Safe.
         let hidden = inside?.docs ?? [], twice = Set(hidden.map(\.id))
         let all = (saved?.docs ?? []).filter { !twice.contains($0.id) } + hidden
-        let known = all.filter { $0.isFolder || fm.fileExists(atPath: file(of: $0).path) }
+        let known: [Doc] = all.compactMap { doc in
+            if doc.isFolder || fm.fileExists(atPath: file(of: doc).path) { return doc }
+            // Closed after the file got another name, but before the list did: it keeps its PIN and its folder.
+            guard let f = only(home(doc.id)) else { return nil }
+            var new = doc
+            (new.name, new.ext) = (f.deletingPathExtension().lastPathComponent, f.pathExtension)
+            return new
+        }
         let ids = Set(known.map(\.id))
         let found: [Doc] = folders.filter { $0.pathExtension.isEmpty && !ids.contains($0.lastPathComponent) }.compactMap { folder in
-            let files = ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.lastPathComponent != Self.sideName }
-            guard files.count == 1, let f = files.first else { return nil }
+            guard let f = only(folder) else { return nil }
             var doc = Doc(name: f.deletingPathExtension().lastPathComponent, ext: f.pathExtension)
             doc.id = folder.lastPathComponent
             doc.size = Self.size(f)
@@ -635,7 +659,7 @@ final class LibraryStore {
         func writeSafe() throws {
             // An older PrintJet had them in the one list: then there is no other yet.
             if let written { if written.safe == safe { return } } else if safe.isEmpty, !fm.fileExists(atPath: safeIndex.path) { return }
-            if safe.isEmpty { try? fm.removeItem(at: safeIndex) }
+            if safe.isEmpty { for list in [previous(safeIndex), safeIndex] { try? fm.removeItem(at: list) } }
             if safe.isEmpty, !fm.fileExists(atPath: safeIndex.path) { return }
             try write(Index(docs: safe), to: safeIndex)
             // It is another file each time it is written.
@@ -649,7 +673,11 @@ final class LibraryStore {
     }
 
     private func write(_ list: Index, to file: URL) throws {
-        do { try JSONEncoder().encode(list).write(to: file, options: .atomic) } catch {
+        if good.contains(file), let now = try? Data(contentsOf: file), (try? now.write(to: previous(file), options: .atomic)) != nil {
+            // Neither goes into the backup: what is in the Safe now may still be in the other.
+            try? shelter.set(previous(file), true)
+        }
+        do { try JSONEncoder().encode(list).write(to: file, options: .atomic); good.insert(file) } catch {
             throw LibraryError("The list of files couldn't be saved. The iPhone may be full.")
         }
     }

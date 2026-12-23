@@ -273,6 +273,70 @@ do {
     check("and can be changed", !closed.isClosed && (try? closed.addFolder("X")) != nil)
 }
 
+// What was in a locked folder doesn't come out of the bin in the open.
+do {
+    let l = LibraryStore(dir: dir()), pin = ItemLock(pin: "folder", face: false)
+    let folder = try l.addFolder("Private", lock: pin), sub = try l.addFolder("Sub", to: folder.id)
+    let doc = try l.add([NewDoc(try made("Passport.txt"))], to: sub.id)[0], own = try l.add([NewDoc(try made("Own.txt"))], to: folder.id)[0]
+    try l.update(own.id) { $0.lock = ItemLock(pin: "own", face: false) }
+    try l.bin([doc.id, own.id])
+    try l.restore([doc.id])
+    check("back in its folder it needs none of its own", l.tree[doc.id]?.lock == nil && l.tree[doc.id]?.folder == sub.id)
+    try l.bin([doc.id])
+    try l.bin([folder.id])
+    same("the PIN of the folder is asked for", PinNeed.all([l.tree[doc.id]!], l.tree, open: OpenPins(), hasSafe: false, inside: false).map(\.key), ["folder"])
+    try l.restore([doc.id, own.id])
+    same("at the top, with the folder's PIN", l.tree[doc.id].map { [$0.folder, $0.lock?.pin] }, [nil, "folder"])
+    same("its own stays", l.tree[own.id]?.lock?.pin, "own")
+}
+
+// Damaged lists, and one that is older than the file: no PIN and no folder is lost.
+do {
+    let at = dir(), out = Outside(), l = LibraryStore(dir: at, shelter: out.shelter)
+    let folder = try l.addFolder("Private", lock: ItemLock(pin: "a", face: false))
+    let doc = try l.add([NewDoc(try made("Will.txt", "will"))], to: folder.id)[0]
+    let hidden = try l.add([NewDoc(try made("Hidden.txt", "hidden"))], to: LibraryStore.decoy)[0]
+    try l.update(doc.id) { $0.starred = true }
+    try l.update(hidden.id) { $0.starred = true }
+    let index = at.appendingPathComponent("index.json"), safe = at.appendingPathComponent("safe.json")
+    for list in [index, safe] { try Data("{ broken".utf8).write(to: list) }
+    let again = LibraryStore(dir: at, shelter: out.shelter)
+    check("a damaged list: behind its PIN as before", again.tree[doc.id]?.folder == folder.id && again.tree[folder.id]?.lock?.pin == "a")
+    same("and in its own Safe", again.tree[hidden.id]?.folder, LibraryStore.decoy)
+    try again.update(doc.id) { $0.starred = true }
+    for list in [index, safe] { try Data("{ broken".utf8).write(to: list) }
+    check("the broken one didn't replace the good one", LibraryStore(dir: at, shelter: out.shelter).tree[doc.id]?.folder == folder.id)
+    check("neither copy in the backup", out.names.isSuperset(of: ["index.previous.json", "safe.previous.json"]))
+    let l2 = LibraryStore(dir: at, shelter: out.shelter)
+    try l2.openUp(SafePin.allCases.map(\.folder), locks: true)
+    check("no list of an empty Safe is left", !fm.fileExists(atPath: at.appendingPathComponent("safe.previous.json").path))
+
+    // Closed after the file got its new name, but before the list did.
+    try l2.update(doc.id) { ($0.lock, $0.starred) = (ItemLock(pin: "b", face: false), true) }
+    try fm.moveItem(at: l2.file(of: doc), to: at.appendingPathComponent(doc.id).appendingPathComponent("Last will.txt"))
+    let renamed = LibraryStore(dir: at, shelter: out.shelter).tree[doc.id]
+    check("the new name, and all else as it was", renamed?.name == "Last will" && renamed?.lock?.pin == "b" && renamed?.folder == folder.id && renamed?.starred == true)
+}
+
+// Looking for the Safe's PIN with the false one, or by making new ones.
+do {
+    var state = LockState()
+    for _ in 0..<5 {
+        state.tried(LockState.safeKey, right: false)
+        state.tried(LockState.safeKey, right: true)
+        state.tried(LockState.newSafeKey, right: true)
+        state.tried("doc", right: false)
+        state.tried("doc", right: true)
+    }
+    check("a right one in between doesn't help", state.tries[LockState.safeKey]!.left() > 0)
+    check("nor do new ones that are free", state.tries[LockState.newSafeKey]!.left() > 0)
+    check("elsewhere it ends the counting", state.tries["doc"] == nil)
+    state.tried("doc", right: false, Date().addingTimeInterval(90000))
+    check("a day later nothing is left of it", state.tries[LockState.safeKey] == nil && state.tries[LockState.newSafeKey] == nil)
+}
+
+check("a name with more pages", PublicName.isOf("Contract", "Contract + more") && !PublicName.isOf("Contract", "Contracts + more"))
+
 // What can't be kept out of the backup doesn't go into the Safe, and stays what it was.
 do {
     let at = dir(), out = Outside(), l = LibraryStore(dir: at, shelter: out.shelter)

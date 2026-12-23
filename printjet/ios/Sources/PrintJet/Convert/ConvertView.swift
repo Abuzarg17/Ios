@@ -192,6 +192,11 @@ private struct ConvertNotice: ViewModifier {
     var onOpen: (Doc) -> Void
 
     private var done: ConvertResult? { isFree && conversions.watchers.isEmpty ? conversions.now?.result : nil }
+    /// The name isn't told over other screens if the document is private, as in the notification.
+    private var isPrivate: Bool {
+        let tree = Library.shared.tree, docs = (conversions.now?.docs ?? []) + [done?.doc].compactMap { $0 }
+        return docs.contains { tree.isPrivate(tree[$0.id] ?? $0) }
+    }
     private var failed: String? { if isFree, case .failed(let why)? = conversions.now?.stage { why } else { nil } }
 
     /// Seen once its alert is closed.
@@ -204,12 +209,12 @@ private struct ConvertNotice: ViewModifier {
                 Button("Open file") { onOpen(made.doc) }
                 Button("Skip", role: .cancel) {}
             } message: { made in
-                Text((["\(now?.change ?? ""). “\(made.doc.fileName)” is in My files" + (made.folder.map { ", in “\($0)”." } ?? ".")] + made.notes).joined(separator: " "))
+                Text((["\(now?.change ?? ""). \(isPrivate ? "The new file" : "“\(made.doc.fileName)”") is in My files" + (isPrivate ? "." : made.folder.map { ", in “\($0)”." } ?? ".")] + made.notes).joined(separator: " "))
             }
             .alert("Not converted", isPresented: shows(failed != nil), presenting: failed) { _ in
                 Button("OK", role: .cancel) {}
             } message: { why in
-                Text("“\(now?.name ?? "")” couldn't become \(now?.to.label ?? ""). \(why)")
+                Text("\(isPrivate ? "The document" : "“\(now?.name ?? "")”") couldn't become \(now?.to.label ?? ""). \(why)")
             }
     }
 }

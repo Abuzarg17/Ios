@@ -399,6 +399,8 @@ fun PdfFrame(
     /** See rememberOutput. */
     mark: (Doc) -> Doc = { it },
     canReplace: Boolean = true,
+    /** See SaveButton; for the document that would be replaced. */
+    lost: (List<PdfFile>, Doc) -> String? = { _, _ -> null },
     before: (mine: Boolean, then: () -> Unit) -> Unit = { _, then -> then() },
     onKept: suspend (List<Doc>) -> Unit = {},
     onSaved: () -> Unit = {},
@@ -441,7 +443,7 @@ fun PdfFrame(
                 if (canPrint) OutlinedButton(onClick = output::print, enabled = can) {
                     Icon(Icons.Outlined.Print, contentDescription = "Print", modifier = Modifier.size(18.dp))
                 }
-                SaveButton(output, can)
+                SaveButton(output, can, lost = output.replaces?.let { lost(files, it) })
             }
         }
     }

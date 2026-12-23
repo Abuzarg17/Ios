@@ -82,6 +82,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -131,6 +132,7 @@ import app.printjet.pdftools.PdfFile
 import app.printjet.pdftools.PdfTask
 import app.printjet.pdftools.PdfTools
 import app.printjet.pdftools.PdfToolsModel
+import app.printjet.pdftools.PdfTraits
 import app.printjet.pdftools.SplitBy
 import app.printjet.pdftools.SplitChoice
 import kotlinx.coroutines.CancellationException
@@ -157,6 +159,13 @@ fun PdfToolScreen(task: PdfTask, model: PdfToolsModel, host: ToolHost) {
     val count = files.firstOrNull()?.pages ?: 0
     val made = if (task == PdfTask.SPLIT) split.groups(count).size else 1
     val everyPage = task == PdfTask.SPLIT && split.isEveryPage(count)
+    // The others make another document of it.
+    val signed = files.singleOrNull()?.takeIf { it.traits.signed && (task == PdfTask.SIGN || task == PdfTask.WATERMARK || task == PdfTask.PROTECT) }?.file?.path
+    var told by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(signed) {
+        if (signed != null && signed != told) model.say(PdfTraits.SIGNED)
+        told = signed
+    }
     val problem = if (task == PdfTask.PROTECT && !unprotect) PdfTools.passwordProblem(password, again) else null
 
     if (pen != null && pen.makerShown(model::say)) return
@@ -206,6 +215,8 @@ fun PdfToolScreen(task: PdfTask, model: PdfToolsModel, host: ToolHost) {
         mark = { if (task == PdfTask.SIGN) it.copy(signed = true) else it },
         // Some of its pages can't take a document's place: the others would be lost.
         canReplace = task != PdfTask.SPLIT,
+        // Protect says it of a scan in a line of its own.
+        lost = { f, doc -> PdfTraits.lost(signed = f.any { it.traits.signed }, scanned = task != PdfTask.PROTECT && doc.scanned) },
         problem = { d -> "Only one page".takeIf { task == PdfTask.SPLIT && d.pages == 1 } },
         before = { mine, go -> if (everyPage) asking = mine to go else go() },
         onKept = { model.follow(task, it); originals.onKept(it) },

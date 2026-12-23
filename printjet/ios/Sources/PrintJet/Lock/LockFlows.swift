@@ -39,7 +39,10 @@ extension Locks {
     /// Asks for the PINs that [docs] need, then does [then]. [inside]: also for those within folders, for all that gives them away or changes them.
     func ask(_ docs: [Doc], inside: Bool = true, _ then: @escaping @MainActor () -> Void) {
         guard !needs(docs, inside, open).isEmpty else { return then() }
-        Task { if await unlock(docs, inside: inside) { then(); forgetSoon() } }
+        Task {
+            if await unlock(docs, inside: inside) { then() }
+            forgetSoon()
+        }
     }
 
     private func needs(_ docs: [Doc], _ inside: Bool, _ open: OpenPins) -> [PinNeed] {
@@ -72,19 +75,21 @@ extension Locks {
     private func enter(_ need: PinNeed) async -> PinAnswer? {
         if let safe = need.safe {
             let state = state
-            return await desk.ask(PinScreen(title: "The Safe is locked", text: "Enter its PIN.", key: "safe", forgot: .all) { pin in
+            let answer = await desk.ask(PinScreen(title: "The Safe is locked", text: "Enter its PIN.", key: LockState.safeKey, forgot: .all) { pin in
                 await Self.which(pin, state)?.folder == safe ? nil : Self.wrongPin
             })
+            if case .pin = answer, let which = SafePin.allCases.first(where: { $0.folder == safe }) { knows(which) }
+            return answer
         }
         guard let lock = need.lock else { return nil }
         return await desk.ask(PinScreen(title: "“\(need.name)” is locked", text: "Enter its PIN.", key: lock.pin, face: lock.face, forgot: .all) { await Self.check($0, lock.pin) })
     }
 
     /// Typed twice, and whether Face ID may open it too.
-    private func newPin(_ title: String, _ text: String, face: Bool = false, problem: @escaping @MainActor (String) async -> String? = { _ in nil }) async -> (pin: String, face: Bool)? {
+    private func newPin(_ title: String, _ text: String, face: Bool = false, key: String? = nil, problem: @escaping @MainActor (String) async -> String? = { _ in nil }) async -> (pin: String, face: Bool)? {
         desk.wantsFace = face && state.nextFace && FaceCheck.support == .ready
         while true {
-            guard case .pin(let first)? = await desk.ask(PinScreen(title: title, text: text, offersFace: face, check: problem)) else { return nil }
+            guard case .pin(let first)? = await desk.ask(PinScreen(title: title, text: text, key: key, offersFace: face, check: problem)) else { return nil }
             let second = await desk.ask(PinScreen(title: "Enter it again", text: "So that it is the one you mean.", again: true) { $0 == first ? nil : "Not the same PIN. Try again." })
             switch second {
             case .pin: return (first, face && desk.wantsFace)
@@ -128,7 +133,7 @@ extension Locks {
     }
 
     private func setLock(_ lock: ItemLock?, on doc: Doc) async {
-        _ = await attempt { try library.change { store in try store.update(doc.id) { kept in kept.lock = lock } } }
+        _ = await attempt { try library.change { store in _ = try store.update(doc.id) { kept in kept.lock = lock } } }
     }
 
     /**
@@ -184,6 +189,15 @@ extension Locks {
         return true
     }
 
+    /// For the lock when the PINs can't be read (UnreadPins).
+    func goOnWithCode() async -> Bool {
+        guard FaceCheck.hasCode else {
+            await sayOverLock("This iPhone has no code", "PrintJet needs the iPhone's own code for that. Set one up in the iPhone's Settings first, then come back.")
+            return false
+        }
+        return await FaceCheck.askOwner("Open PrintJet without its PINs")
+    }
+
     /// The desk's window is below that of the lock.
     private func sayOverLock(_ title: String, _ text: String) async {
         guard var top = LockWindow.scene?.keyWindow?.rootViewController else { return }
@@ -205,13 +219,14 @@ extension Locks {
     private func enterSafe(_ title: String, _ text: String) async -> SafePin? {
         let state = state
         var found: SafePin?
-        let answer = await desk.ask(PinScreen(title: title, text: text, key: "safe", forgot: .all) { pin in
+        let answer = await desk.ask(PinScreen(title: title, text: text, key: LockState.safeKey, forgot: .all) { pin in
             found = await Self.which(pin, state)
             return found == nil ? Self.wrongPin : nil
         })
         if answer == .forgot { await removeAll() }
-        guard case .pin = answer else { return nil }
-        return found
+        guard case .pin = answer, let safe = found else { return nil }
+        knows(safe)
+        return safe
     }
 
     /// Opens it, or makes it the first time; [then] gets the folder that its files have.
@@ -251,7 +266,7 @@ extension Locks {
     func changeSafePin() {
         Task {
             guard let which = await enterSafe("Change the PIN of the Safe", "Enter the one you have now.") else { return }
-            guard let new = await newPin("A new PIN for the Safe", remember, problem: taken) else { return }
+            guard let new = await newPin("A new PIN for the Safe", remember, key: LockState.newSafeKey, problem: taken) else { return }
             let kept = await Self.keep(new.pin)
             _ = await save { $0.set(which, kept) }
         }
@@ -282,7 +297,7 @@ extension Locks {
                 await desk.say("False PIN", "This PIN can't have a false one.")
             } else {
                 guard await desk.say("Make a false PIN?", "It opens another Safe, for when somebody makes you open yours.", go: "Create a PIN", stop: "Cancel"),
-                      let new = await newPin("A false PIN", "Not the one of your Safe.", problem: taken) else { return }
+                      let new = await newPin("A false PIN", "Not the one of your Safe.", key: LockState.newSafeKey, problem: taken) else { return }
                 let kept = await Self.keep(new.pin)
                 guard await save({ $0.set(LockState.newFalse(for: which), kept) }) else { return }
                 await desk.say("The false PIN is set", "Open the Safe with it and put a few files there that anyone may see. Those in your own Safe don't show.")

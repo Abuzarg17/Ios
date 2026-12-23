@@ -47,6 +47,11 @@ final class WordImport: ObservableObject {
     private var work: Task<Void, Never>?
     private var engine: WordToPdf?
     private var workFolder: URL?
+    /// Whether the file is a private document, where My files know.
+    private var secret: Bool?
+
+    /// For the picture in the app switcher.
+    var showsPrivate: Bool { converting != nil && secret == true }
 
     static let pageNumbersKey = "wordPageNumbers"
 
@@ -87,7 +92,7 @@ final class WordImport: ObservableObject {
     // MARK: - Opening
 
     /// Converts the Word file at [url] and opens the PDF on the print screen.
-    func open(_ url: URL, state: AppState) {
+    func open(_ url: URL, state: AppState, secret: Bool? = nil) {
         if state.document != nil {
             // The print screen is up: it closes first (unless a job is being sent).
             state.closeDocument()
@@ -96,6 +101,7 @@ final class WordImport: ObservableObject {
                 return
             }
         }
+        self.secret = secret
         let title = Self.title(url)
         let pageNumbers = UserDefaults.standard.bool(forKey: Self.pageNumbersKey)
         let fallback: PageSetup = state.options.paper == .letter ? .letter : .a4
@@ -186,7 +192,10 @@ final class WordImport: ObservableObject {
         converting = nil
         // Converted again (page numbers): the same document, so its settings stay. A new Word
         // file starts like any new document.
-        if again, state.document != nil { state.reopen(doc) } else { state.open(doc) }
+        if again, state.document != nil { state.reopen(doc) } else {
+            doc.isPrivate = secret
+            state.open(doc)
+        }
         // The document this one replaced (converting again) has gone with it.
         if let previous, previous.folder != info.folder { Self.remove(previous.folder) }
         if demoAddsNumbers {

@@ -21,6 +21,7 @@ import app.printjet.pdftools.PdfModel
 import app.printjet.pdftools.PdfPictures
 import app.printjet.pdftools.PdfStamp
 import app.printjet.pdftools.PdfTools
+import app.printjet.pdftools.PdfTraits
 import app.printjet.pdftools.Signature
 import app.printjet.pdftools.fit
 import app.printjet.scan.Corners
@@ -164,6 +165,7 @@ class MarkupModel(app: Application) : PdfModel(app, "markup") {
             }
         }
         val now = kept?.first ?: file
+        if (file.traits.signed) say(PdfTraits.SIGNED)
         sizes = withContext(Dispatchers.IO) {
             runCatching { PdfPictures.use(now.file) { p -> (0 until p.count).map { n -> runCatching { p.size(n).let { Size(it.width, it.height) } }.getOrNull() } } }.getOrDefault(emptyList())
                 // A page that can't be drawn still says how large it is.
@@ -794,6 +796,19 @@ class MarkupModel(app: Application) : PdfModel(app, "markup") {
 
     /** What is kept beside the document in My files, to change the objects again: never what Hide or Blur covered. */
     fun side(): File? = keptAt
+
+    /** Which of the document's pages each of the new ones is: the data of a receipt on a page where something was covered would still say it. Null: they are all the same. */
+    fun kept(): List<Int?>? = files.value.singleOrNull()?.let { file -> written.covered.takeIf { it.isNotEmpty() }?.let { gone -> List(file.pages) { n -> n.takeIf { it !in gone } } } }
+
+    /** What goes when the document is replaced, besides what can be seen; null if nothing does. */
+    fun lost(scanned: Boolean): String? = files.value.singleOrNull()?.let { file ->
+        val drawn = sketch?.strokes?.isNotEmpty() == true
+        PdfTraits.lost(
+            // As long as nothing is changed, the file stays as it was signed.
+            signed = file.traits.signed && (!marks.isEmpty || drawn || file.hadPassword),
+            files = file.traits.files && (marks.covered.isNotEmpty() || drawn && sketch?.covers == true), scanned = scanned
+        )
+    }
 
     fun name(file: PdfFile) = "${file.name} (edited).pdf"
 

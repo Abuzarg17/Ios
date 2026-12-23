@@ -12,6 +12,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import app.printjet.pdftools.PdfPictures
 import app.printjet.pdftools.PdfStamp
+import app.printjet.pdftools.dropSignatures
 import com.tom_roush.pdfbox.cos.COSArray
 import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSInteger
@@ -58,7 +59,7 @@ class MarkupWriter(private val context: Context, private val art: Art) {
             load(from) { doc ->
                 for ((page, places) in gone) PageContent.remove(doc, page, places)
                 for (page in covered) Redaction.drawAnnotations(doc, doc.getPage(page))
-                doc.save(cut)
+                doc.saveChanged(cut)
             }
             base = cut
         }
@@ -69,7 +70,7 @@ class MarkupWriter(private val context: Context, private val art: Art) {
             load(base) { doc ->
                 val covers = covered.associateWith { p -> marks.on(p).filter { it.look.covers }.map { it.bounds } }
                 Redaction.replace(doc, pictures, covers)
-                doc.save(flat)
+                doc.saveChanged(flat)
             }
             pictures.values.forEach { it.delete() }
             // It still has what was covered.
@@ -86,6 +87,12 @@ class MarkupWriter(private val context: Context, private val art: Art) {
     private fun below(items: List<Item>) = items.take(items.indexOfLast { it.look.covers } + 1)
 
     private fun load(file: File, work: (PDDocument) -> Unit) = PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use(work)
+
+    /** Changed, it can't carry a digital signature any more. */
+    private fun PDDocument.saveChanged(to: File) {
+        dropSignatures()
+        save(to)
+    }
 
     /** The part [area] of a page as it looks now, with everything on it. [temp] is an empty folder for files on the way. */
     fun part(from: File, marks: Marks, page: Int, area: Rect, temp: File): Bitmap {
@@ -157,7 +164,7 @@ class MarkupWriter(private val context: Context, private val art: Art) {
                         }
                     }
                 }
-                doc.save(out)
+                doc.saveChanged(out)
             }
         } catch (e: Throwable) {
             out.delete()

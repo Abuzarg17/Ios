@@ -386,6 +386,12 @@ struct BinView: View {
     @State private var emptying = false
     @State private var deleting: Doc?
 
+    /// Whose PIN was entered here to see their names, until PrintJet is left.
+    @State private var named: Set<String> = []
+
+    /// It was in a locked folder: its name shows after the PIN of that.
+    private func isHidden(_ doc: Doc) -> Bool { !named.contains(doc.id) && library.tree.around(doc).contains { $0.lock != nil } }
+
     var body: some View {
         let docs = library.tree.bin(of: root)
         List {
@@ -393,9 +399,11 @@ struct BinView: View {
                 ForEach(docs) { doc in
                     HStack(spacing: 14) {
                         DocThumbnail(doc: doc)
-                        DocNameAndDetail(doc: doc)
+                        if isHidden(doc) {
+                            Button(PublicName.locked) { Locks.shared.ask([doc], inside: false) { named.insert(doc.id) } }.buttonStyle(.borderless).accessibilityHint("Shows its name after the PIN.")
+                        } else { DocNameAndDetail(doc: doc) }
                         Spacer(minLength: 0)
-                        Button("Restore") { library.attempt { try $0.restore([doc.id]) } }.font(.subheadline.weight(.semibold)).buttonStyle(.borderless)
+                        Button("Restore") { Locks.shared.ask([doc], inside: false) { library.attempt { try $0.restore([doc.id]) } } }.font(.subheadline.weight(.semibold)).buttonStyle(.borderless)
                     }
                     .swipeActions { Button(role: .destructive) { deleting = doc } label: { Label("Delete", systemImage: "trash") } }
                 }
@@ -404,6 +412,7 @@ struct BinView: View {
             }
         }
         .overlay { if docs.isEmpty { EmptyStateView(symbol: "trash", title: "The bin is empty", message: "What you delete stays here until you empty the bin.") } }
+        .onReceive(Locks.shared.$returns) { _ in named = [] }
         .navigationTitle("Bin")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .primaryAction) { Button("Empty") { emptying = true }.disabled(docs.isEmpty) } }
@@ -413,7 +422,7 @@ struct BinView: View {
         } message: {
             Text("This can't be undone.")
         }
-        .alert("Delete “\(deleting?.name ?? "")” for good?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { doc in
+        .alert("Delete “\(deleting.map { isHidden($0) ? PublicName.locked : $0.name } ?? "")” for good?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { doc in
             Button("Delete", role: .destructive) { library.delete([doc], forGood: true) }
             Button("Cancel", role: .cancel) {}
         } message: { _ in

@@ -183,7 +183,7 @@ struct ToolFrame<Content: View>: View {
             .secondaryActionStyle()
             .accessibilityLabel("Share")
         if canPrint {
-            Button { if let prints { job.run(doing, prints) } else { start { if let file = $0.first { WebText.shared.handle(file, state: state, secret: isSecret) } } } } label: { Image(systemName: "printer").frame(minHeight: 24) }
+            Button { if let prints { job.run(doing, prints) } else { start { if let file = $0.first { WebText.shared.handle(file, state: state, secret: isSecret, made: true) } } } } label: { Image(systemName: "printer").frame(minHeight: 24) }
                 .secondaryActionStyle()
                 .accessibilityLabel("Print")
         }
@@ -262,10 +262,12 @@ struct FileSaver: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(forExporting: files, asCopy: true)
         picker.delegate = context.coordinator
+        context.coordinator.given.began(files)
         return picker
     }
 
     func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+    static func dismantleUIViewController(_ controller: UIDocumentPickerViewController, coordinator: Coordinator) { coordinator.given.ended() }
 
     func makeCoordinator() -> Coordinator { Coordinator {
             Eco.shared.left(files, pages: pages)
@@ -275,6 +277,7 @@ struct FileSaver: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
         let onSaved: () -> Void
+        let given = GivenAway()
         init(_ onSaved: @escaping () -> Void) { self.onSaved = onSaved }
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { onSaved() }
     }

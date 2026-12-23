@@ -214,9 +214,6 @@ final class AppState: ObservableObject {
         document = doc
     }
 
-    /// Whether what is opened next is a private document, where My files know (WebText.handle).
-    var nextIsPrivate: Bool?
-
     /// What a document is called outside the print screen: at the printer, on the Lock Screen and in Activity.
     func publicTitle(_ doc: PrintDocument) -> String {
         switch doc.isPrivate {
@@ -241,8 +238,6 @@ final class AppState: ObservableObject {
     }
 
     private func show(_ doc: PrintDocument) {
-        if let known = nextIsPrivate { doc.isPrivate = known }
-        nextIsPrivate = nil
         selectedPages = Set(0..<doc.pageCount)
         document = doc
     }

@@ -16,7 +16,17 @@ struct LockState: Codable, Equatable {
     /// Wrong PINs, by what they were for.
     var tries: [String: PinTries] = [:]
 
+    /// What wrong PINs are counted under: those of the Safe, and each new one for a Safe. There "can't be used" tells that it is somebody's.
+    static let safeKey = "safe", newSafeKey = "safe-new"
+
     init() {}
+
+    /// Notes a try. A right one ends the counting, but not for a Safe: with the false PIN in between,
+    /// one could look for the real one without ever waiting (Locks.knows).
+    mutating func tried(_ key: String, right: Bool, _ now: Date = Date()) {
+        tries = tries.filter { !$0.value.isOver(now) }
+        if !right || key == Self.newSafeKey { tries[key, default: PinTries()].failed(now) } else if key != Self.safeKey { tries[key] = nil }
+    }
 
     /// What an older version of PrintJet didn't write gets its usual value.
     init(from decoder: Decoder) throws {
@@ -148,8 +158,8 @@ struct PinNeed: Equatable {
 enum PublicName {
     static let locked = "Locked document"
 
-    /// What PrintJet adds to the name of a document made from another: "(signed)", "(1)", "page 3", ", pages 2-4", ", 5 pages", and an extension.
-    private static let ending = try! NSRegularExpression(pattern: "^( \\([^()]*\\)|,? pages? \\d+([-–]\\d+)?|,? \\d+ pages|\\.[A-Za-z0-9]{1,5})*$")
+    /// What PrintJet adds to the name of a document made from another: "(signed)", "+ more", "(1)", "page 3", ", pages 2-4", ", 5 pages", and an extension.
+    private static let ending = try! NSRegularExpression(pattern: "^( \\([^()]*\\)| \\+ more|,? pages? \\d+([-–]\\d+)?|,? \\d+ pages|\\.[A-Za-z0-9]{1,5})*$")
 
     /// [title] without the name of a private document, or of a file made from one. Only for a title of
     /// which nothing else is known: where the files are known, they decide.

@@ -120,7 +120,7 @@ fun MarkupScreen(model: MarkupModel, host: ToolHost) {
 
     val output = rememberOutput(
         host, model::say, { listOf(model.name(files.single())) }, files.mapNotNull { it.from },
-        side = model::side, mark = model::marked, secret = files.any { it.hadPassword }, onSaved = model::wasSaved, make = model::make
+        side = model::side, mark = model::marked, pages = model::kept, secret = files.any { it.hadPassword }, onSaved = model::wasSaved, make = model::make
     )
     val choose = rememberFilePicker(setOf(Kind.PDF), false) { model.add(it, single = true) }
     ChooseAtOnce(file == null && busy == null && locked == null && message == null, choose)
@@ -170,7 +170,7 @@ fun MarkupScreen(model: MarkupModel, host: ToolHost) {
             ) {
                 ToolFooter(busy?.let { "$it…" } ?: file.name, if (file.hadPassword) "New file has no password" else null) {
                     OutlinedButton(onClick = output::print, enabled = can) { Icon(Icons.Outlined.Print, contentDescription = "Print", modifier = Modifier.size(18.dp)) }
-                    SaveButton(output, can, lost = "The pages of this scan can't be cropped, turned or filtered again after that. Save as a new file to keep both.".takeIf { output.replaces?.scanned == true })
+                    SaveButton(output, can, lost = model.lost(output.replaces?.scanned == true))
                 }
             }
         }) }
@@ -256,7 +256,13 @@ private fun noteFor(model: MarkupModel): String? {
         else -> null
     }
     val covers = model.page in model.marks.covered || model.tool == MarkTool.BLUR || model.sketch?.covers == true
-    return listOfNotNull(hint, "What you cover is removed for good. This page is saved as a picture, without text to search or copy.".takeIf { covers }).joinToString("\n").ifEmpty { null }
+    val also = model.files.value.singleOrNull()?.traits?.let { t ->
+        listOfNotNull(
+            " Its form can't be filled in any more.".takeIf { model.page in t.fields }, " Its comments go.".takeIf { model.page in t.comments },
+            " Files attached to this PDF are left out, too.".takeIf { t.files }
+        ).joinToString("")
+    }.orEmpty()
+    return listOfNotNull(hint, "What you cover is removed for good. This page is saved as a picture, without text to search or copy.$also".takeIf { covers }).joinToString("\n").ifEmpty { null }
 }
 
 @Composable
