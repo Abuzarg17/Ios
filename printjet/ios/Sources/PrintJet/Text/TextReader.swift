@@ -117,15 +117,16 @@ actor TextReader {
         for line in text.split(whereSeparator: \.isNewline) {
             for sign in text[counted..<line.startIndex] where sign.isNewline { breaks += sign.utf16.count }
             counted = line.startIndex
-            var words: [Word] = []
+            var words: [(text: String, at: Int?, box: CGRect)] = []
             let rtl = ConvertLayout.hasRtl(String(line))
-            for part in line.split(whereSeparator: \.isWhitespace) {
+            // Not by characters: a space and a mark that stands alone behind it are one of them.
+            for part in line.unicodeScalars.split(whereSeparator: \.properties.isWhitespace) {
                 let word = String(part), at = part.startIndex.utf16Offset(in: text)
                 // Some versions of iOS don't count the line breaks.
-                guard let there = found(word, at) ?? found(word, at - breaks) else { return nil }
-                words.append((rtl ? ConvertPdfWords.mended(word, there.at, page) : word, there.box))
+                if let there = found(word, at) ?? found(word, at - breaks) { words.append((word, there.at, there.box)) } else if rtl, ConvertLayout.isMark(word) { words.append((word, nil, .null)) } else { return nil }
             }
-            if !words.isEmpty { out.append(words) }
+            // Arabic draws lam and alef as one sign, and marks over their letters.
+            if !words.isEmpty { out.append(rtl ? ConvertPdfWords.mended(words, page) : words.map { ($0.text, $0.box) }) }
         }
         return out
     }

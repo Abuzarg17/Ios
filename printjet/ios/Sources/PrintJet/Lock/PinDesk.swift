@@ -19,6 +19,8 @@ struct PinScreen: Identifiable {
     var again = false
     /// The switch for Face ID of a new PIN.
     var offersFace = false
+    /// It follows a PIN that was given, and closes when PrintJet is left: somebody else may hold the iPhone then.
+    var ends = false
     /// What is wrong with the PIN; nil if it is right.
     var check: @MainActor (String) async -> String?
 }
@@ -36,6 +38,8 @@ final class PinDesk: ObservableObject {
         var go: String
         var stop: String?
         var isDangerous = false
+        /// The answer if PrintJet is left; nil if it waits.
+        var whenLeft: Bool?
     }
 
     @Published private(set) var screen: PinScreen?
@@ -64,7 +68,7 @@ final class PinDesk: ObservableObject {
 
     /// True for [go].
     @discardableResult
-    func say(_ title: String, _ text: String, go: String = "OK", stop: String? = nil, isDangerous: Bool = false) async -> Bool {
+    func say(_ title: String, _ text: String, go: String = "OK", stop: String? = nil, isDangerous: Bool = false, whenLeft: Bool? = nil) async -> Bool {
         coming += 1
         window.show(PinDeskView())
         // A window that has just come can't present an alert yet, nor can one whose last alert is still going.
@@ -72,7 +76,7 @@ final class PinDesk: ObservableObject {
         coming -= 1
         return await withCheckedContinuation { waiting in
             read = waiting
-            note = Note(title: title, text: text, go: go, stop: stop, isDangerous: isDangerous)
+            note = Note(title: title, text: text, go: go, stop: stop, isDangerous: isDangerous, whenLeft: whenLeft)
         }
     }
 
@@ -94,6 +98,12 @@ final class PinDesk: ObservableObject {
         window.rest()
         waiting.resume(returning: go)
         close()
+    }
+
+    /// PrintJet was left.
+    func left() {
+        if let screen, screen.ends { reply(screen.id, nil) }
+        if let to = note?.whenLeft { reply(to) }
     }
 
     /// iOS dropped [scene], and the question in it: nobody can answer it any more.

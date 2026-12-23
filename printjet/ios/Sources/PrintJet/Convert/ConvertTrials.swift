@@ -89,9 +89,18 @@ enum ConvertTrials {
     static func hebrew() async throws {
         /// By Convert, by Get text, and by PDFKit itself, all with the same hyphens and without the sign that nobody sees.
         func read(_ line: String, _ font: String?) async throws -> (convert: String, text: String, kit: String) {
+            /// PDFKit's words, each with where it has them: spaces that nobody sees are found by that.
+            func places(_ page: PDFPage) -> String {
+                let all = (page.string ?? "") as NSString
+                return all.components(separatedBy: .whitespacesAndNewlines).reduce(into: (at: 0, out: "")) { done, word in
+                    let long = (word as NSString).length, box = page.selection(for: NSRange(location: done.at, length: long))?.bounds(for: page) ?? .null
+                    if long > 0 { done.out += (done.at > 0 ? " " : "") + word + (box.isNull ? " (nowhere)" : String(format: " (%.1f to %.1f)", box.minX, box.maxX)) }
+                    done.at += long + 1
+                }.out
+            }
             func even(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ConvertLayout.leftMark, with: "").replacingOccurrences(of: "\u{2010}", with: "-") }
             let file = try pdf([(line, 200, 100, 14, false)], in: ToolFolder.new(), font), made = try Opened(file)
-            return (even(ConvertLayout.plain(try made.words())), even(try await TextReader(file).own(0)?.text ?? ""), made.page.string ?? "")
+            return (even(ConvertLayout.plain(try made.words())), even(try await TextReader(file).own(0)?.text ?? ""), places(made.page))
         }
         let marks = "سَلامٌ على الأولاد في البيت", call = "سلام رقم الهاتف 03-1234567 في البيت", shown = "سلام رقم الهاتف \(ConvertLayout.leftMark)03-1234567 في البيت"
         for (line, font) in [("שלום לכל הילדים בגן", nil), (marks, whole), (call, whole), (shown, whole)] {
@@ -111,9 +120,9 @@ enum ConvertTrials {
     /// A font for Arabic with whole letters.
     private static let whole = "GeezaPro"
 
-    /// Arabic that PrintJet writes itself can be found and copied, in headings, too.
+    /// Arabic that PrintJet writes itself can be found and copied, in headings, too. Not asked for: words with letters drawn as one, for which iOS writes wrong signs into the PDF ("سلام" as "س0م", "في" as "يف").
     static func arabic() async throws {
-        let dir = ToolFolder.new(), paper = CGSize(width: 595, height: 842), words = ["سلام", "رقم", "الهاتف", "في", "البيت"], line = words.joined(separator: " ")
+        let dir = ToolFolder.new(), paper = CGSize(width: 595, height: 842), line = "سلام رقم الهاتف في البيت", words = ["رقم", "الهاتف", "البيت"]
         var files: [(name: String, file: URL)] = []
         func new(_ name: String) -> URL {
             files.append((name, dir.appendingPathComponent("\(files.count).pdf")))

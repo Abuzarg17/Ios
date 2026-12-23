@@ -426,6 +426,70 @@ func turned(_ line: [[ConvertLine.Letter]], _ way: ConvertWay) -> ConvertLine {
 same("up and down the side of a page", [turned(laid(call), .up), turned(laid(apart), .down), turned(laid(call.filter { $0.count == 1 }), .up)].map { "\($0.way) \($0.order == .read) \($0.isMuddled)" }, ["up true false", "down true false", "up true false"])
 let garden = "garden".enumerated().map { (text: String($1), box: Optional(CGRect(x: 100 + 5 * Double($0), y: 95, width: 5, height: 10))) }
 same("Western words", [ConvertLine([garden]).way, ConvertLine([zip(garden, garden.reversed()).map { ($0.text, $1.box) }]).way, turned([garden], .up).way, turned([garden], .down).way, ConvertLine([[("a", nil), ("b", nil), ("c", nil)]]).way], [.along, .over, .up, .down, .along])
+// Spaces that PDFKit puts where nobody sees one. Each piece with the gap before it; letters are 5 wide and 10 high, lam and alef one sign.
+// A mark lies over the letter before it, or [astray] in the middle of the last word, or it has no place.
+enum Marks { case right, astray, none }
+func apart(_ pieces: [(String, Double)], _ marks: Marks = .right, over: Bool = false) -> (letters: [[ConvertLine.Letter]], boxes: [CGRect]) {
+    var x = 500.0, letters: [[ConvertLine.Letter]] = [], boxes: [CGRect] = []
+    for (text, gap) in pieces {
+        x -= gap
+        var word: [ConvertLine.Letter] = [], box = CGRect.null, before: Unicode.Scalar = " "
+        for u in text.unicodeScalars {
+            if u.properties.generalCategory == .nonspacingMark {
+                word.append((String(u), marks == .none ? nil : CGRect(x: marks == .right ? x + 2 : 0, y: 92, width: 1, height: 2)))
+                continue
+            }
+            if !(before == "ل" && "اأإآ".unicodeScalars.contains(u)) { x -= 5 }
+            before = u
+            let place = CGRect(x: x, y: 95, width: 5, height: 10)
+            word.append((String(u), place))
+            box = box.union(place)
+        }
+        // Numbers run on.
+        if text.allSatisfy(\.isNumber) { word = zip(word, word.reversed()).map { ($0.text, $1.box) } }
+        letters.append(word)
+        boxes.append(box.isNull ? word[0].box ?? .null : box)
+    }
+    let last = boxes[boxes.count - 1].midX
+    func put(_ box: CGRect) -> CGRect {
+        let box = box.minX == 0 && box.width == 1 ? box.offsetBy(dx: last, dy: 0) : box
+        return over && !box.isNull ? CGRect(x: 600 - box.maxX, y: 800 - box.maxY, width: box.width, height: box.height) : box
+    }
+    return (letters.map { $0.map { ($0.text, $0.box.map(put)) } }, boxes.map(put))
+}
+/// As Convert and as Get text have it.
+func together(_ line: (letters: [[ConvertLine.Letter]], boxes: [CGRect])) -> [String] {
+    let way = ConvertLine(line.letters), size = CGSize(width: 600, height: 800), words = way.joined(line.letters, line.boxes, size).map { Array(line.letters[$0].joined()) }
+    return [words.map { way.text($0, size) }.joined(separator: " "), words.map { way.mended($0, size) }.joined(separator: " ")]
+}
+let fathaTorn = [("س", 0.0), ("\u{64E}", 0), ("لام\u{64C}", 0), ("على", 2.5), ("الأو", 2.5), ("لاد", 0), ("في", 2.5), ("البيت", 2.5)], peace = "س\u{64E}لام\u{64C} على الأولاد في البيت"
+for marks in [Marks.right, .astray, .none] {
+    same("spaces nobody sees, marks \(marks)", together(apart(fathaTorn, marks)), [peace, peace])
+    same("on a page upside down, marks \(marks)", together(apart(fathaTorn + [("2024", 2.5)], marks, over: true)), [peace + " 2024", peace + " 2024"])
+}
+same("one glyph a little over the other", together(apart(fathaTorn.map { ($0.0, $0.0 == "لاد" ? -1.5 : $0.1) })), [peace, peace])
+/// The same pieces with other gaps, as they are if nothing is joined.
+func stays(_ what: String, _ words: [String], _ gaps: [Double], line: Int = #line) {
+    let all = words.joined(separator: " ")
+    same(what, together(apart(Array(zip(words, [0] + gaps)))), [all, all], line: line)
+}
+let ordinary = ["שלום", "לכל", "הילדים", "בגן", "של", "דנה"], arabic = ["هذا", "بيت", "الأولاد", "في", "المدينة", "لا", "غير"]
+for (words, name) in [(ordinary, "Hebrew"), (arabic, "Arabic")] {
+    let n = words.count - 1
+    stays("\(name) with ordinary gaps", words, Array(repeating: 2.5, count: n))
+    stays("\(name), justified", words, Array(repeating: 9, count: n))
+    stays("\(name), tight", words, Array(repeating: 0.9, count: n))
+    stays("\(name), very tight", words, Array(repeating: 0.4, count: n))
+    stays("\(name) without gaps", words, Array(repeating: 0, count: n))
+    stays("\(name), tight here and there", words, (0..<n).map { [0.2, 0.7, 1.1][$0 % 3] })
+    stays("\(name), some words over each other, as in Urdu", words, (0..<n).map { [-1.5, 1.2][$0 % 2] })
+    stays("\(name), a word far over another", words, [2.5, 2.5, -6] + Array(repeating: 2.5, count: n - 3))
+}
+stays("two pieces alone don't tell", ["الأو", "لاد"], [0])
+stays("a number and a sign beside a word", ["رقم", "5", "في", "البيت", "(", "هنا"], [0, 2.5, 2.5, 2.5, 0])
+same("a mark over the word that follows", together({ var l = apart([("في", 0), ("\u{64E}", 2.5), ("بيت", 0), ("كبير", 2.5)]); l.letters[1][0].box = l.letters[2][0].box!.insetBy(dx: 2, dy: 0); return l }()).map { $0.split(separator: " ").count }, [3, 3])
+for marks in [Marks.right, .astray, .none] { same("a mark alone goes with the word before it, marks \(marks)", together(apart([("بيت", 0), ("\u{64C}", 0), ("كبير", 2.5)], marks)), ["بيت\u{64C} كبير", "بيت\u{64C} كبير"]) }
+same("a mark at the beginning", together(apart([("\u{64E}", 0), ("بيت", 0), ("كبير", 2.5)], .none))[0].unicodeScalars.filter { $0 == " " }.count, 1)
 same("dots stay with their letters in Get text", ConvertLayout.mended(laid(apart)[2].map { (text: $0.text, at: Double($0.box!.midX)) }), "الهاں,ف")
 
 // MARK: - What Get text knows

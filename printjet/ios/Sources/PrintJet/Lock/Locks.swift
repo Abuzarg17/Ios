@@ -171,6 +171,7 @@ final class Locks: ObservableObject {
 
     /// PrintJet was left: the Safe and locked folders close, as on Android. A document outside the Safe stays open, and so do tools.
     private func closePrivate() {
+        PinDesk.shared.left()
         leave(SafePin.allCases.map(\.folder))
         let tree = Library.shared.tree
         func goes(_ route: Route) -> Bool {

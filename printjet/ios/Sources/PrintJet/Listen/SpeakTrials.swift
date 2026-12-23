@@ -32,8 +32,9 @@ enum SpeakTrials {
         }
         let number = view.frame(of: (view.text as NSString).range(of: "Page 2"))
         try need(view.sentence(at: CGPoint(x: number.midX, y: number.midY))?.page == 1, "a tap on “Page 2” isn't on that page")
-        let last = view.frame(of: view.range(script.sentences[script.sentences.count - 1]) ?? NSRange())
-        try need(last.maxX > 300, "Arabic isn't at the right: \(Int(last.minX)) to \(Int(last.maxX))")
+        // The first sentence of the second page begins its line; the next one stands left of it.
+        let first = view.frame(of: script.sentences.first { $0.page == 1 }.flatMap(view.range) ?? NSRange())
+        try need(first.maxX > 300, "Arabic isn't at the right: \(Int(first.minX)) to \(Int(first.maxX))")
         try need(view.sentence(at: CGPoint(x: 200, y: 5000)) == script.sentences.last, "below the text isn't the last sentence")
     }
 

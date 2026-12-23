@@ -98,12 +98,54 @@ struct ConvertLine {
     }
 
     /// The word of these [letters], as it is read, on a page of this [size].
-    func text(_ letters: [Letter], _ size: CGSize) -> String {
-        ConvertLayout.word(letters.map { text, box in
-            (text: text, at: box.map { box in
-                let at = way.place(box, size)
-                return (at.left + at.right) / 2
-            })
-        }, order)
+    func text(_ letters: [Letter], _ size: CGSize) -> String { ConvertLayout.word(along(letters, size), order) }
+
+    /// The same for a word that a program has put into order already.
+    func mended(_ letters: [Letter], _ size: CGSize) -> String { ConvertLayout.mended(along(letters, size)) }
+
+    /// Each letter with how far along the line its middle is. A mark that lies over neither of the letters beside it has no place: PDFKit gives some that stand in another word.
+    private func along(_ letters: [Letter], _ size: CGSize) -> [(text: String, at: Double?)] {
+        let at = letters.map { $0.box.map { way.place($0, size) } }, real = letters.indices.filter { !ConvertLayout.isMark(letters[$0].text) }
+        return letters.indices.map { i in
+            let middle = at[i].map { ($0.left + $0.right) / 2 }
+            guard let middle, ConvertLayout.isMark(letters[i].text) else { return (letters[i].text, middle) }
+            let beside = [real.last { $0 < i }, real.first { $0 > i }].compactMap { $0.flatMap { at[$0] } }
+            return (letters[i].text, beside.isEmpty || beside.contains { abs(middle - ($0.left + $0.right) / 2) < ($0.right - $0.left + $0.high) / 2 } ? middle : nil)
+        }
+    }
+
+    /**
+     Which of the [words] of a line from the right are one, by their [boxes] on a page of this [size]: PDFKit puts
+     spaces where nobody sees one. Marks alone belong to the letter they lie over, or else to the one before them. Two
+     pieces that touch are one word if the other words of the line clearly stand apart: where the writing is tight, or
+     words lie over each other as in Urdu, nothing tells, and they stay two.
+     */
+    func joined(_ words: [[Letter]], _ boxes: [CGRect], _ size: CGSize) -> [ClosedRange<Int>] {
+        let isMark = words.map { $0.allSatisfy { ConvertLayout.isMark($0.text) } }, real = words.indices.filter { !isMark[$0] }
+        /// Whether each goes on with the one before it.
+        var goesOn = words.map { _ in false }
+        func join(_ from: Int, _ to: Int) { for i in from + 1 ... to { goesOn[i] = true } }
+        for i in words.indices where isMark[i] {
+            let before = real.last { $0 < i }, after = real.first { $0 > i }
+            func covers(_ letter: Letter?) -> Bool {
+                guard let mark = words[i].lazy.compactMap(\.box).first, let box = letter?.box else { return false }
+                let m = way.place(mark, size), l = way.place(box, size)
+                return (l.left...max(l.left, l.right)).contains((m.left + m.right) / 2)
+            }
+            if let after, before.map({ covers(words[after].first) && !covers(words[$0].last { !ConvertLayout.isMark($0.text) }) }) ?? true { join(i, after) } else if let before { join(before, i) }
+        }
+        if order == .read, !isMuddled, !real.contains(where: { boxes[$0].isNull }) {
+            let at = real.map { way.place(boxes[$0], size) }, high = at.map(\.high).max() ?? 0
+            let gaps = zip(at, at.dropFirst()).map { max($0.left - $1.right, $1.left - $0.right) }
+            // Boxes are higher than letters are large: this is a twentieth of the size, and an eighth.
+            let close = gaps.indices.filter { gaps[$0] <= 0.035 * high && gaps[$0] > -0.2 * high }, apart = gaps.filter { $0 >= 0.085 * high }.count
+            if close.count + apart == gaps.count, apart >= max(2, 2 * close.count) {
+                func isRight(_ l: Letter?) -> Bool { l.map { ConvertLayout.hasRtl($0.text) } ?? false }
+                for n in close where isRight(words[real[n]].last { !ConvertLayout.isMark($0.text) }) && isRight(words[real[n + 1]].first { !ConvertLayout.isMark($0.text) }) { join(real[n], real[n + 1]) }
+            }
+        }
+        var out: [ClosedRange<Int>] = []
+        for i in words.indices { if goesOn[i], let last = out.last { out[out.count - 1] = last.lowerBound...i } else { out.append(i...i) } }
+        return out
     }
 }

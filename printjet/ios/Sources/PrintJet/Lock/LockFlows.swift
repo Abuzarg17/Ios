@@ -88,11 +88,11 @@ extension Locks {
     }
 
     /// Typed twice, and whether Face ID may open it too.
-    private func newPin(_ title: String, _ text: String, face: Bool = false, key: String? = nil, problem: @escaping @MainActor (String) async -> String? = { _ in nil }) async -> (pin: String, face: Bool)? {
+    private func newPin(_ title: String, _ text: String, face: Bool = false, key: String? = nil, ends: Bool = false, problem: @escaping @MainActor (String) async -> String? = { _ in nil }) async -> (pin: String, face: Bool)? {
         desk.wantsFace = face && state.nextFace && FaceCheck.support == .ready
         while true {
-            guard case .pin(let first)? = await desk.ask(PinScreen(title: title, text: text, key: key, offersFace: face, check: problem)) else { return nil }
-            let second = await desk.ask(PinScreen(title: "Enter it again", text: "So that it is the one you mean.", again: true) { $0 == first ? nil : "Not the same PIN. Try again." })
+            guard case .pin(let first)? = await desk.ask(PinScreen(title: title, text: text, key: key, offersFace: face, ends: ends, check: problem)) else { return nil }
+            let second = await desk.ask(PinScreen(title: "Enter it again", text: "So that it is the one you mean.", again: true, ends: ends) { $0 == first ? nil : "Not the same PIN. Try again." })
             switch second {
             case .pin: return (first, face && desk.wantsFace)
             case .again: continue
@@ -102,8 +102,8 @@ extension Locks {
     }
 
     /// A PIN for a document or a folder; nil if the user cancels.
-    func newLock(for name: String, isFolder: Bool) async -> ItemLock? {
-        guard let new = await newPin("A PIN for “\(name)”", (isFolder ? "It is asked for before the folder is opened. " : "It is asked for before the document is opened. ") + remember, face: true) else { return nil }
+    func newLock(for name: String, isFolder: Bool, ends: Bool = false) async -> ItemLock? {
+        guard let new = await newPin("A PIN for “\(name)”", (isFolder ? "It is asked for before the folder is opened. " : "It is asked for before the document is opened. ") + remember, face: true, ends: ends) else { return nil }
         // Only where the next switch starts.
         if FaceCheck.support == .ready { try? change { $0.nextFace = new.face } }
         return ItemLock(pin: await Self.keep(new.pin), face: new.face)
@@ -112,7 +112,7 @@ extension Locks {
     func setPin(_ doc: Doc) { Task { await givePin(doc) } }
 
     private func givePin(_ doc: Doc) async {
-        guard await unlock([doc], inside: false), let lock = await newLock(for: doc.name, isFolder: doc.isFolder) else { return }
+        guard await unlock([doc], inside: false), let lock = await newLock(for: doc.name, isFolder: doc.isFolder, ends: library.tree.isPrivate(doc)) else { return }
         // It may be open on the screen, and stays so.
         var now = open
         now.pins.insert(lock.pin)
@@ -255,14 +255,18 @@ extension Locks {
     private func firstSafe(_ then: @escaping @MainActor (String) -> Void) async {
         let tree = library.tree, roots = SafePin.allCases.map(\.folder), hasFiles = roots.contains { !tree.all(in: $0).isEmpty }
         if hasFiles {
+            // Whoever came first could look in, or give it a PIN of their own.
+            if FaceCheck.hasCode { guard await FaceCheck.askOwner("Open the Safe without its PIN") else { return } }
             guard await attempt({ try library.change { try $0.joinSafes() } }) else { return }
-            guard await desk.say("The Safe has no PIN", "This iPhone doesn't know it any more. Give the Safe a new one, so that nobody else opens it.", go: "Create a PIN", stop: "Open without") else {
-                return enter(LibraryStore.safe, then)
+            let since = returns
+            guard await desk.say("The Safe has no PIN", "This iPhone doesn't know it any more. Give the Safe a new one, so that nobody else opens it.", go: "Create a PIN", stop: "Open without", whenLeft: false) else {
+                if returns == since { enter(LibraryStore.safe, then) }
+                return
             }
         } else {
             guard await desk.say("Make a Safe?", "It is a folder with a PIN of its own, and nothing in it shows anywhere else. What is in the Safe isn't in the iPhone's backup. On a new iPhone it will be missing.", go: "Create a PIN", stop: "Cancel") else { return }
         }
-        guard let new = await newPin("A PIN for the Safe", remember) else { return }
+        guard let new = await newPin("A PIN for the Safe", remember, ends: hasFiles) else { return }
         let kept = await Self.keep(new.pin)
         guard await save({ $0.safe = kept }) else { return }
         enter(LibraryStore.safe, then)
@@ -271,7 +275,7 @@ extension Locks {
     func changeSafePin() {
         Task {
             guard let which = await enterSafe("Change the PIN of the Safe", "Enter the one you have now.") else { return }
-            guard let new = await newPin("A new PIN for the Safe", remember, key: LockState.newSafeKey, problem: taken) else { return }
+            guard let new = await newPin("A new PIN for the Safe", remember, key: LockState.newSafeKey, ends: true, problem: taken) else { return }
             let kept = await Self.keep(new.pin)
             _ = await save { $0.set(which, kept) }
         }
@@ -288,7 +292,7 @@ extension Locks {
         Task {
             guard let which = await enterSafe("False PIN", "Enter the PIN of the Safe.") else { return }
             if state.hasFalse(for: which) {
-                guard !(await desk.say("The false PIN is on", "If you turn it off, what is in its Safe moves to an ordinary folder in My files.", go: "Keep it", stop: "Turn off")) else { return }
+                guard !(await desk.say("The false PIN is on", "If you turn it off, what is in its Safe moves to an ordinary folder in My files.", go: "Keep it", stop: "Turn off", whenLeft: true)) else { return }
                 let roots = which == .real ? [LibraryStore.decoy, LibraryStore.decoyOfDecoy] : [LibraryStore.decoyOfDecoy]
                 leave(roots)
                 _ = await attempt {
@@ -301,8 +305,8 @@ extension Locks {
             } else if which == .spare {
                 await desk.say("False PIN", "This PIN can't have a false one.")
             } else {
-                guard await desk.say("Make a false PIN?", "It opens another Safe, for when somebody makes you open yours.", go: "Create a PIN", stop: "Cancel"),
-                      let new = await newPin("A false PIN", "Not the one of your Safe.", key: LockState.newSafeKey, problem: taken) else { return }
+                guard await desk.say("Make a false PIN?", "It opens another Safe, for when somebody makes you open yours.", go: "Create a PIN", stop: "Cancel", whenLeft: false),
+                      let new = await newPin("A false PIN", "Not the one of your Safe.", key: LockState.newSafeKey, ends: true, problem: taken) else { return }
                 let kept = await Self.keep(new.pin)
                 guard await save({ $0.set(LockState.newFalse(for: which), kept) }) else { return }
                 await desk.say("The false PIN is set", "Open the Safe with it and put a few files there that anyone may see. Those in your own Safe don't show.")

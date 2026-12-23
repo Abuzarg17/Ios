@@ -72,6 +72,7 @@ enum ToolChecks {
         ("coloured paper behind a page", paper),
         ("Pages shows a page as its PDF has it", shownAsWritten),
         ("numbers and footer are known again after a password", numbered),
+        ("what follows a PIN closes when PrintJet is left", leaving),
         ("what a copy of a PDF can't keep is known", traits),
         ("signatures and comments are printed", printing),
         ("filled-in fields are printed", fields),
@@ -427,6 +428,29 @@ enum ToolChecks {
     }
 
     /// PDFKit writes PDFs with a password, and copies the pages of one to open it. If the note on them were lost, new numbers would lie over the old ones.
+    private static func leaving() async throws {
+        let desk = PinDesk.shared
+        func soon() async { try? await Task.sleep(for: .milliseconds(800)) }
+        let new = Task { await desk.ask(PinScreen(title: "A new PIN", ends: true) { _ in nil }) }
+        await soon()
+        try need(desk.screen != nil, "the first question doesn't show")
+        desk.left()
+        let first = await new.value
+        try need(first == nil && desk.screen == nil, "a new PIN can still be made")
+        let kept = Task { await desk.say("The false PIN is on", "", go: "Keep it", stop: "Turn off", whenLeft: true) }
+        await soon()
+        desk.left()
+        let isKept = await kept.value
+        try need(isKept && desk.note == nil, "leaving turns the false PIN off")
+        let old = Task { await desk.ask(PinScreen(title: "The old PIN") { _ in nil }) }
+        await soon()
+        desk.left()
+        try need(desk.screen != nil, "the question for a PIN has gone, too")
+        if let scene = LockWindow.scene { desk.drop(scene) }
+        let nobody = await old.value
+        try need(nobody == nil, "it was answered")
+    }
+
     private static func numbered() throws {
         let folder = ToolFolder.new(), plain = fresh(), locked = fresh()
         var edit = try Self.edit(PdfFile.open(sample(2)), in: folder), footer = PagesFooter()

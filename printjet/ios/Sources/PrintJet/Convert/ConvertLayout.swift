@@ -679,7 +679,8 @@ enum ConvertLayout {
         return plain((signs.isEmpty ? letters.map(\.text) : signs.map(\.text)).joined())
     }
 
-    private static func isMark(_ s: String) -> Bool { s.unicodeScalars.allSatisfy { $0.properties.generalCategory == .nonspacingMark } }
+    /// Whether it is nothing but marks, which lie over letters.
+    static func isMark(_ s: String) -> Bool { s.unicodeScalars.allSatisfy { $0.properties.generalCategory == .nonspacingMark } }
 
     /// The letters themselves in place of shapes and of letters drawn as one, such as "ﬁ"; without signs that nobody sees.
     static func plain(_ s: String) -> String {
