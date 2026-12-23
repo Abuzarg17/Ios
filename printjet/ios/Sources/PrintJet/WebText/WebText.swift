@@ -92,6 +92,8 @@ final class WebText: ObservableObject {
             } else if url.isFileURL, WordImport.looksLikeWord(url) {
                 // A Word file without its name's extension.
                 WordImport.shared.open(url, state: state)
+            } else if PrintDocument.isLocked(url) {
+                state.openError = "This PDF has a password. Make a copy without it with Protect, then print the copy."
             } else {
                 state.open(nil)
             }

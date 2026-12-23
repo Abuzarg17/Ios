@@ -13,11 +13,17 @@ struct AskView: View {
     @State private var showTasks = false
     @State private var showDocument: Attached?
     @State private var password = ""
-    @State private var leaving = false
+    /// What the user wants to do instead of this chat, once they have agreed to leave it.
+    @State private var leaving: (() -> Void)?
+    @State private var translating = false
+
+    private func leave(_ then: @escaping () -> Void) { if model.whyStay == nil { then() } else { leaving = then } }
+
+    private func begin(_ task: AskTask) { if task == .translate { translating = true } else { model.start(task.request()) } }
 
     var body: some View {
         Group {
-            if model.chat == nil { AskStart(model: model, showTasks: $showTasks) } else { AskChat(model: model, showTasks: $showTasks, onShow: { showDocument = $0 }) }
+            if model.chat == nil { AskStart(model: model, showTasks: $showTasks, onTask: begin) } else { AskChat(model: model, showTasks: $showTasks, onTask: begin, onShow: { showDocument = $0 }) }
         }
         .background(Color.page)
         .navigationTitle(model.chat == nil ? "Ask AI" : model.title ?? model.attached?.name ?? "New chat")
@@ -26,30 +32,44 @@ struct AskView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { showHistory = true } label: { Label("Your chats", systemImage: "clock.arrow.circlepath") }.disabled(model.history.isEmpty)
-                if model.chat != nil { Button { if model.loses { leaving = true } else { model.closeChat() } } label: { Label("New chat", systemImage: "square.and.pencil") } }
+                if model.chat != nil { Button { leave { model.closeChat() } } label: { Label("New chat", systemImage: "square.and.pencil") } }
             }
         }
         .task {
             guard !begun else { return }
             begun = true
-            model.open(start)
+            if start.files.isEmpty && start.part == nil { return }
+            leave { model.open(start) }
         }
         .onChange(of: phase) { _, now in if now != .active { model.keepDraft() } }
-        .onDisappear { model.keepDraft() }
+        .onDisappear {
+            // What isn't kept goes with the screen, but not when a tool opens on top of it.
+            if !model.kept && !nav.path.contains(.tool(start)) { model.closeChat() } else { model.keepDraft() }
+        }
+        .asksBeforeLeaving(model.loses, title: "Leave this chat?", message: AskModel.notKept)
         .modifier(AskQuestions(model: model, source: $source, password: $password))
         .picksFiles($source, kinds: Tool.ask.takes, many: true) { model.attach($0) }
-        .alert("Leave this chat?", isPresented: $leaving) {
-            Button("Leave", role: .destructive) { model.closeChat() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("It is about a private document, so it isn't kept in your chats.")
-        }
+        .alert("Leave this chat?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), presenting: leaving) { then in
+            Button("Leave", role: .destructive) { then() }
+            Button("Stay", role: .cancel) {}
+        } message: { _ in Text(model.whyStay ?? "") }
         .sheet(isPresented: $showHistory) { AskHistory(model: model).themedPresentation() }
         .sheet(isPresented: $showTasks) {
-            AskTaskList { task in
+            AskTaskList { request in
                 showTasks = false
-                model.start(task.request())
+                model.start(request)
             }
+            .themedPresentation()
+        }
+        .sheet(isPresented: $translating) {
+            NavigationStack {
+                AskLanguage { request in
+                    translating = false
+                    model.start(request)
+                }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { translating = false } } }
+            }
+            .presentationDetents([.medium, .large])
             .themedPresentation()
         }
         .sheet(item: $showDocument) { AttachedView(doc: $0, model: model).themedPresentation() }
@@ -83,9 +103,10 @@ private struct AskQuestions: ViewModifier {
             .alert("Too much at once", isPresented: Binding(get: { model.tooBig != nil }, set: { _ in }), presenting: model.tooBig) { big in
                 Button("Choose a part") { model.choosePart() }
                 if big.place != .first && big.fitsAlone { Button("New chat with this document") { model.startNewChat() } }
-                Button("Another document") { model.leaveTooBig(another: true) }
+                // A chat that has become too long takes no other one either.
+                if big.place != .chat { Button("Another document") { model.leaveTooBig(another: true) } }
                 Button("Cancel", role: .cancel) { model.leaveTooBig() }
-            } message: { Text($0.reason) }
+            } message: { Text($0.reason + (!model.kept && model.hasAnswer ? " This chat isn't kept: with a new one its answers are gone." : "")) }
             .alert("Take this document instead?", isPresented: Binding(get: { model.replacing != nil }, set: { _ in }), presenting: model.replacing) { _ in
                 Button("Replace") { model.replace(true) }
                 Button("Cancel", role: .cancel) { model.replace(false) }
@@ -110,6 +131,7 @@ private struct AskQuestions: ViewModifier {
 private struct AskStart: View {
     @ObservedObject var model: AskModel
     @Binding var showTasks: Bool
+    var onTask: (AskTask) -> Void
 
     var body: some View {
         ScrollView {
@@ -132,7 +154,7 @@ private struct AskStart: View {
                 }
                 SectionTitle(text: "With a document")
                 Flow(spacing: 8) {
-                    ForEach(AskTask.allCases.prefix(AskTask.first)) { task in Chip(title: task.title, on: false) { model.start(task.request()) } }
+                    ForEach(AskTask.allCases.prefix(AskTask.first)) { task in Chip(title: task.title, on: false) { onTask(task) } }
                     Chip(title: "More", on: false) { showTasks = true }
                 }
                 SectionTitle(text: "Ideas")
@@ -181,12 +203,14 @@ private struct AskMessage: View {
 
 /// All ready-made tasks.
 private struct AskTaskList: View {
-    var onStart: (AskTask) -> Void
+    var onStart: (AskRequest) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            List(AskTask.allCases) { task in Button(task.title) { onStart(task) }.foregroundStyle(.primary) }
+            List(AskTask.allCases) { task in
+                if task == .translate { NavigationLink(task.title) { AskLanguage(onPick: onStart) } } else { Button(task.title) { onStart(task.request()) }.foregroundStyle(.primary) }
+            }
                 .navigationTitle("What should the AI do?")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
@@ -200,6 +224,7 @@ private struct AskTaskList: View {
 private struct AskChat: View {
     @ObservedObject var model: AskModel
     @Binding var showTasks: Bool
+    var onTask: (AskTask) -> Void
     var onShow: (Attached) -> Void
     @FocusState private var typing: Bool
 
@@ -210,8 +235,10 @@ private struct AskChat: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     if !model.kept {
-                        Label("This chat is about a private document. It goes when you leave it.", systemImage: "lock").font(.footnote).foregroundStyle(.secondary)
+                        Label("This chat isn't kept, as its document is private.", systemImage: "lock").font(.footnote).foregroundStyle(.secondary)
                     }
+                    // Most chats begin at a document, without the start screen and its note.
+                    if model.turns.isEmpty { AskNote() }
                     if model.turns.isEmpty && model.asking == nil && model.attached == nil && !model.opening {
                         Text("What would you like to know?").font(.title3.weight(.semibold)).padding(.top, 24)
                     }
@@ -260,7 +287,7 @@ private struct AskChat: View {
                         if model.attached != nil && model.suggestions.isEmpty {
                             Chip(title: model.suggesting ? "Looking…" : "Suggestions", on: false) { model.suggestForDocument() }.disabled(model.suggesting)
                         }
-                        ForEach(AskTask.allCases.prefix(AskTask.first)) { task in Chip(title: task.title, on: false) { model.start(task.request()) } }
+                        ForEach(AskTask.allCases.prefix(AskTask.first)) { task in Chip(title: task.title, on: false) { onTask(task) } }
                         Chip(title: "More", on: false) { showTasks = true }
                     }
                 }
@@ -268,7 +295,8 @@ private struct AskChat: View {
             }
             HStack(alignment: .bottom, spacing: 10) {
                 Button { model.chooseDocument() } label: { Image(systemName: "plus").font(.title3.weight(.medium)).frame(width: 40, height: 40) }
-                    .disabled(model.writing != nil || model.opening)
+                    // While a task waits for its answer, a document would send it without one.
+                    .disabled(model.writing != nil || model.opening || model.asking != nil)
                     .accessibilityLabel("Add a document")
                 TextField(model.asking == nil ? "Ask a question" : "Type your answer", text: $model.input, axis: .vertical)
                     .lineLimit(1...6)
@@ -354,7 +382,7 @@ private struct AskAnswer: View {
                     copied = true
                 } label: { Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") }
                 ShareLink(item: Markdown.plain(turn.text)) { Label("Share", systemImage: "square.and.arrow.up") }
-                if let id = turn.word, Library.shared[id] != nil {
+                if let id = turn.word, let word = Library.shared[id], !Library.shared.tree.isBinned(word) {
                     Button { nav.open(.doc(id)) } label: { Label("Open Word file", systemImage: "doc.text") }
                 } else if model.suitsWord(index) {
                     Button { model.saveWord(index) } label: { Label("Save as Word", systemImage: "doc.badge.plus") }
@@ -406,7 +434,8 @@ struct MarkdownText: View {
         }
         .padding(.leading, CGFloat(line.indent) * 18)
         .padding(.top, line.level > 0 ? 6 : 0)
-        .frame(maxWidth: .infinity, alignment: line.runs.words.isRightToLeft ? .trailing : .leading)
+        // Leading is the right edge where the writing begins there.
+        .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.layoutDirection, line.runs.words.isRightToLeft ? .rightToLeft : .leftToRight)
     }
 
@@ -427,8 +456,11 @@ struct MarkdownText: View {
         }
     }
 
+    private static let links = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    /// A web address in it opens with a tap.
     static func styled(_ runs: [MarkRun]) -> AttributedString {
-        runs.reduce(into: AttributedString()) { all, run in
+        var text = runs.reduce(into: AttributedString()) { all, run in
             var part = AttributedString(run.text)
             var how: InlinePresentationIntent = []
             if run.bold { how.insert(.stronglyEmphasized) }
@@ -437,6 +469,13 @@ struct MarkdownText: View {
             if !how.isEmpty { part.inlinePresentationIntent = how }
             all += part
         }
+        let words = runs.map(\.text).joined()
+        if words.contains("http") || words.contains("www."), let links {
+            for found in links.matches(in: words, range: NSRange(words.startIndex..., in: words)) {
+                if let url = found.url, ["http", "https"].contains(url.scheme?.lowercased()), let place = Range(found.range, in: text) { text[place].link = url }
+            }
+        }
+        return text
     }
 }
 

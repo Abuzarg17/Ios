@@ -187,7 +187,11 @@ final class LibraryStore {
      */
     @discardableResult
     func replace(_ id: String, with file: URL, side: URL? = nil, set: (inout Doc) -> Void = { _ in }) throws -> Doc? {
-        try change { all, undo in
+        // The file as it was, until the list is written too. A copy: the document always has its file, whenever PrintJet is closed.
+        let before = dir.appendingPathComponent("\(id).before.part", isDirectory: true)
+        try? fm.removeItem(at: before)
+        defer { try? fm.removeItem(at: before) }
+        return try change { all, undo in
             guard let i = all.firstIndex(where: { $0.id == id && !$0.isFolder }) else { return nil }
             let old = all[i]
             guard file.pathExtension.compare(old.ext, options: .caseInsensitive) == .orderedSame else { throw LibraryError("This is another type of file.") }
@@ -204,6 +208,17 @@ final class LibraryStore {
             new.changed = Date()
             new.scanned = Self.hasScan(side)
             set(&new)
+            let oldFile = self.file(of: old), oldSide = self.side(of: old)
+            let keptFile = before.appendingPathComponent("file"), keptSide = before.appendingPathComponent(Self.sideName, isDirectory: true)
+            try write(before) { _ in
+                try fm.copyItem(at: oldFile, to: keptFile)
+                if fm.fileExists(atPath: oldSide.path) { try fm.copyItem(at: oldSide, to: keptSide) }
+            }
+            undo.append { [fm] in
+                _ = try? fm.replaceItemAt(oldFile, withItemAt: keptFile)
+                try? fm.removeItem(at: oldSide)
+                try? fm.moveItem(at: keptSide, to: oldSide)
+            }
             do { _ = try fm.replaceItemAt(self.file(of: old), withItemAt: part.appendingPathComponent("file")) } catch { throw LibraryError("The file couldn't be replaced.") }
             try? fm.removeItem(at: self.side(of: old))
             try? fm.moveItem(at: part.appendingPathComponent(Self.sideName, isDirectory: true), to: self.side(of: old))

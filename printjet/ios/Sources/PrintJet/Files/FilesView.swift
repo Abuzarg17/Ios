@@ -27,7 +27,7 @@ struct FilesView: View {
     @ScaledMetric(relativeTo: .subheadline) private var tile: CGFloat = 104
 
     /// "Recent" lists the documents of all folders, which only makes sense at the top.
-    private var order: DocSort { folder != nil && sort == .recent ? .createdNew : sort }
+    private var order: DocSort { folder != nil && sort == .recent ? .custom : sort }
 
     private var rows: [Doc] {
         let tree = library.tree
@@ -40,17 +40,19 @@ struct FilesView: View {
 
     var body: some View {
         let rows = rows
+        // What the search or a filter hides isn't acted on, so it doesn't count.
+        let count = rows.filter { chosen.contains($0.id) }.count
         Group {
             if rows.isEmpty && filters.isEmpty && words.isEmpty { empty } else { content(rows) }
         }
         .background(Color.page)
         .searchable(text: $words, prompt: folder == nil ? "Search your documents" : "Search this folder")
-        .navigationTitle(choosing ? (chosen.isEmpty ? "Select" : "\(chosen.count) selected") : folder == nil ? "My files" : library[folder]?.name ?? "Folder")
+        .navigationTitle(choosing ? (count == 0 ? "Select" : "\(count) selected") : folder == nil ? "My files" : library[folder]?.name ?? "Folder")
         .navigationBarTitleDisplayMode(folder == nil ? .large : .inline)
         .toolbar { bar(rows) }
         .bottomBarIf(choosing) { choiceBar }
         .toolbar(choosing ? .hidden : .automatic, for: .tabBar)
-        .fileQuestions($asking)
+        .fileQuestions($asking) { endChoosing() }
         .picksFiles($source, kinds: Set(DocKind.allCases), many: true) { add($0) }
         // A folder that was deleted elsewhere closes.
         .onChange(of: folder != nil && library[folder] == nil) { _, gone in if gone { nav.path.removeAll { $0 == .folder(folder ?? "") } } }
@@ -63,7 +65,7 @@ struct FilesView: View {
         if grid {
             ScrollView {
                 VStack(spacing: 12) {
-                    chips.padding(.horizontal, -16)
+                    chips
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: tile), spacing: 16, alignment: .top)], spacing: 20) {
                         ForEach(rows) { doc in
                             Button { tap(doc) } label: { gridTile(doc) }.buttonStyle(.plain).contextMenu { menu(doc) }
@@ -152,9 +154,10 @@ struct FilesView: View {
                     Chip(title: f.title, on: filters.contains(f)) { withAnimation { filters = filters.toggled(f) } }
                 }
             }
-            .padding(.horizontal, 16)
             .padding(.vertical, 4)
         }
+        // From the edge of the list to the edge of the screen.
+        .scrollClipDisabled()
     }
 
     @ViewBuilder
@@ -206,7 +209,8 @@ struct FilesView: View {
     private func bar(_ rows: [Doc]) -> some ToolbarContent {
         if choosing {
             ToolbarItem(placement: .cancellationAction) {
-                Button(chosen.count == rows.count && !rows.isEmpty ? "None" : "All") { chosen = chosen.count == rows.count ? [] : Set(rows.map(\.id)) }
+                let all = !rows.isEmpty && rows.allSatisfy { chosen.contains($0.id) }
+                Button(all ? "None" : "All") { chosen = all ? [] : Set(rows.map(\.id)) }
             }
             ToolbarItem(placement: .confirmationAction) { Button("Done") { endChoosing() } }
         } else {
@@ -229,7 +233,7 @@ struct FilesView: View {
                         Label("List", systemImage: "list.bullet").tag(false)
                         Label("Grid", systemImage: "square.grid.2x2").tag(true)
                     }
-                    Picker("Sort by", selection: $sort) {
+                    Picker("Sort by", selection: Binding(get: { order }, set: { sort = $0 })) {
                         ForEach(DocSort.allCases.filter { folder == nil || $0 != .recent }) { Text($0.title).tag($0) }
                     }
                 } label: {

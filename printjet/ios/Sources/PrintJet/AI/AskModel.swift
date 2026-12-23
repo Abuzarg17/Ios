@@ -97,7 +97,13 @@ final class AskModel: ObservableObject {
     static let goOnLabel = "Go on"
 
     init(root: URL? = nil) {
-        store = ChatStore(root: root ?? (DemoMode.isOn ? FileManager.default.temporaryDirectory.appending(path: "Demo chats") : URL.applicationSupportDirectory.appending(path: "Ask")))
+        var folder = root ?? (DemoMode.isOn ? FileManager.default.temporaryDirectory.appending(path: "Demo chats") : URL.applicationSupportDirectory.appending(path: "Ask"))
+        store = ChatStore(root: folder)
+        // The copies of documents in the chats stay on this iPhone, and out of its backups.
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? folder.setResourceValues(values)
         store.clearUp(startedAt: Date())
         history = store.list()
     }
@@ -232,7 +238,17 @@ final class AskModel: ObservableObject {
     private static func both(_ first: String, _ then: String) -> String { [first, then].filter { !$0.isBlank }.joined(separator: "\n") }
 
     /// Whether something goes for good when the chat is left: the user is asked first.
-    var loses: Bool { !kept && (turns.contains { !$0.fromUser } || unsent.isWork) }
+    var loses: Bool { !kept && (hasAnswer || writing != nil || unsent.isWork) }
+
+    var hasAnswer: Bool { turns.contains { !$0.fromUser } }
+
+    /// Why the user is asked before this chat makes room for another; nil if nothing is lost.
+    var whyStay: String? {
+        if loses { return Self.notKept }
+        return writing == nil ? nil : "The AI is still writing an answer. It stops if you leave this chat."
+    }
+
+    static let notKept = "This chat isn't kept, as its document is private: its answers go, and what isn't sent yet. Copy or save what you need first."
 
     /// iOS may close PrintJet from here on: what isn't sent yet stays.
     func keepDraft() {
@@ -587,6 +603,8 @@ final class AskModel: ObservableObject {
             do {
                 var pages: [String] = []
                 for (i, a) in doc.files.enumerated() {
+                    // One that was stopped must not write over what the next one shows.
+                    try Task.checkCancellation()
                     if doc.isPictures { text = ReadText(done: i, of: doc.files.count) }
                     pages += try await DocText.read(a.file) { done, of in if doc.isPdf, !Task.isCancelled { self.text = ReadText(done: done, of: of) } }
                 }
@@ -647,10 +665,18 @@ final class AskModel: ObservableObject {
         keepDraft()
         run += 1
         let mine = run
+        let time = BackgroundTime("Answer")
         job = Task {
-            var problem: String?, tooBig = false, share: Double?, full = false
+            defer { time.end() }
+            var problem: String?, tooBig = false, share: Double?, full = false, broke: String?
             do {
-                let answer = try await Claude.new.ask(now) { text in await self.write(text, mine) }
+                let answer: Claude.Answer
+                do { answer = try await Claude.new.ask(now) { text in await self.write(text, mine) } } catch let error as AIError where error.retry {
+                    // The connection broke off: what is there stays, and "Go on" gets the rest.
+                    guard mine == run, let part = writing, !part.isBlank else { throw error }
+                    answer = Claude.Answer(text: part, cutOff: true)
+                    broke = error.message
+                }
                 guard mine == run else { return }
                 if !answer.text.isBlank {
                     turns.append(Turn(fromUser: false, text: answer.text, cutOff: answer.cutOff))
@@ -671,8 +697,8 @@ final class AskModel: ObservableObject {
             writing = nil
             guard let problem else {
                 keepDraft()
-                if full { say("This chat couldn't be kept in the history. The iPhone may be full.") }
-                if !Task.isCancelled { suggestNext() }
+                if full { say("This chat couldn't be kept in the history. The iPhone may be full.") } else if let broke { say(broke) }
+                if !Task.isCancelled && broke == nil { suggestNext() }
                 return
             }
             turns.removeLast()

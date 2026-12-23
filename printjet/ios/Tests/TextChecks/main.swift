@@ -63,6 +63,10 @@ same("web page", HtmlText.plain("""
 butter</h1><p>One<br>two &lt;three&gt;</p><!-- <p>gone</p> --><ul><li>a</li><li>b</li></ul><table><tr><td>1</td><td>2</td></tr></table>&amp;lt;</body></html>
 """), "Bread & butter\n\nOne\ntwo <three>\n\na\n\nb\n\n1\t2\n\n&lt;")
 
+same("signs by name and number", HtmlText.plain("<p>Gr&uuml;&szlig;e &mdash; 5&nbsp;&euro; &#8211; &#xe9;t&eacute; &yuml; &frac12; &copy; &AElig;</p>"), "Grüße — 5\u{a0}€ – été ÿ ½ © Æ")
+same("what isn't a sign stays", HtmlText.plain("<p>a &foo; b &#0; c & d; &amp;eacute;</p>"), "a &foo; b &#0; c & d; &eacute;")
+same("lines of <pre>", HtmlText.plain("<p>One\ntwo</p><pre class=x>a = 1\n  b = 2\n</pre><p>end</p>"), "One two\n\na = 1\nb = 2\n\nend")
+
 // Lines of a picture: side by side, a new line, a new paragraph, and a second column.
 func line(_ text: String, _ x: Double, _ y: Double, _ width: Double = 0.3) -> OcrLine { OcrLine(text: text, box: CGRect(x: x, y: y, width: width, height: 0.02), sure: 1) }
 same("lines of a picture", OcrLine.text([line("Total", 0.1, 0.1), line("61.40", 0.7, 0.101), line("Thank you", 0.1, 0.125), line("Come again", 0.1, 0.2), line("Next column", 0.6, 0.1)]),

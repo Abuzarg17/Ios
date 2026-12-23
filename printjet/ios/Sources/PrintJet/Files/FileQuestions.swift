@@ -8,12 +8,13 @@ enum FileQuestion {
 }
 
 extension View {
-    /// Asks [question] in an alert or a sheet, and does it.
-    func fileQuestions(_ question: Binding<FileQuestion?>) -> some View { modifier(FileQuestions(question: question)) }
+    /// Asks [question] in an alert or a sheet, and does it; [onMoved] runs once documents were moved or copied.
+    func fileQuestions(_ question: Binding<FileQuestion?>, onMoved: @escaping () -> Void = {}) -> some View { modifier(FileQuestions(question: question, onMoved: onMoved)) }
 }
 
 private struct FileQuestions: ViewModifier {
     @Binding var question: FileQuestion?
+    var onMoved: () -> Void
     @ObservedObject private var library = Library.shared
     @State private var name = ""
     /// Why the last name wasn't taken; the alert comes again with it.
@@ -48,7 +49,7 @@ private struct FileQuestions: ViewModifier {
             }
             .sheet(isPresented: moving) {
                 if case .move(let docs, let copy) = question ?? last {
-                    MoveSheet(docs: docs, copy: copy) { question = nil }.themedPresentation()
+                    MoveSheet(docs: docs, copy: copy, onMoved: onMoved) { question = nil }.themedPresentation()
                 }
             }
             .onChange(of: moving.wrappedValue) { _, now in if now { last = question } }
@@ -138,7 +139,9 @@ struct MoveSheet: View {
             library.attempt { store in
                 if copy { try store.copy(docs.map(\.id), to: id) } else { try store.move(docs.map(\.id), to: id) }
             }
-            if library.problem == nil { onDone() }
+            guard library.problem == nil else { return }
+            onMoved()
+            onDone()
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: symbol).foregroundStyle(here ? Color.secondary : Color.brand).frame(width: 24)
@@ -159,10 +162,19 @@ struct DocPrintButton: View {
     @EnvironmentObject private var state: AppState
     var doc: Doc
 
-    static func can(_ kind: DocKind) -> Bool { [.pdf, .picture, .word, .text].contains(kind) }
+    /// By the same rules as WebText.handle, which opens it: a web page or an RTF is a text too, but can't be printed yet.
+    private var canPrint: Bool {
+        let file = Library.shared.file(of: doc)
+        return switch doc.kind {
+        case .pdf, .picture: true
+        case .word: doc.ext.lowercased() != "doc" && WordImport.isWord(file)
+        case .text: WebText.isPlainText(file)
+        default: false
+        }
+    }
 
     var body: some View {
-        if Self.can(doc.kind) {
+        if canPrint {
             Button {
                 Library.shared.opened(doc)
                 WebText.shared.handle(Library.shared.file(of: doc), state: state)

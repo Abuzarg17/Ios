@@ -137,6 +137,13 @@ enum ToolChecks {
         /// How far apart two are, on average, 0 to 255.
         func apart(_ o: Look) -> Double { zip(all, o.all).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(max(1, all.count)) }
 
+        /// The box around all of this colour, 0 to 1 from the left and the top.
+        func edges(_ like: (Int, Int, Int) -> Bool) -> CGRect? {
+            var box = CGRect.null
+            for i in 0..<(w * h) where like(Int(all[i * 4]), Int(all[i * 4 + 1]), Int(all[i * 4 + 2])) { box = box.union(CGRect(x: i % w, y: i / w, width: 1, height: 1)) }
+            return box.isNull ? nil : CGRect(x: box.minX / Double(w), y: box.minY / Double(h), width: box.width / Double(w), height: box.height / Double(h))
+        }
+
         /// Where most of this colour is, 0 to 1 from the left and the top.
         func middle(_ like: (Int, Int, Int) -> Bool) -> String {
             var n = 0, x = 0, y = 0
@@ -269,6 +276,7 @@ enum ToolChecks {
     }
 
     private static func printing() throws {
+        var wrong: [String] = []
         for (turn, x, y) in [(0, 0.0, 0.0), (0, 40.0, 60.0), (90, 0, 0), (180, 40, 60), (270, 40, 60)] {
             for kind in [PDFAnnotationSubtype.square, .ink, .freeText] {
                 let doc = try PdfFile.open(sample()), file = fresh()
@@ -297,9 +305,11 @@ enum ToolChecks {
                 }
                 page.addAnnotation(mark)
                 try PdfFile.write(doc, to: file)
-                try printed(file, "\(kind.rawValue), turned \(turn), from \(Int(x))", red)
+                do { try printed(file, "\(kind.rawValue), turned \(turn), from \(Int(x))", red) } catch let e as Wrong { wrong.append(e.what) }
             }
         }
+        // All of them: which ones go wrong tells why.
+        try need(wrong.isEmpty, wrong.joined(separator: "; "))
     }
 
     private static func fields() throws {
@@ -419,8 +429,11 @@ enum ToolChecks {
             let doc = try PdfFile.open(file), text = doc.page(at: 0)?.string ?? ""
             let missing = PageFont.allCases.indices.filter { !text.contains("zulu\($0)") }.map { PageFont.allCases[$0].title }
             try need(missing.isEmpty && text.contains("Łódź") && text.contains("alpha"), "turned \(turn), not as text: \(missing.joined(separator: ", ")); “\(text.suffix(60))”")
-            let at = try Look(image(doc)).middle(red).split(separator: " ").compactMap { Double($0.replacingOccurrences(of: ",", with: "")) }
-            try need(at.count == 3 && abs(at[1] - 412 / shown.height) < 0.03 && at[0] < 0.3, "turned \(turn), at \(at)")
+            // By their edges: the thin fonts count too little for the middle.
+            let top = 300 / shown.height, bottom = (300 + 25 * Double(PageFont.allCases.count)) / shown.height
+            guard let at = try Look(image(doc)).edges(red) else { throw Wrong(what: "turned \(turn), nowhere") }
+            try need(abs(at.minX - 40 / shown.width) < 0.02 && at.maxX < 0.3 && at.minY > top - 0.01 && at.minY < top + 0.04 && at.maxY > bottom - 0.06 && at.maxY < bottom + 0.03,
+                     "turned \(turn), at \(at), wanted from \(top) to \(bottom)")
         }
     }
 

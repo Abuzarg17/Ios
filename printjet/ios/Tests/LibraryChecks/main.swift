@@ -192,6 +192,23 @@ do {
     same("the chosen ones stand first", [DocFilter.ppt].chips.prefix(2).map(\.title), ["PPT", "Starred"])
 }
 
+// A replacement whose list can't be written leaves the old file, its size and what is beside it.
+do {
+    let l = library()
+    let d = try l.add([NewDoc(made("deed.pdf", "old"))])[0]
+    try l.beside(d) { try Data("read".utf8).write(to: $0.appendingPathComponent("text.txt")) }
+    // A folder with something in it can't be written over by a file.
+    let index = l.dir.appendingPathComponent("index.json")
+    try FileManager.default.removeItem(at: index)
+    try FileManager.default.createDirectory(at: index.appendingPathComponent("x"), withIntermediateDirectories: true)
+    do { try l.replace(d.id, with: made("other.pdf", "newer")); check("a list that can't be written fails", false) } catch {
+        same("it says so", error.localizedDescription, "The list of files couldn't be saved. The iPhone may be full.")
+    }
+    same("the old file is there", try String(contentsOf: l.file(of: d), encoding: .utf8), "old")
+    same("and what was beside it", try String(contentsOf: l.side(of: d).appendingPathComponent("text.txt"), encoding: .utf8), "read")
+    same("nothing half-made", try FileManager.default.contentsOfDirectory(atPath: l.dir.path).filter { $0.hasSuffix(".part") }, [])
+}
+
 // Names.
 do {
     let day = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 22, hour: 9, minute: 5))!

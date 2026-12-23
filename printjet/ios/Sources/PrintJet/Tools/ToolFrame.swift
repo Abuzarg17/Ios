@@ -284,7 +284,7 @@ private struct AskBeforeLeaving: ViewModifier {
         content
             .navigationBarBackButtonHidden(on)
             .toolbar {
-                if on { ToolbarItem(placement: .cancellationAction) { Button { asking = true } label: { Image(systemName: "chevron.backward") }.accessibilityLabel("Back") } }
+                if on { ToolbarItem(placement: .cancellationAction) { Button { asking = true } label: { Image(systemName: "chevron.backward") }.tint(.primary).accessibilityLabel("Back") } }
             }
             .alert(title, isPresented: $asking) {
                 Button("Leave", role: .destructive) { dismiss() }

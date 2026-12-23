@@ -6,10 +6,20 @@ struct AskHistory: View {
     @Environment(\.dismiss) private var dismiss
     @State private var onlyThis = false
     @State private var deletingAll = false
+    @State private var deleting: SavedChat?
+    /// A chat to open, once the user has agreed to leave the one that is open.
+    @State private var opening: SavedChat?
+
+    private func open(_ chat: SavedChat) {
+        dismiss()
+        model.openSaved(chat)
+    }
 
     var body: some View {
         let about = model.aboutThis
         let chats = onlyThis ? about : model.history
+        // The open one stays.
+        let old = chats.filter { $0.dir != model.chat }
         NavigationStack {
             List {
                 if !about.isEmpty && about.count < model.history.count {
@@ -23,8 +33,7 @@ struct AskHistory: View {
                 }
                 ForEach(chats) { chat in
                     Button {
-                        dismiss()
-                        model.openSaved(chat)
+                        if chat.dir != model.chat && model.whyStay != nil { opening = chat } else { open(chat) }
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack {
@@ -38,23 +47,61 @@ struct AskHistory: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .swipeActions { if chat.dir != model.chat { Button(role: .destructive) { model.delete([chat]) } label: { Label("Delete", systemImage: "trash") } } }
+                    .swipeActions { if chat.dir != model.chat { Button { deleting = chat } label: { Label("Delete", systemImage: "trash") }.tint(.red) } }
                 }
             }
             .overlay { if chats.isEmpty { EmptyStateView(symbol: "bubble.left.and.bubble.right", title: "No chats yet", message: "A chat is kept here once it has an answer.") } }
             .navigationTitle("Your chats")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Delete all", role: .destructive) { deletingAll = true }.disabled(chats.allSatisfy { $0.dir == model.chat }) }
+                ToolbarItem(placement: .cancellationAction) { Button("Delete all", role: .destructive) { deletingAll = true }.disabled(old.isEmpty) }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
-            .alert("Delete \(chats.count == 1 ? "this chat" : "these \(chats.count) chats")?", isPresented: $deletingAll) {
-                Button("Delete", role: .destructive) { model.delete(chats) }
+            .alert("Delete \(old.count == 1 ? "this chat" : "these \(old.count) chats")?", isPresented: $deletingAll) {
+                Button("Delete", role: .destructive) { model.delete(old) }
                 Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("The chats go, with their copies of your documents. The documents themselves stay in My files.")
-            }
+            } message: { Text(Self.gone) }
+            .alert("Delete “\(deleting?.title ?? "")”?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { chat in
+                Button("Delete", role: .destructive) { model.delete([chat]) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in Text(Self.gone) }
+            .alert("Leave the open chat?", isPresented: Binding(get: { opening != nil }, set: { if !$0 { opening = nil } }), presenting: opening) { chat in
+                Button("Leave", role: .destructive) { open(chat) }
+                Button("Stay", role: .cancel) {}
+            } message: { _ in Text(model.whyStay ?? "") }
         }
+    }
+
+    private static let gone = "The chat's copies of your documents go too. Your own files stay. This can't be undone."
+}
+
+/// The language to translate into: one to type, or a tap on one of the usual.
+struct AskLanguage: View {
+    var onPick: (AskRequest) -> Void
+    @State private var language = AskTask.phoneLanguage
+
+    private static let usual = ["English", "Hindi", "Urdu", "Arabic", "Kannada", "Spanish", "French", "German", "Russian", "Chinese"]
+
+    private func pick(_ language: String) {
+        let name = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        var request = AskTask.translate.request(language: name)
+        request.title += " into \(name)"
+        onPick(request)
+    }
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    TextField("Language", text: $language).submitLabel(.go).onSubmit { pick(language) }
+                    Button("Translate") { pick(language) }.font(.body.weight(.semibold)).buttonStyle(.borderless).disabled(language.isBlank)
+                }
+            }
+            Section { ForEach(Self.usual, id: \.self) { name in Button(name) { pick(name) }.foregroundStyle(.primary) } }
+        }
+        .navigationTitle("Translate into")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

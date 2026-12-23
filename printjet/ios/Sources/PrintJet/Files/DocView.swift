@@ -13,7 +13,7 @@ struct DocView: View {
 
     var body: some View {
         Group {
-            if let doc = library[id] { content(doc) } else { EmptyStateView(symbol: "doc", title: "This document is gone", message: "It was deleted or moved to the bin.") }
+            if let doc = library[id], !library.tree.isBinned(doc) { content(doc) } else { EmptyStateView(symbol: "doc", title: "This document is gone", message: "It was deleted or moved to the bin.") }
         }
         .background(Color.page)
         .toolbar(.hidden, for: .tabBar)
@@ -22,29 +22,35 @@ struct DocView: View {
     }
 
     private func content(_ doc: Doc) -> some View {
-        reader(doc)
-            .navigationTitle(doc.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    DocPrintButton(doc: doc)
-                    ShareLink(item: library.file(of: doc)).labelStyle(.iconOnly)
-                    Menu {
-                        Button { library.star(doc) } label: { Label(doc.starred ? "Unstar" : "Star", systemImage: doc.starred ? "star.slash" : "star") }
-                        Button { asking = .rename(doc) } label: { Label("Rename", systemImage: "pencil") }
-                        Button { asking = .move([doc], copy: false) } label: { Label("Move", systemImage: "folder") }
-                        Button { asking = .move([doc], copy: true) } label: { Label("Copy", systemImage: "doc.on.doc") }
-                        Divider()
-                        Text(facts(doc))
-                        Divider()
-                        Button(role: .destructive) { library.delete([doc]); dismiss() } label: { Label("Delete", systemImage: "trash") }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                    }
-                    .accessibilityLabel("More")
-                }
+        // The bar has a place of its own: over a white page it can't be read when the iPhone is dark.
+        VStack(spacing: 0) {
+            reader(doc)
+            if !Tool.on([doc.kind]).isEmpty {
+                Divider()
+                tools(doc)
             }
-            .bottomBarIf(!Tool.on([doc.kind]).isEmpty) { tools(doc) }
+        }
+        .navigationTitle(doc.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                DocPrintButton(doc: doc)
+                ShareLink(item: library.file(of: doc)).labelStyle(.iconOnly)
+                Menu {
+                    Button { library.star(doc) } label: { Label(doc.starred ? "Unstar" : "Star", systemImage: doc.starred ? "star.slash" : "star") }
+                    Button { asking = .rename(doc) } label: { Label("Rename", systemImage: "pencil") }
+                    Button { asking = .move([doc], copy: false) } label: { Label("Move", systemImage: "folder") }
+                    Button { asking = .move([doc], copy: true) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                    Divider()
+                    Text(facts(doc))
+                    Divider()
+                    Button(role: .destructive) { library.delete([doc]); dismiss() } label: { Label("Delete", systemImage: "trash") }
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .accessibilityLabel("More")
+            }
+        }
     }
 
     /// "PDF · 3 pages, 1.2 MB, 22 Dec 2026".
@@ -60,6 +66,8 @@ struct DocView: View {
         switch doc.kind {
         case .pdf:
             PDFReader(file: file, page: $page).id(version).ignoresSafeArea(edges: .bottom)
+                // The new file is shown from its first page.
+                .onChange(of: version) { page = 0 }
                 .overlay(alignment: .top) {
                     if doc.pages > 1 {
                         Text("\(page + 1) of \(doc.pages)").font(.footnote.weight(.semibold)).monospacedDigit()
@@ -94,7 +102,7 @@ struct PDFReader: UIViewRepresentable {
     @Binding var page: Int
 
     func makeUIView(context: Context) -> PDFView {
-        let view = PDFView()
+        let view = TopPDFView()
         view.displayMode = .singlePageContinuous
         view.autoScales = true
         view.backgroundColor = .clear
@@ -121,6 +129,24 @@ struct PDFReader: UIViewRepresentable {
             guard let view = note.object as? PDFView, let now = view.currentPage, let i = view.document?.index(for: now) else { return }
             // Not while the view is being laid out.
             Task { @MainActor in if self.parent.page != i { self.parent.page = i } }
+        }
+    }
+}
+
+/// PDFKit chooses the place to show before it knows how large the view is: the first page then begins
+/// somewhere in its middle. As long as it is the first page that shows, a new size begins at its top.
+private final class TopPDFView: PDFView {
+    private var size = CGSize.zero
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.size != size, bounds.width > 0, let document, document.pageCount > 0 else { return }
+        size = bounds.size
+        guard currentPage == nil || currentPage == document.page(at: 0) else { return }
+        // After PDFKit has laid out its pages.
+        Task { @MainActor [weak self] in
+            guard let self, let scroll = self.subviews.lazy.compactMap({ $0 as? UIScrollView }).first else { return }
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top), animated: false)
         }
     }
 }

@@ -49,7 +49,11 @@ final class PrintDocument {
         guard doc.pageCount > 0 else { return nil }
         let pages = (0..<doc.pageCount).compactMap { i -> Page? in
             guard let page = doc.page(at: i), let ref = page.pageRef else { return nil }
-            return .pdf(ref, marks: page.annotations.filter(prints))
+            let marks = page.annotations.filter(prints)
+            // PDFKit turns a mark by its page's rotation when it draws it, and drawPage has turned
+            // the page already. Only this copy of the document changes; the file and [ref] don't.
+            if !marks.isEmpty { page.rotation = 0 }
+            return .pdf(ref, marks: marks)
         }
         return pages.isEmpty ? nil : PrintDocument(title: title, pages: pages, owners: [doc])
     }
@@ -80,11 +84,22 @@ final class PrintDocument {
         guard let copy = PhotoFiles.copy(url) else { return nil }
         let title = url.deletingPathExtension().lastPathComponent
         if url.pathExtension.lowercased() == "pdf" || Self.startsWithPDF(copy) {
-            guard let doc = PDFDocument(url: copy) else { return nil }
+            // The pages of a locked one would come out empty.
+            guard let doc = PDFDocument(url: copy), !doc.isLocked else {
+                try? FileManager.default.removeItem(at: copy)
+                return nil
+            }
             return pdf(doc, title: title)
         }
         guard let photo = PhotoSource(file: copy, ownsFile: true) else { return nil }
         return PrintDocument(title: title, pages: [.image(photo)], owners: [])
+    }
+
+    /// Whether it is a PDF that opens only with a password.
+    static func isLocked(_ url: URL) -> Bool {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return PDFDocument(url: url)?.isLocked == true
     }
 
     private static func startsWithPDF(_ url: URL) -> Bool {
