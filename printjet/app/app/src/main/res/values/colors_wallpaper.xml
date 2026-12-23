@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Widgets with Settings → Appearance → Wallpaper colours (widget/WidgetAccent.kt). The launcher
+     resolves these, so they follow the wallpaper and the phone's dark theme. Before Android 12
+     they are never used; PrintJet's blue keeps the names valid there. -->
+<resources>
+    <color name="widget_wallpaper_primary">#1F5EDC</color>
+    <color name="widget_wallpaper_primary_container">#DCE6FF</color>
+    <color name="widget_wallpaper_on_primary_container">#00184F</color>
+</resources>

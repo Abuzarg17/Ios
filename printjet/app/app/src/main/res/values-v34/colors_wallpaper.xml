@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 14+: the system's own colour roles, which Material 3's dynamic schemes use there. -->
+<resources>
+    <color name="widget_wallpaper_primary">@android:color/system_primary_light</color>
+    <color name="widget_wallpaper_primary_container">@android:color/system_primary_container_light</color>
+    <color name="widget_wallpaper_on_primary_container">@android:color/system_on_primary_container_light</color>
+</resources>

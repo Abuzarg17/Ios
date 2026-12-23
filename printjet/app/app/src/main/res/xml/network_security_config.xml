@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- IPP to a printer on port 631 is plain HTTP by design. PrintJet has no ad,
+     analytics or cloud endpoints, so the only cleartext traffic is to local printers.
+     Ask AI, in builds that have it, uses HTTPS. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

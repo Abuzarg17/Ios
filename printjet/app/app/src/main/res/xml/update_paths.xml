@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="updates" path="updates/" />
+    <!-- Scans and web pages handed to other apps with Share. -->
+    <cache-path name="shared" path="shared/" />
+    <!-- The photo the camera app is taking for a tool (ui/Pictures.kt). -->
+    <cache-path name="pictures" path="pictures/" />
+    <!-- Copies of files from My files for the app that asked for one (imports/PickActivity.kt). -->
+    <cache-path name="picked" path="picked/" />
+</paths>

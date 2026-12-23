@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- /eSCL/ScannerStatus after a finished job, with the feeder empty. Each job repeats pwg:JobState. -->
+<scan:ScannerStatus xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03" xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm">
+	<pwg:Version>2.63</pwg:Version>
+	<pwg:State>Idle</pwg:State>
+	<scan:Jobs>
+		<scan:JobInfo>
+			<pwg:JobUri>/eSCL/ScanJobs/5e0b1c76-3b0c-1f08-a1b2-a0481c1a2b3c</pwg:JobUri>
+			<pwg:JobUuid>5e0b1c76-3b0c-1f08-a1b2-a0481c1a2b3c</pwg:JobUuid>
+			<scan:Age>12</scan:Age>
+			<pwg:ImagesCompleted>1</pwg:ImagesCompleted>
+			<pwg:ImagesToTransfer>0</pwg:ImagesToTransfer>
+			<pwg:JobState>Completed</pwg:JobState>
+			<pwg:JobStateReasons>
+				<pwg:JobStateReason>JobCompletedSuccessfully</pwg:JobStateReason>
+			</pwg:JobStateReasons>
+		</scan:JobInfo>
+	</scan:Jobs>
+	<scan:AdfState>ScannerAdfEmpty</scan:AdfState>
+</scan:ScannerStatus>

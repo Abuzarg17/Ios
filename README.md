@@ -1,5 +1,8 @@
-# PrintJet for iPhone: build mirror
+# PrintJet: build mirror
 
-Public copy of the iPhone app (`printjet/ios`) and its two GitHub Actions workflows, so that GitHub's Macs
-build it and take the simulator screenshots here. Each push builds; screenshots are taken when the commit
-message contains `[screens]`. The unsigned `.ipa` is an artifact of each run.
+Public copy of PrintJet for iPhone (`printjet/ios`) and Android (`printjet/app`), so that GitHub's machines can
+build and test them.
+
+- **iOS build:** every push that changes the iPhone app. The unsigned `.ipa` is an artifact of the run.
+- **iOS screenshots:** when the commit message contains `[screens]`.
+- **Android:** every push that changes the Android app: a build and the whole test suite.

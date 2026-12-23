@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_wallpaper_primary">@android:color/system_accent1_200</color>
+    <color name="widget_wallpaper_primary_container">@android:color/system_accent1_700</color>
+    <color name="widget_wallpaper_on_primary_container">@android:color/system_accent1_100</color>
+</resources>

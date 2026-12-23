@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Direct share: the chosen printer appears in the share menu's top row (Android 10+). -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <share-target android:targetClass="app.printjet.MainActivity">
+        <data android:mimeType="image/*" />
+        <data android:mimeType="application/pdf" />
+        <data android:mimeType="text/plain" />
+        <category android:name="app.printjet.category.PRINTER" />
+    </share-target>
+</shortcuts>

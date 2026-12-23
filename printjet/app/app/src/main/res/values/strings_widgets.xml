@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Home Screen widgets and Quick Settings tiles (kept apart from strings.xml for easy merges). -->
+<resources>
+    <string name="widget_status_label">Printer status</string>
+    <string name="widget_status_description">Your printer\'s state and ink levels</string>
+    <string name="widget_actions_label">Print shortcuts</string>
+    <string name="widget_actions_description">Printer status with Photos, Docs, Test page and Scan</string>
+    <string name="tile_test_page">Print test page</string>
+    <string name="tile_photos">Print photos</string>
+</resources>

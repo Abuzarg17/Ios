@@ -1,0 +1,241 @@
+package app.printjet.lock
+
+import android.app.Application
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import app.printjet.files.Doc
+import app.printjet.files.FilesModel
+import app.printjet.files.ItemLock
+import app.printjet.files.Library
+import java.io.File
+import java.time.Duration
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/** How PINs are kept, when the app locks itself, what stays open, and the Safe's three folders. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class LocksTest {
+
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val app = ApplicationProvider.getApplicationContext<Application>()
+    private lateinit var library: Library
+    private lateinit var locks: Locks
+
+    private fun file(name: String) = File(folder.root, name).apply { writeText("text") }
+
+    @Before
+    fun setUp() {
+        library = Library(File(folder.root, "library"))
+        locks = Locks(File(folder.root, "locks.json"))
+    }
+
+    private suspend fun withAppPin() = Pins.keep("1234").let { kept -> locks.change { it.copy(app = kept) } }
+
+    @Test
+    fun aPinIsKeptAsASaltedSlowHash() = runBlocking {
+        val kept = Pins.keep("0412")
+        assertTrue(kept.substringBefore(':').toInt() >= 100_000)
+        assertFalse("not the PIN", "0412" in kept.substringAfter(':'))
+        assertNotEquals("a salt of its own", kept, Pins.keep("0412"))
+        assertTrue(Pins.matches("0412", kept))
+        assertFalse(Pins.matches("0413", kept))
+        assertFalse(Pins.matches("0412", null))
+        assertFalse(Pins.matches("0412", "damaged"))
+    }
+
+    @Test
+    fun theStateIsKeptAndAStartWithAnAppPinIsLocked() = runBlocking {
+        assertFalse(locks.isAppLocked)
+        assertTrue("on for the first PIN", locks.state.value.nextFingerprint)
+        withAppPin()
+        locks.change { it.copy(appFingerprint = true, safeVisible = false, nextFingerprint = false) }
+        assertFalse("nobody has to enter what they have just made", locks.isAppLocked)
+        val again = Locks(locks.file)
+        assertEquals(locks.state.value, again.state.value)
+        assertTrue(again.isAppLocked)
+        again.change { it.copy(app = null) }
+        assertFalse(again.isAppLocked)
+        assertFalse(Locks(locks.file).isAppLocked)
+    }
+
+    @Test
+    fun leavingLocksButPrintJetsOwnCameraDoesNot() = runBlocking {
+        fun leave(now: Long) { locks.onPause(); locks.onStop(now) }
+        fun back(now: Long) { locks.onStart(now); locks.onResume() }
+        leave(0); back(5)
+        assertFalse("no PIN, nothing to lock", locks.isAppLocked)
+        withAppPin()
+
+        leave(0)
+        assertTrue("locked before anybody can see it again", locks.isAppLocked)
+        back(1)
+        assertTrue(locks.isAppLocked)
+        locks.unlockApp()
+
+        locks.onOwnScreen(); leave(0); back(60_000)
+        assertFalse("back from the camera", locks.isAppLocked)
+        leave(70_000); back(70_001)
+        assertTrue("the next time it is an ordinary return", locks.isAppLocked)
+        locks.unlockApp()
+
+        locks.onOwnScreen(); leave(0); back(Locks.OWN_SCREEN_MS + 1)
+        assertTrue("away for too long", locks.isAppLocked)
+        locks.unlockApp()
+
+        // A share sheet that is closed again: PrintJet is paused, never stopped.
+        locks.onOwnScreen(); locks.onPause(); locks.onResume()
+        leave(0)
+        assertTrue(locks.isAppLocked)
+        locks.unlockApp()
+
+        // A permission question whose answer opens the camera, before PrintJet has resumed.
+        locks.onOwnScreen(); locks.onPause(); locks.onOwnScreen(); locks.onResume()
+        leave(0); back(1000)
+        assertFalse(locks.isAppLocked)
+    }
+
+    private fun keepOpen(docs: List<Doc>, folder: String?) {
+        locks.use("window", library.tree, docs, folder)
+        locks.forgetUnused()
+    }
+
+    @Test
+    fun whatAnotherWindowUsesStaysOpenToo() = runBlocking {
+        val a = library.add(file("a.txt")) { it.copy(lock = ItemLock("a", false)) }
+        val b = library.add(file("b.txt")) { it.copy(lock = ItemLock("b", false)) }
+        // A tool works on a; then a second window opens b.
+        locks.opened(listOf("a"))
+        locks.useAll("first")
+        locks.opened(listOf("b"), Library.SAFE)
+        locks.use("second", library.tree, listOf(b), FilesModel.binOf(Library.SAFE))
+        locks.forgetUnused()
+        assertEquals("the bin of the Safe is the Safe", Locks.Open(setOf("a", "b"), Library.SAFE), locks.open.value)
+        locks.use("second", library.tree, emptyList(), FilesModel.binOf(null))
+        locks.forgetUnused()
+        assertEquals("the first one's tool still works", Locks.Open(setOf("a")), locks.open.value)
+        locks.close("first")
+        locks.forgetUnused()
+        assertEquals(Locks.Open(), locks.open.value)
+        assertEquals("a", a.lock!!.pin)
+    }
+
+    @Test
+    fun whatAClosedWindowUsedIsForgottenAfterAMoment() {
+        fun wait(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+        locks.opened(listOf("a"), Library.SAFE)
+        locks.useAll("list")
+        locks.close("list")
+        wait(500)
+        assertEquals("the tool that gets it is about to start", Locks.Open(setOf("a"), Library.SAFE), locks.open.value)
+        wait(1000)
+        assertEquals(Locks.Open(), locks.open.value)
+    }
+
+    @Test
+    fun whatIsInUseStaysOpenAndTheRestIsForgotten() = runBlocking {
+        val room = library.addFolder("Private") { it.copy(lock = ItemLock("folder", false)) }
+        val doc = library.add(file("a.txt"), folder = room.id) { it.copy(lock = ItemLock("doc", false)) }
+        val safe = library.add(file("b.txt"), folder = Library.SAFE)
+        locks.opened(listOf("folder", "doc", "other"), Library.SAFE)
+        keepOpen(listOf(doc), null)
+        assertEquals(Locks.Open(setOf("folder", "doc")), locks.open.value)
+        locks.opened(safe = Library.SAFE)
+        keepOpen(listOf(room), room.id)
+        assertEquals(Locks.Open(setOf("folder")), locks.open.value)
+        locks.opened(safe = Library.SAFE)
+        keepOpen(listOf(safe), null)
+        assertEquals("a document of the Safe is open", Library.SAFE, locks.open.value.safe)
+        keepOpen(emptyList(), Library.SAFE)
+        assertEquals("the Safe itself is open", Library.SAFE, locks.open.value.safe)
+        keepOpen(emptyList(), null)
+        assertEquals(Locks.Open(), locks.open.value)
+    }
+
+    @Test
+    fun removingAllPinsEmptiesBothSafesIntoOrdinaryFoldersAndKeepsTheAppPin() = runBlocking {
+        withAppPin()
+        val (real, decoy) = Pins.keep("1111") to Pins.keep("2222")
+        locks.change { it.copy(safe = real, decoy = decoy) }
+        assertEquals(SafePin.REAL, locks.safePin("1111"))
+        assertEquals(SafePin.FALSE, locks.safePin("2222"))
+        assertNull(locks.safePin("3333"))
+        val secret = library.add(file("secret.txt"), folder = Library.SAFE) { it.copy(lock = ItemLock("x", false)) }
+        val binned = library.add(file("binned.txt"), folder = Library.SAFE)
+        library.bin(listOf(binned.id))
+        val shown = library.add(file("shown.txt"), folder = Library.DECOY)
+        val third = library.add(file("third.txt"), folder = Library.DECOY_OF_DECOY)
+        val room = library.addFolder("Private") { it.copy(lock = ItemLock("y", true)) }
+
+        locks.removeAll(library)
+        val tree = library.tree
+        assertTrue(library.docs.value.all { it.lock == null })
+        assertEquals("Safe", tree[tree[secret.id]!!.folder]!!.name)
+        assertEquals("Safe (1)", tree[tree[shown.id]!!.folder]!!.name)
+        assertEquals("Safe (2)", tree[tree[third.id]!!.folder]!!.name)
+        assertEquals("still in the bin", listOf(binned.id), tree.bin.map { it.id })
+        assertEquals("and back from there it isn't in a Safe", tree[secret.id]!!.folder, tree[binned.id]!!.folder)
+        assertEquals(null, tree[room.id]!!.folder)
+        assertEquals(listOf(null, null), locks.state.value.let { listOf(it.safe, it.decoy) })
+        assertTrue("the app PIN stays", Pins.matches("1234", locks.state.value.app))
+    }
+
+    @Test
+    fun turningTheFalsePinOffMovesOnlyItsFiles() = runBlocking {
+        val (real, decoy) = Pins.keep("1111") to Pins.keep("2222")
+        locks.change { it.copy(safe = real, decoy = decoy, spare = decoy) }
+        val third = library.add(file("third.txt"), folder = Library.DECOY_OF_DECOY)
+        locks.removeFalsePin(library, SafePin.FALSE)
+        assertEquals("Safe", library.tree[library.tree[third.id]!!.folder]!!.name)
+        assertNull(locks.state.value.spare)
+        assertEquals("only the false one's own", SafePin.FALSE, locks.safePin("2222"))
+        locks.change { it.copy(spare = decoy) }
+        val fourth = library.add(file("fourth.txt"), folder = Library.DECOY_OF_DECOY)
+        val secret = library.add(file("secret.txt"), folder = Library.SAFE)
+        val shown = library.add(file("shown.txt"), folder = Library.DECOY)
+        locks.removeFalsePin(library, SafePin.REAL)
+        assertFalse("nothing is lost", library.tree.isInSafe(library.tree[fourth.id]!!))
+        assertEquals(Library.SAFE, library.tree[secret.id]!!.folder)
+        assertEquals("Safe (1)", library.tree[library.tree[shown.id]!!.folder]!!.name)
+        assertNull(locks.safePin("2222"))
+        assertEquals(SafePin.REAL, locks.safePin("1111"))
+    }
+
+    @Test
+    fun theThirdSafeIsOneLikeTheOthers() = runBlocking {
+        val hidden = library.add(file("third.txt"), folder = Library.DECOY_OF_DECOY)
+        assertTrue(library.tree.isInSafe(hidden))
+        assertTrue(library.tree.isPrivate(hidden))
+        assertEquals("after a new start", Library.DECOY_OF_DECOY, Library(File(folder.root, "library")).tree[hidden.id]!!.folder)
+        library.bin(listOf(hidden.id))
+        library.restore(listOf(hidden.id))
+        assertEquals("back from the bin", Library.DECOY_OF_DECOY, library.tree[hidden.id]!!.folder)
+    }
+
+    @Test
+    fun namesOfLockedDocumentsDoNotShowOutside() = runBlocking {
+        val room = library.addFolder("Private") { it.copy(lock = ItemLock("x", false)) }
+        library.add(file("Contract.txt"), folder = room.id)
+        library.add(file("Will.txt"), folder = Library.SAFE)
+        library.add(file("Bill.txt"))
+        library.add(file("CV.txt")) { it.copy(lock = ItemLock("y", false)) }
+        library.add(file("Third.txt"), folder = Library.DECOY_OF_DECOY)
+        val tree = library.tree
+        for (t in listOf("Contract", "Contract (signed)", "contract.pdf", "Will", "Third", "CV page 3", "CV, page 12", "CV, pages 2-4", "CV, 3 pages", "CV pages 1-3", "CV 3 pages", "CV (merged) (1).pdf")) assertEquals(t, "Locked document", tree.publicTitle(t))
+        for (t in listOf("Bill", "Contractor", "Willow", "3 photos", "CV Anna", "CV Anna.pdf", "CV, Anna")) assertEquals(t, tree.publicTitle(t))
+    }
+}

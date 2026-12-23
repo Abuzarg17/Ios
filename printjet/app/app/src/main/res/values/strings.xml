@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PrintJet</string>
+    <string name="share_label">Print with PrintJet</string>
+    <!-- The other entries in the menus of other apps. -->
+    <string name="open_label">Open with PrintJet</string>
+    <string name="share_save">Save in PrintJet</string>
+    <string name="share_sign">Sign</string>
+    <string name="share_text">Get text</string>
+    <string name="share_edit">Edit</string>
+    <string name="share_edit_pdf">Edit PDF</string>
+    <string name="share_convert">Convert</string>
+    <string name="share_ask">Ask AI</string>
+</resources>
