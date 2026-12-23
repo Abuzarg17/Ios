@@ -94,6 +94,14 @@ class LittleTextTest {
         }
     }
 
+    /** The printed line can be longer than what the scan says. */
+    @Test
+    fun aShortNoteUnderALongLineIsRead() {
+        val line = "Case 3:26-cv-00815 Document 47 Filed 03/14/2026 Page 2 of 9 PageID 1204"
+        found = listOf(line, "Received with thanks, Ann")
+        assertEquals(listOf(found!!.joinToString("\n")), read(scan(file(), line)))
+    }
+
     @Test
     fun alsoInAFormOrInStrips() {
         val inForm = page(file(), LINE) { d, page, c -> picture(d).let { p -> c.drawForm(form(d, page) { it.drawImage(p, 0f, 0f, 595f, 842f) }) } }
@@ -103,7 +111,7 @@ class LittleTextTest {
 
     @Test
     fun aTitlePageWithAPhotoKeepsItsOwnWords() {
-        found = listOf("Annua1 Rep0rt", "of the Garden C1ub", "2026", "EXIT")
+        found = listOf("Annua1 Rep0rt", "of the Garden C1ub", "EXIT")
         assertEquals(listOf(TITLE), read(scan(file(), TITLE)))
         found = emptyList()
         assertEquals(listOf(TITLE), read(scan(file(), TITLE)))

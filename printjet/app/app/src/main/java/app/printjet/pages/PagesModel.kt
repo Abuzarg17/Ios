@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import app.printjet.files.Doc
 import app.printjet.files.FilePrefs
 import app.printjet.files.Library
+import app.printjet.files.Losses
 import app.printjet.files.NewDoc
 import app.printjet.pdftools.LockedPdfException
 import app.printjet.pdftools.PdfFile
@@ -47,8 +48,8 @@ sealed interface Place {
 /** What was just done, with a way back or a way to do more of it. It goes by itself, unless it [stays] until something else is done. */
 class Notice(val text: String, val action: String = "Undo", val stays: Boolean = false, val run: () -> Unit)
 
-/** The document [name] would lose its password or its owner's limits; [goOn] does it all the same. */
-class Unprotects(val name: String, val goOn: () -> Unit)
+/** The document [name] (null: none) would lose its password or its owner's limits, and there is what else is [lost], a sentence for each; [goOn] does it all the same. */
+class Unprotects(val name: String?, val lost: List<String>, val goOn: () -> Unit)
 
 /** Where chosen pages go: to the end of a document of My files, or into a new one in a folder (null: the top). */
 sealed interface PageTarget {
@@ -114,7 +115,7 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
     var first = 0
         private set
 
-    /** Asked before a document loses its protection. */
+    /** Asked before a document loses its protection, or something else for good. */
     private val _unprotects = MutableStateFlow<Unprotects?>(null)
     val unprotects: StateFlow<Unprotects?> = _unprotects
 
@@ -187,6 +188,7 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
         editMade = null
         _unprotects.value = null
         scanWas = null
+        rewritten = false
         frames.value = emptyMap()
         viewModelScope.launch { pictures.forget() }
     }
@@ -584,7 +586,7 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
      * Copies or moves pages. They get the numbers, footer and watermark of the document they come
      * to. Moving is finished at once: a document of My files that they leave is written without
      * them, but for other changes that aren't saved yet; without pages it goes, and [left] is
-     * called. [sure]: a document may lose its protection.
+     * called. [sure]: the documents may lose what was asked about.
      */
     fun send(ids: Set<Long>, to: PageTarget, move: Boolean, sure: Boolean = false, left: () -> Unit) {
         val own = own()
@@ -598,9 +600,15 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
             val edit = checkNotNull(_edit.value)
             val sent = edit.only(ids)
             val rest = _saved.value?.without(ids)
-            if (!sure) unprotected(to, own?.takeIf { move && rest != _saved.value && rest?.pages?.isNotEmpty() == true })?.let { name ->
-                withContext(Dispatchers.Main) { _unprotects.value = Unprotects(name) { send(ids, to, move, sure = true, left) } }
-                return@work
+            if (!sure) {
+                val leaves = own?.takeIf { move && rest != _saved.value && rest?.pages?.isNotEmpty() == true }
+                val name = unprotected(to, leaves)
+                val target = (to as? PageTarget.Document)?.doc
+                val lost = target?.let { Losses.of(library, it, PdfTools.isSigned(library.fileOf(it))) }.orEmpty() + leaves?.let { losses(it) }.orEmpty()
+                if (name != null || lost.isNotEmpty()) {
+                    withContext(Dispatchers.Main) { _unprotects.value = Unprotects(name, lost) { send(ids, to, move, sure = true, left) } }
+                    return@work
+                }
             }
             val out = File(File(dir, "out").also { it.mkdirs() }, "${nameFor(ids)}.pdf")
             made += out
@@ -636,7 +644,7 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
                 }
                 return@work
             }
-            if (own != null && rest != null) {
+            if (own != null && rest != null) after("${pages(ids.size)} copied to “$name”, but ${if (ids.size == 1) "it" else "they"} couldn't be removed here. The phone may be full.") {
                 if (rest.pages.isEmpty()) remove(own)
                 else if (rest != _saved.value) save(own, rest)
             }
@@ -655,12 +663,29 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
         }
     }
 
+    /** The second half of moving pages. If it fails they are in both places: then [said] tells so, and no tick invites to do it all again. */
+    private suspend fun after(said: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: Throwable) {
+            currentCoroutineContext().ensureActive()
+            withContext(Dispatchers.Main) { chooseAll(false) }
+            throw IllegalStateException(said, e)
+        }
+    }
+
     /** The document whose password or limits writing it anew takes away: the one that gets the pages, or [from], which loses some. */
     private fun unprotected(to: PageTarget, from: Doc?): String? = when {
         to is PageTarget.Document && PageFile.isRestricted(library.fileOf(to.doc)) -> to.doc.name
         from != null && lock().let { if (it == null) PageFile.isRestricted(library.fileOf(from)) else PdfTools.passwordProblem(it, it) != null } -> from.name
         else -> null
     }
+
+    /** What the document open here, [doc] in My files, loses when it is written anew. */
+    fun losses(doc: Doc): List<String> = Losses.of(library, doc, files.value.firstOrNull()?.traits?.signed == true && !rewritten)
+
+    /** It was written since it was opened: then its signature is gone already. */
+    private var rewritten = false
 
     /** The password that was typed for the document. */
     private fun lock(): String? = files.value.firstOrNull()?.password
@@ -680,6 +705,7 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
             val out = if (password != null) locked else plain
             if (doc.scanned && scanWas == null) scanWas = File(dir, "scan").also { File(library.side(doc), Library.SCAN).copyRecursively(it, overwrite = true) }
             checkNotNull(library.replace(doc.id, out, sideFor(edit), order(edit))) { "This document is gone." }
+            rewritten = true
         } finally {
             plain.delete()
             locked.delete()
@@ -710,7 +736,7 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
             if (groups.size == 1) part(edit, groups[0], out[0]) else PageFile.parts(getApplication(), edit, groups, out) { here.ensureActive() }
             library.addAll(out.mapIndexed { i, f -> NewDoc(f, nameFor(groups[i]), take = true) }, own?.folder, sources())
                 .forEachIndexed { i, d -> follow(edit.only(groups[i]), d) }
-            if (remove && own != null) remove(own)
+            if (remove && own != null) after("${if (out.size == 1) "The new document is" else "The new documents are"} in My files, but “${own.name}” couldn't be deleted. The phone may be full.") { remove(own) }
             withContext(Dispatchers.Main) {
                 chooseAll(false)
                 then(groups.size)

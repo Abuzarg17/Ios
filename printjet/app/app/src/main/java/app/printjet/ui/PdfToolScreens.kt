@@ -216,7 +216,7 @@ fun PdfToolScreen(task: PdfTask, model: PdfToolsModel, host: ToolHost) {
         // Some of its pages can't take a document's place: the others would be lost.
         canReplace = task != PdfTask.SPLIT,
         // Protect says it of a scan in a line of its own.
-        lost = { f, doc -> PdfTraits.lost(signed = f.any { it.traits.signed }, scanned = task != PdfTask.PROTECT && doc.scanned) },
+        asksForScan = task != PdfTask.PROTECT,
         problem = { d -> "Only one page".takeIf { task == PdfTask.SPLIT && d.pages == 1 } },
         before = { mine, go -> if (everyPage) asking = mine to go else go() },
         onKept = { model.follow(task, it); originals.onKept(it) },

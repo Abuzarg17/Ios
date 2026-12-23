@@ -387,10 +387,10 @@ private fun Result(model: TranslateModel, host: ToolHost, back: () -> Unit) {
     val name = { f: Format -> listOf("$title.${f.extension}") }
     // A new translation goes beside its document and never in its place; one opened again can be replaced.
     val from = if (model.reopened) model.from else model.origin
-    val output = rememberOutput(host, model::say, { name(model.format) }, from, side = { model.side }, canReplace = model.reopened, onKept = { model.keepRest(it.single()) }, onSaved = model::saved) { listOf(model.write(model.format)) }
+    val output = rememberOutput(host, model::say, { name(model.format) }, from, side = { model.side }, canReplace = model.replaceable, onKept = { model.keepRest(it.single()) }, onSaved = model::saved) { listOf(model.write(model.format)) }
     // The saved file keeps its type, whatever a new one would be.
     val own = model.savedAs ?: model.format
-    val current = rememberOutput(host, model::say, { name(own) }, from, side = { model.side }, canReplace = model.reopened, onSaved = model::saved) { listOf(model.write(own, unread = true)) }
+    val current = rememberOutput(host, model::say, { name(own) }, from, side = { model.side }, canReplace = model.replaceable, onSaved = model::replaced) { listOf(model.write(own, unread = true)) }
     val printer = rememberOutput(host, model::say, { name(Format.PDF) }, from, canReplace = false, secret = model.secret) { listOf(model.write(Format.PDF)) }
 
     ToolScaffold("Translate", back, model.opening, actions = {

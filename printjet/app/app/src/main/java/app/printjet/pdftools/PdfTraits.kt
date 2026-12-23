@@ -21,11 +21,12 @@ data class PdfTraits(
     companion object {
         const val SIGNED = "This PDF is digitally signed. That can't hold for a changed copy, so the copy has no digital signature."
 
-        /** What goes when a changed file takes the place of its document: its signature, its attached [files], and what makes it a scan. Null if nothing does. */
-        fun lost(signed: Boolean, files: Boolean = false, scanned: Boolean = false): String? = listOfNotNull(
+        /** What goes when a changed file takes the place of its document: its signature, its attached [files], what makes it a scan, and that what was added in Edit PDF can be changed. Null if nothing does. */
+        fun lost(signed: Boolean, files: Boolean = false, scanned: Boolean = false, edited: Boolean = false): String? = listOfNotNull(
             "Its digital signature is lost.".takeIf { signed },
             "The files attached to it are left out.".takeIf { files },
-            "The pages of this scan can't be cropped, turned or filtered again after that.".takeIf { scanned }
+            "The pages of this scan can't be cropped, turned or filtered again after that.".takeIf { scanned },
+            "What was added with Edit PDF can't be changed any more.".takeIf { edited }
         ).takeIf { it.isNotEmpty() }?.joinToString(" ", postfix = " Save as a new file to keep both.")
 
         /** Blocking. What can't be read isn't told. */

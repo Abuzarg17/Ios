@@ -10,6 +10,7 @@ import android.text.Layout
 import android.text.TextPaint
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import app.printjet.pdftools.DrawingState
 import app.printjet.pdftools.PdfPictures
 import app.printjet.pdftools.PdfStamp
 import app.printjet.pdftools.dropSignatures
@@ -154,7 +155,7 @@ class MarkupWriter(private val context: Context, private val art: Art) {
                     val shown = page.shownSize()
                     val size = sizes.getValue(n)
                     Redaction.drawAnnotations(doc, page, own.map { i -> i.bounds.let { b -> Rect(b.left * shown.width / size.width, b.top * shown.height / size.height, b.right * shown.width / size.width, b.bottom * shown.height / size.height) } })
-                    PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { c ->
+                    DrawingState.append(doc, page) { c ->
                         c.transform(page.fromShown())
                         c.transform(Matrix(shown.width / size.width, 0f, 0f, shown.height / size.height, 0f, 0f))
                         for (item in own) {

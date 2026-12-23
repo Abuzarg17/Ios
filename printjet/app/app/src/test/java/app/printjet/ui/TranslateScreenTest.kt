@@ -550,6 +550,35 @@ class TranslateScreenTest {
     }
 
     @Test
+    fun aSavedOneIsReplacedAgainButNotOnceAnotherToolChangedIt() {
+        start(library.uriOf(kept("Letter", "Hello")))
+        click("Deutsch")
+        click("Translate")
+        rule.until { model.work == null }
+        click("Save")
+        click("In My files")
+        rule.until { shown != null }
+        val doc = library.tree[shown]!!
+        rule.runOnIdle { model.forget(); model.openSaved(doc) }
+        rule.until { model.language != null && !model.opening }
+        var text = "German: Hello"
+        for (new in listOf("Guten Tag", "Hallo")) {
+            rule.onNodeWithText(text).performTextReplacement(new)
+            text = new
+            shown = null
+            click("Save")
+            click("Replace “Letter German”")
+            rule.until { shown != null }
+        }
+        rule.onNodeWithText(text).performTextReplacement("Servus")
+        runBlocking { library.replace(doc.id, library.fileOf(doc).copyTo(File(app.cacheDir, "signed.pdf"), true)) }
+        click("Save")
+        rule.onNodeWithText("Replace “Letter German”").assertDoesNotExist()
+        rule.onNodeWithText("In My files").performClick()
+        rule.until { library.docs.value.size == 3 }
+    }
+
+    @Test
     fun aHalfDoneTranslationIntoAnotherLanguageIsNotDroppedUnasked() {
         start(library.uriOf(kept("Long", List(40) { "Paragraph $it. " + "word ".repeat(70).trim() }.joinToString("\n\n"))))
         rule.runOnIdle { model.translate(Languages.of("de")!!) }

@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.util.Log
 import app.printjet.docscan.OcrScript
 import app.printjet.files.Kind
+import app.printjet.markup.Font
 import app.printjet.pdftools.LockedPdfException
 import app.printjet.pdftools.PdfPages
 import app.printjet.pdftools.PdfPictures
@@ -240,7 +241,7 @@ internal class PageReader(private val context: Context, private val files: List<
 
         private fun add(letters: List<TextPosition>) {
             val first = letters.first()
-            val text = PageLayout.word(letters.map { it.unicode.trim() }).filter { it >= ' ' }
+            val text = PageLayout.word(letters.map { asRead(it).trim() }).filter { it >= ' ' }
             val size = abs(first.yScale).takeIf { it > 0f } ?: first.heightDir
             if (text.isBlank() || size <= 0f) return
             if (first.font.name == TEXT_LAYER) layer = true
@@ -250,8 +251,7 @@ internal class PageReader(private val context: Context, private val files: List<
         }
 
         private fun isBold(font: PDFont): Boolean = runCatching {
-            val name = font.name.orEmpty().lowercase()
-            listOf("bold", "black", "heavy").any { it in name } || font.fontDescriptor?.let { it.isForceBold || it.fontWeight >= 600 } == true
+            Font.isBold(font.name.orEmpty()) || font.fontDescriptor?.let { it.isForceBold || it.fontWeight >= 600 } == true
         }.getOrDefault(false)
     }
 

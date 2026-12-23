@@ -89,7 +89,8 @@ object PageLayout {
         while (from < rows.size) {
             if (rows[from].size < 2) { from++; continue }
             var to = from + 1
-            while (to < rows.size && near(rows[to - 1], rows[to]) && columns(rows.subList(from, to + 1)) != null) to++
+            val columns = Columns().also { it.add(rows[from]) }
+            while (to < rows.size && near(rows[to - 1], rows[to]) && columns.add(rows[to])) to++
             // It ends with a row that has columns, or with the rest of a cell.
             while (rows[to - 1].size < 2 && !goesOn(rows[to - 2], rows[to - 1])) to--
             val found = columns(rows.subList(from, to))?.let { Found(rows.subList(from, to).toList(), it) }
@@ -108,11 +109,36 @@ object PageLayout {
         return before.any { abs(it.left - p.left) < high && p.top - it.bottom < high * 0.6f }
     }
 
+    /** The columns of some rows that follow each other. A page can have thousands, and most stand where those before do. */
+    private class Columns {
+        private val rows = ArrayList<List<TextLine>>()
+        private var found: List<ClosedFloatingPointRange<Float>>? = null
+        private var heights = 0.0
+        private var count = 0
+        private var gap = 0f
+
+        /** Whether all of them have columns, with [row] too. */
+        fun add(row: List<TextLine>): Boolean {
+            rows += row
+            for (p in row) heights += p.bottom - p.top
+            count += row.size
+            val before = gap
+            gap = (heights / count).toFloat() * GAP
+            if (gap != before || found?.let { fits(row, it) } != true) found = columns(rows)
+            return found != null
+        }
+
+        private fun fits(row: List<TextLine>, columns: List<ClosedFloatingPointRange<Float>>): Boolean {
+            val places = row.map { p -> columns.indexOfFirst { p.left >= it.start && p.right <= it.endInclusive } }
+            return -1 !in places && places.distinct().size == places.size
+        }
+    }
+
     private fun near(a: List<TextLine>, b: List<TextLine>) = b.minOf { it.top } - a.maxOf { it.bottom } < b.maxOf { it.bottom - it.top } * 2.5f
 
     /** Where the columns are, if every row has at most one piece in each, with room between them; else null. */
     private fun columns(rows: List<List<TextLine>>): List<ClosedFloatingPointRange<Float>>? {
-        val gap = rows.flatten().map { it.bottom - it.top }.average().toFloat() * 0.4f
+        val gap = rows.flatten().map { it.bottom - it.top }.average().toFloat() * GAP
         val out = ArrayList<ClosedFloatingPointRange<Float>>()
         for (p in rows.flatten().sortedBy { it.left }) {
             val last = out.lastOrNull()
@@ -133,5 +159,7 @@ object PageLayout {
         return !prose && !list
     }
 
+    /** So much room is between two columns at least, in heights of a line. */
+    private const val GAP = 0.4f
     private val MARK = Regex("[•▪◦*\\-–—]|\\(?[0-9a-zA-Z]{1,3}[.)]")
 }

@@ -91,12 +91,12 @@ internal object Sheets {
 
     fun of(pages: List<PageWords>): List<List<List<Cell>>> {
         val parts = pages.map(PageLayout::parts)
-        val numbers = Numbers.of(parts.asSequence().flatten().filterIsInstance<Part.Table>().flatMap { t -> t.rows.flatMap { r -> r.map(::text) } })
+        val numbers = Numbers.of(parts.asSequence().flatten().filterIsInstance<Part.Table>().flatMap { t -> t.rows.flatMap { r -> r.map(PageLayout::text) } })
         return parts.map { page ->
             page.flatMap { p ->
                 when (p) {
-                    is Part.Lines -> p.rows.map { r -> listOf(Cell(r.pieces.joinToString("  ") { it.text }, r.pieces.all { it.words.all(Word::bold) })) }
-                    is Part.Table -> p.rows.map { r -> r.map { c -> numbers.cell(text(c), c.isNotEmpty() && c.all(Word::bold)) } }
+                    is Part.Lines -> p.rows.map { r -> listOf(Cell(PageLayout.hyphened(r.pieces.joinToString("  ") { it.text }), r.pieces.all { it.words.all(Word::bold) })) }
+                    is Part.Table -> p.rows.map { r -> r.map { c -> numbers.cell(PageLayout.text(c), c.isNotEmpty() && c.all(Word::bold)) } }
                 }
             }
         }
@@ -107,6 +107,4 @@ internal object Sheets {
         val numbers = Numbers.of(pages.asSequence().flatten().filter { it.size > 1 }.flatten())
         return pages.map { rows -> rows.map { r -> if (r.size > 1) r.map { numbers.cell(it) } else r.map { Cell(it) } } }
     }
-
-    private fun text(words: List<Word>) = words.joinToString(" ") { it.text }
 }

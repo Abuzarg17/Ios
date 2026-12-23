@@ -23,6 +23,7 @@ internal class Piece(val words: List<Word>) {
     val left = words.minOf { it.left }
     val right = words.maxOf { it.right }
     val text: String get() = words.joinToString(" ") { it.text }
+    val length = words.sumOf { it.text.length + 1 } - 1
 }
 
 /** A line across the page or column. */
@@ -67,11 +68,12 @@ internal object PageLayout {
 
     private fun parts(words: List<Word>, depth: Int): List<Part> {
         val rows = rows(words)
+        val whole = rows.maxOf { it.right } - rows.minOf { it.left }
         val out = ArrayList<Part>()
         var from = 0
         var i = 0
         while (i < rows.size) {
-            val columns = if (depth < MAX_DEPTH) textColumns(rows, i) else null
+            val columns = if (depth < MAX_DEPTH) textColumns(rows, i, whole) else null
             if (columns == null) {
                 i++
                 continue
@@ -106,7 +108,11 @@ internal object PageLayout {
         for (w in words) {
             val last = out.lastOrNull()
             val sign = out.size == 1 && last!!.size == 1 && bullet.matches(last[0].text) && w.left - right < 4 * size
-            if (last != null && (w.left - right <= GAP * size || sign)) last += w else out += mutableListOf(w)
+            if (last != null && (w.left - right <= GAP * size || sign)) {
+                // In the middle of a line nobody sees it.
+                last.last().let { if (it.text.length > 1 && it.text.endsWith(SOFT)) last[last.lastIndex] = it.copy(text = it.text.dropLast(1)) }
+                last += w
+            } else out += mutableListOf(w)
             right = maxOf(right, w.right)
         }
         return out.map { Piece(readingOrder(it)) }
@@ -123,7 +129,7 @@ internal object PageLayout {
         val western = ArrayList<Word>()
         fun close() {
             out += if (western.any { w -> w.text.any(Char::isLetter) }) western.asReversed()
-            else western.map { w -> w.copy(text = fromTheRight(w.text.map(Char::toString), near)) }
+            else western.map { w -> w.copy(text = number(w.text, near)) }
             western.clear()
         }
         for (w in words.asReversed()) {
@@ -136,6 +142,18 @@ internal object PageLayout {
         return out
     }
 
+    /**
+     * A number as it is seen between words from the right, in the order it was typed. By Unicode's
+     * rules "03-1234567" is shown as "1234567-03" after Arabic. If it is seen the right way round
+     * nevertheless, as telephone numbers mostly are, it stays so: a mark that isn't seen lets other
+     * programs show it so, too.
+     */
+    private fun number(seen: String, near: Char): String {
+        val typed = fromTheRight(seen.map(Char::toString), near)
+        fun isPhone(s: String) = s[0] == '+' || s[0] == '0'
+        return if (typed != seen && isPhone(seen) && !isPhone(typed) && seen.any(Char::isDigit)) LEFT + seen else typed
+    }
+
     // ---- columns of text ----
 
     private class Columns(val sides: List<List<Word>>, val end: Int)
@@ -143,40 +161,50 @@ internal object PageLayout {
     /**
      * Whether text in columns, as in a magazine, starts at line [start]: lines that leave a
      * stripe free from top to bottom, with enough long lines on each side of it. A table has
-     * such stripes too, but short cells.
+     * such stripes too, but short cells. [whole]: how wide all the lines are.
      */
-    private fun textColumns(rows: List<Row>, start: Int): Columns? {
-        val whole = rows.maxOf { it.right } - rows.minOf { it.left }
-        var stripes: List<ClosedFloatingPointRange<Float>> = emptyList()
-        val covered = ArrayList<ClosedFloatingPointRange<Float>>()
+    private fun textColumns(rows: List<Row>, start: Int, whole: Float): Columns? {
+        var stripes = emptyList<Span>()
+        var covered = emptyList<Span>()
         var end = start
         while (end < rows.size) {
             val row = rows[end]
             // Something far below is another part of the page.
             if (end > start && row.middle - rows[end - 1].middle > 6 * row.size) break
             if (row.pieces.any { it.right - it.left > 0.62f * whole }) break
-            val next = merged(covered + row.pieces.map { it.left..it.right }, GAP * row.size)
-            if (stripes.isNotEmpty() && next.size < 2) break
-            covered.clear()
-            covered += next
-            stripes = next.zipWithNext { a, b -> a.endInclusive..b.start }
+            val gap = GAP * row.size
+            // Nearly every line of a long table stands where others do.
+            if (stripes.any { it.to - it.from < gap } || row.pieces.any { p -> covered.none { p.left >= it.from && p.right <= it.to } }) {
+                val next = merged(covered + row.pieces.map { Span(it.left, it.right) }, gap)
+                if (stripes.isNotEmpty() && next.size < 2) break
+                covered = next
+                stripes = next.zipWithNext { a, b -> Span(a.to, b.from) }
+            }
             end++
         }
         if (stripes.isEmpty()) return null
         val region = rows.subList(start, end)
         // A stripe counts when there is text on both sides of it.
-        val cuts = stripes.map { (it.start + it.endInclusive) / 2 }
-        val bounds = listOf(Float.NEGATIVE_INFINITY) + cuts + Float.POSITIVE_INFINITY
-        val sides = bounds.zipWithNext { a, b -> region.flatMap { r -> r.pieces.filter { it.left > a && it.right < b } } }
-        if (sides.any { side -> side.size < 4 || side.map { it.text.length }.average() < LONG }) return null
-        return Columns(sides.map { side -> side.flatMap { it.words } }, end)
+        fun side(p: Piece) = stripes.count { (it.from + it.to) / 2 < p.left }
+        val pieces = IntArray(stripes.size + 1)
+        val letters = IntArray(stripes.size + 1)
+        for (r in region) for (p in r.pieces) side(p).let {
+            pieces[it]++
+            letters[it] += p.length
+        }
+        if (pieces.indices.any { pieces[it] < 4 || letters[it] < LONG * pieces[it] }) return null
+        val sides = List(pieces.size) { ArrayList<Word>() }
+        for (r in region) for (p in r.pieces) sides[side(p)] += p.words
+        return Columns(sides, end)
     }
 
-    private fun merged(ranges: List<ClosedFloatingPointRange<Float>>, gap: Float): List<ClosedFloatingPointRange<Float>> {
-        val out = ArrayList<ClosedFloatingPointRange<Float>>()
-        for (r in ranges.sortedBy { it.start }) {
+    private class Span(val from: Float, val to: Float)
+
+    private fun merged(spans: List<Span>, gap: Float): List<Span> {
+        val out = ArrayList<Span>()
+        for (s in spans.sortedBy { it.from }) {
             val last = out.lastOrNull()
-            if (last != null && r.start - last.endInclusive < gap) out[out.lastIndex] = last.start..maxOf(last.endInclusive, r.endInclusive) else out += r
+            if (last != null && s.from - last.to < gap) out[out.lastIndex] = Span(last.from, maxOf(last.to, s.to)) else out += s
         }
         return out
     }
@@ -202,81 +230,62 @@ internal object PageLayout {
         return out
     }
 
-    /** The table that starts at line [start], and the line after it; null if the lines don't stand in columns. */
+    /**
+     * The table that starts at line [start], and the line after it; null if the lines don't stand in
+     * columns. From the top, line by line: what follows may only look like a part of it, so many
+     * lines that don't fit end it.
+     */
     private fun table(rows: List<Row>, start: Int): Pair<Part.Table, Int>? {
+        val stripes = Stripes().also { it.add(rows.subList(start, start + 1)) }
+        var cuts: List<Float>? = null
+        var last = start
         var end = start + 1
-        while (end < rows.size) {
-            val row = rows[end]
-            val step = row.middle - rows[end - 1].middle
-            if (row.pieces.size > 1 && step <= 4 * row.size) end++
-            else if (step <= 2 * row.size) {
-                // Lines of one piece are part of it when the table goes on right after them: a cell of several lines.
-                var next = end + 1
-                while (next < rows.size && next - end < CELL_LINES && rows[next].pieces.size == 1 && rows[next].middle - rows[next - 1].middle <= 2 * row.size) next++
-                if (next < rows.size && rows[next].pieces.size > 1 && rows[next].middle - rows[next - 1].middle <= 3 * row.size) end = next + 1 else break
-            } else break
+        while (end - last <= MISFITS) {
+            val next = near(rows, end) ?: break
+            stripes.add(rows.subList(end, next))
+            end = next
+            cuts = stripes.cuts()?.also { last = next } ?: cuts
         }
-        // What follows may only look like a part of it: try with fewer lines.
-        while (end - start >= 2) {
-            val cuts = columns(rows.subList(start, end))
-            // A line across the columns isn't in a cell.
-            if (cuts != null && rows.subList(start, end).none { it.pieces.size == 1 && crosses(it, cuts) }) {
-                // The last cells can have more lines too.
-                val inside = rows.subList(start, end)
-                while (end < rows.size && rows[end].pieces.size == 1 && !crosses(rows[end], cuts) && sameCell(rows[end - 1], rows[end], inside, cuts)) end++
-                return cells(rows.subList(start, end), inside, cuts) to end
-            }
-            end--
-            while (end > start && rows[end - 1].pieces.size == 1) end--
-        }
-        return null
+        val grid = Grid(rows.subList(start, last), cuts ?: return null)
+        // The last cells can have more lines too.
+        while (last < rows.size && rows[last].pieces.size == 1 && !Stripes.crosses(rows[last], grid.cuts) && sameCell(rows[last - 1], rows[last], grid)) last++
+        return cells(rows.subList(start, last), grid) to last
     }
 
-    /** Where the columns of these lines part: the middles of the stripes that (nearly) no line crosses. */
-    private fun columns(rows: List<Row>): List<Float>? {
-        val split = rows.filter { it.pieces.size > 1 }
-        val size = split.map { it.size }.sorted()[split.size / 2]
-        val left = split.minOf { it.left }
-        val right = split.maxOf { it.right }
-        // A long title in the head of a table may cross a stripe.
-        val allowed = split.size / 8
-        val edges = split.flatMap { r -> r.pieces.flatMap { listOf(it.left to 1, it.right to -1) } }.sortedWith(compareBy({ it.first }, { -it.second }))
-        val cuts = ArrayList<Float>()
-        var open = 0
-        var free = Float.NaN
-        for ((x, change) in edges) {
-            val before = open
-            open += change
-            if (before > allowed && open <= allowed) free = x
-            else if (before <= allowed && open > allowed && !free.isNaN()) {
-                if (x - free >= 0.6f * size && free > left && x < right) cuts += (free + x) / 2
-                free = Float.NaN
-            }
-        }
-        val count = cuts.size + 1
-        if (count < 2 || split.size < (if (count == 2) 3 else 2)) return null
-        val filled = split.sumOf { r -> r.pieces.map { columnOf(it, cuts) }.distinct().size }
-        // Every column in use, and most cells filled: otherwise it is only text with gaps.
-        if (filled < 0.6f * count * split.size) return null
-        return cuts
+    /** The line after the next one with several pieces, if that is near enough to belong to the table that goes on at line [end]. */
+    private fun near(rows: List<Row>, end: Int): Int? {
+        val row = rows.getOrNull(end) ?: return null
+        val step = row.middle - rows[end - 1].middle
+        if (row.pieces.size > 1 && step <= 4 * row.size) return end + 1
+        if (step > 2 * row.size) return null
+        // Lines of one piece are part of it when the table goes on right after them: a cell of several lines.
+        var next = end + 1
+        while (next < rows.size && next - end < CELL_LINES && rows[next].pieces.size == 1 && rows[next].middle - rows[next - 1].middle <= 2 * row.size) next++
+        return (next + 1).takeIf { next < rows.size && rows[next].pieces.size > 1 && rows[next].middle - rows[next - 1].middle <= 3 * row.size }
     }
 
-    private fun crosses(row: Row, cuts: List<Float>) = cuts.any { row.left < it && row.right > it }
+    /** The columns of a table with these [rows], which part at [cuts]. */
+    private class Grid(rows: List<Row>, val cuts: List<Float>) {
+        /** Most of its rows are at least so far apart. */
+        val step = rows.zipWithNext().filter { (_, b) -> b.pieces.size > 1 }.map { (a, b) -> b.middle - a.middle }.sorted().let { it[it.size / 4] }
+
+        /** Where the text of each column begins. */
+        val lefts = MutableList(cuts.size + 1) { Float.POSITIVE_INFINITY }.also { l -> for (r in rows) for (p in r.pieces) columnOf(p).let { l[it] = minOf(l[it], p.left) } }
+
+        fun columnOf(p: Piece) = Stripes.columnOf(p, cuts)
+    }
 
     /**
-     * Whether [row], of one piece, goes on with the cell above it, in the [table] parted at
-     * [cuts]: it stands nearer than the rows do, starts with a small
-     * letter, or its first word didn't fit in there.
+     * Whether [row], of one piece, goes on with the cell [above] it: it stands nearer than the rows
+     * do, starts with a small letter, or its first word didn't fit in there.
      */
-    private fun sameCell(above: Row, row: Row, table: List<Row>, cuts: List<Float>): Boolean {
-        val column = columnOf(row.pieces[0], cuts)
-        val end = above.pieces.lastOrNull { columnOf(it, cuts) == column } ?: return false
+    private fun sameCell(above: Row, row: Row, grid: Grid): Boolean {
+        val column = grid.columnOf(row.pieces[0])
+        val end = above.pieces.lastOrNull { grid.columnOf(it) == column } ?: return false
         val step = row.middle - above.middle
         if (step > 2 * row.size) return false
-        val steps = table.zipWithNext().filter { (_, b) -> b.pieces.size > 1 }.map { (a, b) -> b.middle - a.middle }.sorted()
-        if (step < 0.9f * steps[steps.size / 4] || row.pieces[0].text.first().isLowerCase()) return true
-        val next = table.flatMap { r -> r.pieces.filter { columnOf(it, cuts) == column + 1 } }.minOfOrNull { it.left } ?: return false
-        return firstWord(row) + GAP * row.size > next - end.right
+        if (step < 0.9f * grid.step || row.pieces[0].text.first().isLowerCase()) return true
+        return column < grid.cuts.size && firstWord(row) + GAP * row.size > grid.lefts[column + 1] - end.right
     }
 
     /** How wide the first word of a line is; where only lines are known, about. */
@@ -285,15 +294,13 @@ internal object PageLayout {
         return word.text.substringBefore(' ').length.toFloat() / word.text.length * (word.right - word.left)
     }
 
-    private fun columnOf(p: Piece, cuts: List<Float>): Int = cuts.count { it < (p.left + minOf(p.right, p.left + 1f)) / 2 }
-
-    private fun cells(rows: List<Row>, table: List<Row>, cuts: List<Float>): Part.Table {
+    private fun cells(rows: List<Row>, grid: Grid): Part.Table {
         val out = ArrayList<List<MutableList<Word>>>()
         for ((i, row) in rows.withIndex()) {
-            val only = row.pieces.singleOrNull()?.let { columnOf(it, cuts) }
+            val only = row.pieces.singleOrNull()?.let(grid::columnOf)
             // One piece goes on with the cell above it: always in a column other than the first, there if it is near.
-            val line = if (only != null && (only > 0 || (i > 0 && sameCell(rows[i - 1], row, table, cuts))) && out.isNotEmpty() && out.last()[only].isNotEmpty()) out.last() else List(cuts.size + 1) { mutableListOf<Word>() }.also { out += it }
-            for (p in row.pieces) line[columnOf(p, cuts)] += p.words
+            val line = if (only != null && (only > 0 || (i > 0 && sameCell(rows[i - 1], row, grid))) && out.isNotEmpty() && out.last()[only].isNotEmpty()) out.last() else List(grid.cuts.size + 1) { mutableListOf<Word>() }.also { out += it }
+            for (p in row.pieces) line[grid.columnOf(p)] += p.words
         }
         // In reading order, as a table from the AI is.
         return Part.Table(if (isRtlTable(out.map { r -> r.map { c -> c.joinToString(" ") { it.text } } })) out.map { it.asReversed() } else out)
@@ -410,8 +417,8 @@ internal object PageLayout {
             val last = before
             val space = when {
                 last == null || w.text.startsWith("\t") -> ""
-                // On the next line: "docu-" and "ment".
-                w.left < last.left && last.text.length > 2 && last.text.last() in "-\u00AD\u2010" && last.text[last.text.length - 2].isLowerCase() && w.text.first().isLowerCase() -> {
+                // A soft hyphen says itself that the word goes on. Any other one on the next line: "docu-" and "ment".
+                last.text.last() == SOFT || w.left <= last.left && last.text.length > 2 && last.text.last() in "-\u2010" && last.text[last.text.length - 2].isLowerCase() && w.text.first().isLowerCase() -> {
                     out[out.lastIndex] = out.last().let { it.copy(text = it.text.dropLast(1)) }
                     ""
                 }
@@ -421,12 +428,20 @@ internal object PageLayout {
             out += Run(space + w.text, w.bold)
             before = w
         }
+        // Its other half isn't on this page: as it is seen.
+        out.lastOrNull()?.let { out[out.lastIndex] = it.copy(text = hyphened(it.text)) }
         return out.joined()
     }
 
+    /** The words of a cell as one text. */
+    fun text(words: List<Word>): String = runs(words).joinToString("") { it.text }
+
+    /** A soft hyphen at the end of a line is seen as a hyphen. */
+    fun hyphened(s: String): String = if (s.endsWith(SOFT)) s.dropLast(1) + "-" else s
+
     private fun List<Run>.joined(): List<Run> {
         val out = ArrayList<Run>()
-        for (r in this) if (out.lastOrNull()?.bold == r.bold) out[out.lastIndex] = Run(out.last().text + r.text, r.bold) else out += r
+        for (r in this) if (r.text.isEmpty()) continue else if (out.lastOrNull()?.bold == r.bold) out[out.lastIndex] = Run(out.last().text + r.text, r.bold) else out += r
         return out
     }
 
@@ -435,8 +450,8 @@ internal object PageLayout {
     /** The page's lines; the cells of a table are parted by tabs. */
     fun plain(page: PageWords): String = parts(page).joinToString("\n") { p ->
         when (p) {
-            is Part.Lines -> p.rows.joinToString("\n") { it.text }
-            is Part.Table -> p.rows.joinToString("\n") { r -> r.joinToString("\t") { c -> c.joinToString(" ") { it.text } }.trimEnd() }
+            is Part.Lines -> p.rows.joinToString("\n") { hyphened(it.text) }
+            is Part.Table -> p.rows.joinToString("\n") { r -> r.joinToString("\t", transform = ::text).trimEnd() }
         }
     }
 
@@ -488,10 +503,18 @@ internal object PageLayout {
         return if (s.any { it in '\uFB00'..'\uFDFF' || it in '\uFE70'..'\uFEFC' }) Normalizer.normalize(s, Normalizer.Form.NFKC) else s
     }
 
+    /** A hyphen that shows only at the end of a line. */
+    private const val SOFT = '\u00AD'
+
+    /** Unicode's left-to-right mark. */
+    private const val LEFT = "\u200E"
     private const val LONG = 25
 
     /** Letters larger than the text by this are a heading's. */
     private const val HEADING = 1.12f
     private const val CELL_LINES = 8
+
+    /** After so many lines that don't fit into its columns a table is over. */
+    private const val MISFITS = 16
     private const val MAX_DEPTH = 3
 }

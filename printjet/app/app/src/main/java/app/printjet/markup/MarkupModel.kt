@@ -160,7 +160,7 @@ class MarkupModel(app: Application) : PdfModel(app, "markup") {
     /** A document from My files comes back with its objects, on the PDF without them. */
     override suspend fun loaded(file: PdfFile): PdfFile {
         val kept = withContext(Dispatchers.IO) {
-            library.docAt(file.from)?.let { File(library.side(it), KEPT) }?.takeIf { File(it, LIST).isFile }?.let { side ->
+            library.docAt(file.from)?.let(library::side)?.takeIf(::isKept)?.let { File(it, KEPT) }?.let { side ->
                 runCatching { restored(side, file) }.onFailure { Log.w("PrintJet", "objects not read", it) }.getOrNull()
             }
         }
@@ -917,6 +917,9 @@ class MarkupModel(app: Application) : PdfModel(app, "markup") {
         internal const val KEPT = "markup"
         internal const val BASE = "base.pdf"
         private const val LIST = "markup.json"
+
+        /** Whether what was added to a document can still be changed: [side] is its side folder. */
+        internal fun isKept(side: File) = File(File(side, KEPT), LIST).isFile
         private const val STEPS = 100
         private val A4 = Size(595f, 842f)
     }

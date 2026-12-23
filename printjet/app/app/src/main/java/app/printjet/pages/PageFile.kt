@@ -4,10 +4,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.icu.text.Bidi
+import app.printjet.pdftools.DrawingState
 import app.printjet.pdftools.PdfStamp
 import app.printjet.pdftools.PdfTools
 import app.printjet.pdftools.PdfTools.leaveForm
 import app.printjet.pdftools.Watermark
+import app.printjet.pdftools.dropSignatures
 import com.tom_roush.pdfbox.cos.COSArray
 import com.tom_roush.pdfbox.cos.COSBase
 import com.tom_roush.pdfbox.cos.COSDictionary
@@ -174,14 +176,17 @@ object PageFile {
 
             val setter = Setter(context, doc, edit.pages.size, edit.numbering, edit.footer)
             val marker by lazy { edit.mark?.let { PdfStamp.Marker(context, doc, it) } }
+            val moved = IdentityHashMap<COSDictionary, Matrix>()
             pages.forEachIndexed { i, page ->
                 val p = edit.pages[i]
                 if (p.crop != null && p.crop.flat == null) crop(page, p.crop)
                 page.rotation = (page.rotation + p.turn) % 360
-                p.size?.let { resize(doc, page, it, p.fit) }
+                p.size?.let { moved[page.cosObject] = resize(doc, page, it, p.fit) }
                 if (p.part.file != edit.base) marker?.mark(page)
                 setter.dress(page, i, p.back)
             }
+            if (moved.isNotEmpty()) moveTargets(doc, moved)
+            doc.dropSignatures()
             doc.save(out)
         } catch (e: Throwable) {
             out.delete()
@@ -390,8 +395,8 @@ object PageFile {
         setBoxes(page, PDRectangle(minOf(a.x, b.x), minOf(a.y, b.y), maxOf(a.x, b.x) - minOf(a.x, b.x), maxOf(a.y, b.y) - minOf(a.y, b.y)))
     }
 
-    /** Puts the page on another paper: what it draws becomes one drawing, stretched to fill it, or centred with its own shape. */
-    private fun resize(doc: PDDocument, page: PDPage, size: PageSize, fit: Boolean) {
+    /** Puts the page on another paper: what it draws becomes one drawing, stretched to fill it, or centred with its own shape. Gives back where its points went. */
+    private fun resize(doc: PDDocument, page: PDPage, size: PageSize, fit: Boolean): Matrix {
         val box = page.cropBox
         val (w, h) = size.like(width(page), height(page)).let { (w, h) -> if (page.rotation % 180 == 0) w to h else h to w }
         var x = w / box.width
@@ -408,11 +413,48 @@ object PageFile {
         page.cosObject.setItem(COSName.CONTENTS, stream(doc) { it.write("/PJPage Do".toByteArray()) })
         page.mediaBox = PDRectangle(w, h)
         setBoxes(page, PDRectangle(w, h))
+        // It would make the new paper larger again.
+        page.cosObject.removeItem(COSName.getPDFName("UserUnit"))
         for (note in notes(page)) {
             for (key in listOf(COSName.RECT, COSName.QUADPOINTS, COSName.VERTICES, COSName.L, COSName.CL)) moved(note.getDictionaryObject(key), m)?.let { note.setItem(key, it) }
             (note.getDictionaryObject(COSName.INKLIST) as? COSArray)?.let { lines ->
                 note.setItem(COSName.INKLIST, COSArray().also { new -> for (i in 0 until lines.size()) new.add(moved(lines.getObject(i), m) ?: lines.getObject(i)) })
             }
+        }
+        return m
+    }
+
+    /** The places on the pages [by] that links, bookmarks and names in [doc] lead to go along with what stands there. */
+    private fun moveTargets(doc: PDDocument, by: Map<COSDictionary, Matrix>) {
+        val seen: MutableSet<COSBase> = Collections.newSetFromMap(IdentityHashMap())
+        val todo = ArrayDeque<COSBase>()
+        todo += doc.documentCatalog.cosObject
+        while (todo.isNotEmpty()) {
+            val at = todo.removeLast()
+            if (!seen.add(at)) continue
+            when (at) {
+                is COSDictionary -> at.keySet().forEach { key -> at.getDictionaryObject(key)?.let(todo::add) }
+                is COSArray -> {
+                    val m = (at.takeIf { it.size() > 1 }?.getObject(0) as? COSDictionary)?.let(by::get)
+                    if (m != null) moveTarget(at, m)
+                    for (i in 0 until at.size()) at.getObject(i)?.let(todo::add)
+                }
+                else -> {}
+            }
+        }
+    }
+
+    /** [target]: a page, how to show it, and for some ways where: null there means as it was. */
+    private fun moveTarget(target: COSArray, m: Matrix) {
+        fun move(vararg places: Pair<Int, Boolean>) = places.forEach { (i, across) ->
+            val v = (if (i < target.size()) target.getObject(i) as? COSNumber else null)?.floatValue() ?: return@forEach
+            target.set(i, COSFloat(m.transformPoint(v, v).let { if (across) it.x else it.y }))
+        }
+        when ((target.getObject(1) as? COSName)?.name) {
+            "XYZ" -> move(2 to true, 3 to false)
+            "FitH", "FitBH" -> move(2 to false)
+            "FitV", "FitBV" -> move(2 to true)
+            "FitR" -> move(2 to true, 3 to false, 4 to true, 5 to false)
         }
     }
 
@@ -434,6 +476,7 @@ object PageFile {
         fun dress(page: PDPage, index: Int, back: Background?) {
             val lines = stamps.on(index, count, width(page), height(page), numbering, footer).lines
             if (back == null && numbering == null && footer == null) return
+            DrawingState.even(doc, page)
             val before = streams(page)
             val resources = PDResources(resourcesOf(page))
             val added = StringBuilder("Q\n")

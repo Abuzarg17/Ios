@@ -63,8 +63,10 @@ import app.printjet.files.Doc
 import app.printjet.files.Kind
 import app.printjet.files.Library
 import app.printjet.files.NewDoc
+import app.printjet.markup.MarkupModel
 import app.printjet.pdftools.PdfFile
 import app.printjet.pdftools.PdfModel
+import app.printjet.pdftools.PdfTraits
 import app.printjet.receipt.ReceiptData
 import app.printjet.scan.ScanFiles
 import java.io.File
@@ -347,6 +349,13 @@ fun SaveButton(output: Output, enabled: Boolean, label: String = "Save", lost: S
     )
 }
 
+/** What to ask about before a tool writes [doc], open in it as one of [files], anew; null if nothing is lost. [scan]: whether it is one now and won't be then. */
+@Composable
+private fun lostFor(doc: Doc?, files: List<PdfFile>, scan: Boolean): String? {
+    val library = Library.of(LocalContext.current)
+    return remember(doc, files, scan) { doc?.let { d -> PdfTraits.lost(signed = files.any { it.traits.signed }, scanned = scan, edited = MarkupModel.isKept(library.side(d))) } }
+}
+
 /** A tool's screen: the bar with Back and its icons, the line that shows work going on, and the content. [onTitle]: a tap on the title renames what it is about. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -399,8 +408,8 @@ fun PdfFrame(
     /** See rememberOutput. */
     mark: (Doc) -> Doc = { it },
     canReplace: Boolean = true,
-    /** See SaveButton; for the document that would be replaced. */
-    lost: (List<PdfFile>, Doc) -> String? = { _, _ -> null },
+    /** Whether replacing a scan is to ask first, as its pages can't be changed as a scan after that. */
+    asksForScan: Boolean = true,
     before: (mine: Boolean, then: () -> Unit) -> Unit = { _, then -> then() },
     onKept: suspend (List<Doc>) -> Unit = {},
     onSaved: () -> Unit = {},
@@ -443,7 +452,7 @@ fun PdfFrame(
                 if (canPrint) OutlinedButton(onClick = output::print, enabled = can) {
                     Icon(Icons.Outlined.Print, contentDescription = "Print", modifier = Modifier.size(18.dp))
                 }
-                SaveButton(output, can, lost = output.replaces?.let { lost(files, it) })
+                SaveButton(output, can, lost = lostFor(output.replaces, files, asksForScan && output.replaces?.scanned == true))
             }
         }
     }

@@ -7,12 +7,18 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Print
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -20,11 +26,11 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.assertIsNotSelected
-import androidx.compose.ui.test.assertIsSelected
 import androidx.test.core.app.ApplicationProvider
+import app.printjet.files.Library
+import app.printjet.pages.keepObjects
+import app.printjet.pages.signed
+import app.printjet.pages.wordPdf
 import app.printjet.pdftools.PdfTools
 import app.printjet.pdftools.PdfToolsModel
 import app.printjet.pdftools.Signature
@@ -37,6 +43,8 @@ import app.printjet.sign.SignatureStore
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -135,6 +143,33 @@ class SignScreenTest {
         rule.onNodeWithText("Remove from all pages").performClick()
         rule.waitForIdle()
         assertTrue(model.stamps.value.isEmpty())
+    }
+
+    /** The frame of Sign, Watermark and other tools. */
+    @Test
+    fun replacingADocumentSaysWhatItLoses() {
+        PdfTools.init(app)
+        val library = Library.of(app)
+        val doc = runBlocking(Dispatchers.IO) { library.add(signed(wordPdf(app, "Contract", listOf("one", "two")))) }
+        keepObjects(library, doc)
+        val shown = mutableListOf<String>()
+        val model = PdfToolsModel(app)
+        model.add(listOf(library.uriOf(doc)), single = true)
+        until { model.busy.value == null }
+        rule.setContent {
+            PrintJetTheme {
+                PdfFrame(
+                    model, ToolHost(back = {}, print = {}, show = { shown += it }), "Watermark", Icons.Outlined.Print, "", { listOf("Contract.pdf") }, { listOf(wordPdf(app, "new", listOf("one"))) },
+                    ready = true, summary = { "" }, detail = { null }
+                ) { _, _, _ -> }
+            }
+        }
+        rule.onNodeWithText("Save").performClick()
+        rule.onNodeWithText("Replace “Contract”").performClick()
+        rule.onNodeWithText("Its digital signature is lost. What was added with Edit PDF can't be changed any more. Save as a new file to keep both.").assertExists()
+        assertTrue(shown.isEmpty())
+        rule.onNodeWithText("Replace").performClick()
+        until { shown == listOf(doc.id) }
     }
 
     @Test

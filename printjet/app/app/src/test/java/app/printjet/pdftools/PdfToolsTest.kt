@@ -1,6 +1,7 @@
 package app.printjet.pdftools
 
 import androidx.test.core.app.ApplicationProvider
+import app.printjet.pages.signed
 import com.tom_roush.pdfbox.cos.COSArray
 import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSName
@@ -44,6 +45,22 @@ class PdfToolsTest {
     fun setUp() = PdfTools.init(ApplicationProvider.getApplicationContext())
 
     private fun file(name: String) = File(tmp.root, name)
+
+    @Test
+    fun aSignatureCountsUntilTheFileIsWrittenAnew() {
+        val plain = pdf("plain", "Contract")
+        val signed = signed(plain)
+        assertFalse(PdfTools.isSigned(plain))
+        assertTrue(PdfTools.isSigned(signed))
+        var said = 0
+        PdfTools.unlock(signed, file("copy.pdf")) { if (it.isSigned()) said++ }
+        assertEquals(1, said)
+        // The signature is still in it, but no program takes it for a good one any more.
+        PDDocument.load(signed).use { it.save(file("anew.pdf")) }
+        PDDocument.load(file("anew.pdf")).use { assertEquals(1, it.signatureDictionaries.size) }
+        assertFalse(PdfTools.isSigned(file("anew.pdf")))
+        assertFalse("no PDF", PdfTools.isSigned(file("none.pdf").apply { writeText("x") }))
+    }
 
     /** A PDF with one page per word, each page linking to the last one. */
     private fun pdf(name: String, vararg words: String, prepare: (PDDocument) -> Unit = {}): File {

@@ -99,6 +99,9 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
     /** One that was saved before was opened: the changed one can take its place. */
     var reopened by mutableStateOf(false)
         private set
+
+    /** The [Doc.changed] of that one as it was opened, or as this tool replaced it. */
+    private var version by mutableStateOf<Long?>(null)
     var pieces by mutableStateOf<List<Piece>>(emptyList())
         private set
 
@@ -170,10 +173,19 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
     private var job: Job? = null
     private var translator: Translator? = null
     private var saving: Job? = null
+    private val writing = Any()
 
-    /** From a document with a PIN or a password, or from the Safe: nothing of it is kept outside of its place. */
-    internal var secret = false
-        private set
+    /** The documents of My files behind it, by their ids. */
+    private var behind = emptyList<String>()
+
+    /** It was private, or had a password, when it was opened. */
+    private var shut = false
+
+    /**
+     * From a document with a PIN or a password, or from the Safe: nothing of it is kept outside of
+     * its place. It can have got the PIN after it was opened.
+     */
+    internal val secret: Boolean get() = shut || library.tree.let { tree -> behind.any { id -> tree[id]?.let(tree::isPrivate) == true } }
 
     /** One of the files had a password: its text isn't kept for the search either. */
     private var password = false
@@ -187,6 +199,7 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
     private val restoring: Job
     private var queued: Job? = null
 
+    // After all that it needs: a short draft can be read before the next line runs.
     init {
         opening = true
         restoring = viewModelScope.launch {
@@ -194,6 +207,8 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
             opening = false
         }
         job = restoring
+        // A PIN is set in My files, once the tool was left: whoever opens it next would see the text without the PIN.
+        viewModelScope.launch { library.docs.collect { if (secret && !shut) forget() } }
     }
 
     val translation: Translation get() = Translation(name, language, pieces)
@@ -275,9 +290,9 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
             try {
                 val sources = library.sourcesOf(origin)
                 if (replace) {
-                    val old = library.docAt(from.firstOrNull())
+                    val old = library.docAt(from.firstOrNull())?.takeIf { replaceable }
                     val f = write(savedAs ?: format, unread = true)
-                    checkNotNull(old?.let { library.replace(it.id, f, side) }) { "This document is gone. Save it as a new one." }
+                    checkNotNull(old?.let { library.replace(it.id, f, side) }) { "This document was changed or is gone. Save it as a new one." }
                 } else {
                     val f = write(format)
                     keepRest(library.add(f, folder = sources.firstOrNull { !library.tree.isBinned(it) }?.folder, side = side, from = sources))
@@ -287,7 +302,7 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
                 message = sentence(e, "The translation couldn't be saved. The phone may be full.")
                 return@launch
             }
-            saved()
+            if (replace) replaced() else saved()
             goOn(then)
         }
     }
@@ -372,7 +387,8 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
         from = files
         this.outside = outside
         taken = photos
-        secret = library.isPrivate(files)
+        behind = library.sourcesOf(files).map { it.id }
+        shut = library.isPrivate(files)
         val doc = library.docAt(files.first())
         load { dir ->
             val saved = if (files.size == 1 && doc != null) saved(doc, dir) else null
@@ -381,6 +397,7 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
                 pieces = saved.pieces
                 language = saved.language
                 reopened = true
+                version = doc?.changed
                 format = savedAs ?: Format.PDF
                 kept = content()
                 step = Step.RESULT
@@ -402,8 +419,8 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
     /** The type of the saved translation that was opened. */
     val savedAs: Format? get() = if (!reopened) null else library.docAt(from.firstOrNull())?.let { d -> TranslationFiles.formats.firstOrNull { it.extension == d.extension } }
 
-    /** Whether the changed translation can take the place of the saved one. */
-    val replaceable: Boolean get() = savedAs != null && library.docAt(from.firstOrNull())?.let(library.tree::isBinned) == false
+    /** Whether the changed translation can take the place of the saved one: not of one that another tool has changed since. */
+    val replaceable: Boolean get() = savedAs != null && library.docAt(from.firstOrNull())?.let { !library.tree.isBinned(it) && it.changed == version } == true
 
     /** Copies in the files that wait, up to one that needs a password. */
     private suspend fun take(dir: File) {
@@ -459,7 +476,7 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
         load { dir ->
             sources += withContext(Dispatchers.IO) { unlocked(l, password, dir) }
             this.password = true
-            secret = true
+            shut = true
             waiting.removeFirst()
             take(dir)
         }
@@ -652,9 +669,10 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
         translator = null
         work = null
         if (a == null) return
-        attempt = null
         val done = a.pieces.any { !it.open && it.text.isNotBlank() }
         val whole = a.pieces.none { it.open }
+        // One into another language can still be finished.
+        if (attempt?.to == a.to && (done || attempt?.ai == a.ai)) attempt = null
         when {
             whole && !done -> {
                 noText = true
@@ -781,7 +799,7 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
         if (pieces[i].text == text) return
         // An unfinished translation of the same parts gets the new text too: only this part is done again.
         attempt = attempt?.let { a ->
-            if (a.ai != readByAi || a.pieces.size != pieces.size) a
+            if (a.ai != readByAi || a.pieces.map { it.page } != pieces.map { it.page }) a
             else Attempt(a.to, a.ai, a.pieces.toMutableList().also { it[i] = it[i].copy(text = text, typed = true) }, a.part)
         }
         pieces = pieces.toMutableList().also { it[i] = it[i].copy(text = text, typed = true) }
@@ -857,6 +875,12 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
         keepDraft()
     }
 
+    /** It was saved in the place of the one that was opened. */
+    fun replaced() {
+        version = library.docAt(from.firstOrNull())?.changed
+        saved()
+    }
+
     /** What Back does inside the tool; false if the tool can be left. */
     fun back(): Boolean {
         when {
@@ -909,6 +933,7 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
         name = null
         from = emptyList()
         reopened = false
+        version = null
         pieces = emptyList()
         language = null
         search = ""
@@ -932,7 +957,8 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
         attempt = null
         now = null
         translator = null
-        secret = false
+        behind = emptyList()
+        shut = false
         password = false
         outside = false
         into = null
@@ -945,8 +971,6 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
         }
     }
 
-    private val writing = Any()
-
     /** Writes the draft a moment after the last change. */
     private fun keepDraft() {
         saving?.cancel()
@@ -955,14 +979,15 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
         saving = viewModelScope.launch {
             delay(800)
             val shown = translation
-            val a = now ?: attempt
+            val unfinished = listOf("attempt" to attempt, "now" to now)
             val o = JSONObject().put("from", JSONArray(from.map(Uri::toString))).put("sources", JSONArray(sources.map { it.name })).put("reopened", reopened)
+                .put("version", version).put("behind", JSONArray(behind))
                 .put("taken", taken).put("chosen", chosen?.code).put("ai", readByAi).put("saved", !unsaved).put("format", format.name)
             withContext(Dispatchers.IO) {
                 runCatching {
                     to.mkdirs()
                     o.put("shown", shown.toJson())
-                    if (a != null) o.put("attempt", Translation(null, a.to, a.pieces).toJson().put("ai", a.ai))
+                    for ((key, a) in unfinished) if (a != null) o.put(key, Translation(null, a.to, a.pieces).toJson().put("ai", a.ai))
                     val part = File(to, "$DRAFT.part")
                     part.writeText(o.toString())
                     // Not if it was thrown away meanwhile.
@@ -985,12 +1010,16 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
         fun list(key: String) = o.getJSONArray(key).let { a -> (0 until a.length()).map(a::getString) }
         val t = Translation.of(o.getJSONObject("shown"))
         dir = folder
+        from = list("from").map(Uri::parse)
+        // An older draft doesn't say what is behind it.
+        behind = if (o.has("behind")) list("behind") else library.sourcesOf(from).map { it.id }
+        if (secret) return@runCatching forget()
         name = t.name
         pieces = t.pieces
         language = t.language
-        from = list("from").map(Uri::parse)
         sources = list("sources").map { File(folder, it) }
         reopened = o.getBoolean("reopened")
+        version = if (o.has("version")) o.getLong("version") else null
         aiCanRead = sources.any(::hasPages)
         taken = o.getBoolean("taken")
         chosen = Languages.of(o.optString("chosen"))
@@ -998,8 +1027,10 @@ class TranslateModel(app: Application) : AndroidViewModel(app), ToolModel {
         format = Format.valueOf(o.getString("format"))
         if (o.getBoolean("saved")) kept = content()
         // What was being translated goes on as if it had been cancelled.
-        o.optJSONObject("attempt")?.let { a -> Translation.of(a).let { now = Attempt(checkNotNull(it.language), a.getBoolean("ai"), it.pieces) } }
-        settle()
+        for (key in listOf("attempt", "now")) o.optJSONObject(key)?.let { a ->
+            now = Translation.of(a).let { Attempt(checkNotNull(it.language), a.getBoolean("ai"), it.pieces) }
+            settle()
+        }
         step = if (language == null) Step.LANGUAGES else Step.RESULT
         aiReads = readByAi
     }.onFailure { Log.w("PrintJet", "translation's draft not read", it); forget() }

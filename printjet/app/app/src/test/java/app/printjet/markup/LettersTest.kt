@@ -78,4 +78,10 @@ class LettersTest {
         assertEquals(Font.SERIF, Font.like("F1", serif = true))
         assertEquals(Font.SANS, Font.like("F1"))
     }
+
+    @Test
+    fun boldFontsAreKnownByTheirNames() {
+        for (n in listOf("Arial-BoldMT", "Lato-Heavy", "Roboto-Black", "HelveticaNeueLTStd-Bd", "HelveticaNeueLTStd-BdCn", "Univers-BdIt", "FranklinGothic-Demi", "NimbusRomNo9L-Medi", "NimbusRomNo9L-MediItal", "CMBX12", "ABCDEF+CMBX12", "SFBX1000", "CMSSBX10")) assertTrue(n, Font.isBold(n))
+        for (n in listOf("Arial", "Roboto-Medium", "Academy-Regular", "CMR10", "ABCDBD+Lato-Regular", "Bodoni-Book", "F1", "")) assertFalse(n, Font.isBold(n))
+    }
 }

@@ -2,6 +2,7 @@ package app.printjet.convert
 
 import app.printjet.ai.Block
 import app.printjet.ai.Run
+import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -47,6 +48,22 @@ class PageLayoutTest {
         at(50f, 100f, "This is a line of text that runs to the end with a docu-")
         at(50f, 113f, "ment that nobody has read.")
         assertEquals("This is a line of text that runs to the end with a document that nobody has read.", text(blocks().single()))
+    }
+
+    /** It is seen only at the end of a line, and says itself that the word goes on. */
+    @Test
+    fun aSoftHyphenPutsWordsTogetherToo() {
+        at(50f, 100f, "This is a line of text that runs to the end with Nord\u00AD")
+        at(50f, 113f, "See, and a hy\u00AD phen")
+        at(50f, 160f, "Lost half\u00AD")
+        assertEquals(listOf("This is a line of text that runs to the end with NordSee, and a hy phen", "Lost half-"), blocks().map(::text))
+        assertEquals("This is a line of text that runs to the end with Nord-\nSee, and a hy phen\nLost half-", PageLayout.plain(page()))
+        words.clear()
+        for ((r, row) in listOf(listOf("Item", "Notes"), listOf("Lamp", "stands in the gar\u00AD"), listOf("", "den house"), listOf("Oil", "docu-"), listOf("", "ment")).withIndex()) row.forEachIndexed { c, t -> if (t.isNotEmpty()) at(50f + 150 * c, 100f + 13 * r, t) }
+        val whole = listOf(listOf("Item", "Notes"), listOf("Lamp", "stands in the garden house"), listOf("Oil", "document"))
+        assertEquals(whole, cells(blocks().single()))
+        assertEquals("in Excel", whole, Sheets.of(listOf(page())).single().map { r -> r.map { it.text } })
+        assertEquals("as text", whole.joinToString("\n") { it.joinToString("\t") }, PageLayout.plain(page()))
     }
 
     @Test
@@ -182,6 +199,37 @@ class PageLayoutTest {
             assertEquals(t, PageLayout.word(shown(t)))
     }
 
+    /** A chat or a web page can be one page of a PDF. Before, all of its lines were tried, then one less, and so on from each line. */
+    @Test
+    fun aVeryLongPageTakesNoTime() {
+        val from = System.nanoTime()
+        for (r in 0 until 1600) for (c in 0 until 6) at(50f + 90 * c, 100f + 15 * r, "cell${r % 7}")
+        assertEquals(1600, cells(blocks().single()).size)
+        words.clear()
+        // Gaps all over, but no columns.
+        val any = Random(1)
+        for (r in 0 until 1600) {
+            var x = 50f + any.nextInt(100)
+            while (x < 480) x = at(x, 100f + 15 * r, "words of a chat".take(5 + any.nextInt(8)).trim()) + 15 + any.nextInt(80)
+        }
+        assertEquals(1600, PageLayout.plain(page()).lines().size)
+        val took = (System.nanoTime() - from) / 1_000_000
+        assertTrue("$took ms", took < 20_000)
+    }
+
+    /** A long title may cross its columns, text that follows doesn't belong to it. */
+    @Test
+    fun aTableEndsWhereItsColumnsEnd() {
+        for (r in 0..20) if (r != 10) for (c in 0..2) at(50f + 120 * c, 100f + 15 * r, "cell$r")
+        at(50f, 250f, "A long title across them")
+        at(290f, 250f, "cell10")
+        for (r in 21..30) at(50f, 100f + 15 * r, "Some words in a line that goes on to its end, number $r")
+        val all = blocks()
+        assertEquals(21, cells(all.first()).size)
+        assertEquals(listOf("A long title across them", "", "cell10"), cells(all.first())[10])
+        assertTrue(all.drop(1).joinToString { text(it) }.endsWith("number 30"))
+    }
+
     /** [text] on a line as it is shown, its right end at [right]. */
     private fun fromRight(right: Float, y: Float, text: String) {
         val signs = shown(text)
@@ -202,6 +250,14 @@ class PageLayoutTest {
             fromRight(500f, 100f + i, t)
             assertEquals(t, PageLayout.plain(page()))
         }
+    }
+
+    /** By Unicode's rules it would stand the other way round after Arabic; most programs are told not to. */
+    @Test
+    fun aTelephoneNumberBesideArabicStaysAsItIsSeen() {
+        words += Word("هاتف", 200f, 230f, 100f, 10f)
+        words += Word("03-1234567", 140f, 195f, 100f, 10f)
+        assertEquals("هاتف \u200E03-1234567", PageLayout.plain(page()))
     }
 
     @Test

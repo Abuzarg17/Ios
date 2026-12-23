@@ -18,6 +18,7 @@ import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.Collections
 import java.util.IdentityHashMap
 
@@ -67,6 +68,20 @@ object PdfTools {
     } catch (e: InvalidPasswordException) {
         throw LockedPdfException(wrong = password.isNotEmpty())
     }
+
+    /** Whether [file] has a digital signature. False if it can't be opened. */
+    fun isSigned(file: File, password: String = ""): Boolean = runCatching { PDDocument.load(file, password, memory).use { isSigned(it, file) } }.getOrDefault(false)
+
+    /** One that is in the place it names itself. In a file that was written anew since it was signed it isn't, and holds no more. */
+    private fun isSigned(doc: PDDocument, file: File): Boolean = runCatching {
+        doc.signatureDictionaries.any { s ->
+            val range = s.byteRange
+            range.size == 4 && RandomAccessFile(file, "r").use { f ->
+                fun at(n: Int) = f.run { seek(n.toLong()); read().toChar() }
+                at(range[0] + range[1]) == '<' && at(range[2] - 1) == '>'
+            }
+        }
+    }.getOrDefault(false)
 
     /** As [unlock], for a file that only prints: the owner must allow that. */
     fun unlockToPrint(context: Context, from: File, to: File, password: String) {

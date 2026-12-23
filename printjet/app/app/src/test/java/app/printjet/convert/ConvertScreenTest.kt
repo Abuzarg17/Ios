@@ -29,6 +29,7 @@ import app.printjet.pdftools.PdfPictures
 import app.printjet.pdftools.PdfTools
 import app.printjet.screenRule
 import app.printjet.shot
+import app.printjet.text.DocText
 import app.printjet.ui.ConvertNotice
 import app.printjet.ui.ConvertScreen
 import app.printjet.ui.PrintJetTheme
@@ -38,6 +39,7 @@ import app.printjet.until
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
 import org.junit.After
@@ -129,6 +131,7 @@ class ConvertScreenTest {
         assertTrue(has("PDF · 2 pages"))
         for (f in listOf("JPG", "Word", "Excel", "Text", "PowerPoint")) rule.onNode(hasText(f) and hasClickAction()).assertHeightIsAtLeast(48.dp)
         assertFalse("not what it is already", has("Looks the same everywhere"))
+        assertTrue(has("A picture of each page, together in a ZIP"))
         rule.shot("convert-formats")
         format("Excel")
         rule.until { has("File converted") }
@@ -282,6 +285,29 @@ class ConvertScreenTest {
                 tap("Skip")
                 load(report())
                 rule.onNodeWithText("Better layout with AI").performScrollTo().assertIsOff()
+            }
+        }, org.junit.runner.Description.EMPTY).evaluate()
+    }
+
+    /** An Office file doesn't say how many pages it has. */
+    @Test
+    fun severalPicturesAreAnnouncedAsAZip() {
+        show()
+        load(letter())
+        assertTrue(has("A picture of each page; several come in a ZIP"))
+        load(Samples.pdf(File(tmp.root, "Note.pdf"), { at(60f, 80f, "The next meeting is in March.") }))
+        assertTrue(has("A picture of the page"))
+    }
+
+    @Test
+    fun aiSaysThatItDoesNotKnowCorrections() = FakeClaude.Rule().let { r ->
+        r.apply(object : org.junit.runners.model.Statement() {
+            override fun evaluate() {
+                show()
+                val library = Library.of(app)
+                val doc = runBlocking(Dispatchers.IO) { library.add(report()).also { DocText.keep(library, it, listOf("Report", "Corrected")) } }
+                load(listOf(library.uriOf(doc)))
+                assertTrue(has("For Word and Excel. The pages are sent to Anthropic, on the internet. What you corrected in Get text isn't used."))
             }
         }, org.junit.runner.Description.EMPTY).evaluate()
     }

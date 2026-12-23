@@ -156,16 +156,19 @@ internal fun PagesGrid(
         ActionButton(Icons.Outlined.Fullscreen, "Page by page", can) { model.go(Place.One(edit.pages[grid.firstVisibleItemIndex.coerceIn(edit.pages.indices)].id)) }
         ActionButton(Icons.Outlined.CallSplit, "Split", can && edit.pages.size > 1, onClick = onSplit)
         ActionButton(Icons.Outlined.Share, "Share", can) { onShare(all) }
-    } else ActionRow {
-        ActionButton(Icons.Outlined.Fullscreen, "Open", can) { model.go(Place.One(edit.pages.first { it.id in chosen }.id)) }
-        ActionButton(Icons.AutoMirrored.Outlined.RotateRight, "Turn", can) { model.turn(chosen) }
-        OrderButton(edit, chosen, can) { model.move(chosen, it) }
-        ActionButton(Icons.Outlined.FileCopy, "Duplicate", can) { model.duplicate(chosen) }
-        ActionButton(Icons.Outlined.Share, "Share", can) { onShare(chosen) }
-        ActionButton(Icons.AutoMirrored.Outlined.DriveFileMove, "Move to", can) { onSend(true) }
-        ActionButton(Icons.Outlined.ContentCopy, "Copy to", can) { onSend(false) }
-        ActionButton(Icons.Outlined.CallSplit, "Split off", can && edit.pages.size > 1, onClick = onSplit)
-        ActionButton(Icons.Outlined.Delete, "Delete", can, red = true) { onDelete(chosen) }
+    } else {
+        Text("${chosen.size} chosen", Modifier.centredColumn().padding(start = 16.dp, end = 16.dp, top = 8.dp), style = MaterialTheme.typography.titleSmall)
+        ActionRow {
+            ActionButton(Icons.Outlined.Fullscreen, "Open", can) { model.go(Place.One(edit.pages.first { it.id in chosen }.id)) }
+            ActionButton(Icons.AutoMirrored.Outlined.RotateRight, "Turn", can) { model.turn(chosen) }
+            OrderButton(edit, chosen, can) { model.move(chosen, it) }
+            ActionButton(Icons.Outlined.FileCopy, "Duplicate", can) { model.duplicate(chosen) }
+            ActionButton(Icons.Outlined.Share, "Share", can) { onShare(chosen) }
+            ActionButton(Icons.AutoMirrored.Outlined.DriveFileMove, "Move to", can) { onSend(true) }
+            ActionButton(Icons.Outlined.ContentCopy, "Copy to", can) { onSend(false) }
+            ActionButton(Icons.Outlined.CallSplit, "Split off", can && edit.pages.size > 1, onClick = onSplit)
+            ActionButton(Icons.Outlined.Delete, "Delete", can, red = true) { onDelete(chosen) }
+        }
     }
 }
 

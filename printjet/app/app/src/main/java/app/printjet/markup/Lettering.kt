@@ -61,6 +61,12 @@ enum class Font(val label: String, private val asset: String, val styles: Boolea
                 else -> if (serif) SERIF else SANS
             }
         }
+
+        /** By its name: "Arial-BoldMT", "Lato-Heavy", "HelveticaNeue-Bd", "NimbusRomNo9L-Medi", "CMBX12". */
+        fun isBold(name: String): Boolean = name.lowercase().let { n -> listOf("bold", "black", "heavy").any { it in n } || short.containsMatchIn(n) }
+
+        /** "Academy" isn't demi, and "Medium" is hardly bold. */
+        private val short = Regex("(?<!aca)demi|[-_ ](smbd|bd|blk|hv|medi)(cn|ex|ital|it|obl|mt)*([^a-z]|$)|(^|\\+)(cm|sf|ec|la|t5)(ss)?bx")
     }
 }
 

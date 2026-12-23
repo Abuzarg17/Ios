@@ -40,7 +40,7 @@ import app.printjet.pages.Place
 import app.printjet.pages.pages
 
 /** What is asked before something happens on the Pages screens. */
-private enum class PagesQuestion { LEAVE, DELETE_ALL, SPLIT, SCAN }
+private enum class PagesQuestion { LEAVE, DELETE_ALL, SPLIT, SCAN, REPLACE }
 
 /** Pages: their order, new ones, cropping, numbers, footers and backgrounds. */
 @Composable
@@ -68,7 +68,13 @@ fun PagesScreen(model: PagesModel, host: ToolHost) {
     )
     // Until the file is really there nothing may change: what is done meanwhile wouldn't be in it.
     val busy = doing ?: if (made.working) "Saving" else null
-    val output = made.asking { if (model.own()?.scanned == true && edit?.let(model::keepsScan) == false) asking = PagesQuestion.SCAN else made.replace() }
+    var lost by remember { mutableStateOf(emptyList<String>()) }
+    val output = made.asking {
+        lost = model.own()?.let(model::losses).orEmpty()
+        if (model.own()?.scanned == true && edit?.let(model::keepsScan) == false) asking = PagesQuestion.SCAN
+        else if (lost.isNotEmpty()) asking = PagesQuestion.REPLACE
+        else made.replace()
+    }
     val choose = rememberFilePicker(setOf(Kind.PDF)) { model.add(it, single = true) }
     val another = rememberFilePicker(setOf(Kind.PDF), several = true) { model.add(it, single = false) }
     val pictures = rememberPictures(model::say, MOST_PICTURES) { model.addPictures(it) }
@@ -112,7 +118,7 @@ fun PagesScreen(model: PagesModel, host: ToolHost) {
                 onSplit = { asking = PagesQuestion.SPLIT }, onSend = { sending = it }
             )
             ToolFooter(
-                title = busy?.let { "$it…" } ?: if (chosen.isEmpty()) pages(e.pages.size) else "${chosen.size} chosen",
+                title = busy?.let { "$it…" } ?: pages(e.pages.size), // Print and Save take all of them, ticked or not.
                 subtitle = if (files.any { it.hadPassword }) "New file has no password" else if (changed) "Not saved yet" else files.firstOrNull()?.name
             ) {
                 OutlinedButton(onClick = output::print, enabled = busy == null) { Icon(Icons.Outlined.Print, contentDescription = "Print", modifier = Modifier.size(18.dp)) }
@@ -133,19 +139,20 @@ fun PagesScreen(model: PagesModel, host: ToolHost) {
     if (e != null) sending?.let { move -> PageTargets(chosen.size, move, model.own(), onChoose = { sending = null; model.send(chosen, it, move, left = host.back) }, onDismiss = { sending = null }) }
 
     unprotects?.let {
-        Ask("Remove its protection?", "“${it.name}” has a password or limits set by its owner. With other pages it is written anew, without them.", "Go on", model::asked, onYes = it.goOn)
+        val protection = it.name?.let { name -> "“$name” has a password or limits set by its owner. With other pages it is written anew, without them." }
+        Ask(if (protection != null) "Remove its protection?" else "Change the document?", (listOfNotNull(protection) + it.lost).joinToString("\n\n"), "Go on", model::asked, onYes = it.goOn)
     }
 
     val done = { asking = null }
     when (asking.takeIf { e != null || it == PagesQuestion.LEAVE }) {
         null -> {}
         PagesQuestion.LEAVE -> {
-            val lost = when {
+            val gone = when {
                 made.working -> "The document is still being written."
                 coming > 0 -> "The new pages are still being added."
                 else -> "The changes to these pages are lost."
             }
-            if (asks) Ask("Leave without saving?", lost, "Leave", done, dismiss = "Stay") { host.back() }
+            if (asks) Ask("Leave without saving?", gone, "Leave", done, dismiss = "Stay") { host.back() }
             // The work was finished while the question stood there.
             else LaunchedEffect(Unit) { done() }
         }
@@ -154,9 +161,11 @@ fun PagesScreen(model: PagesModel, host: ToolHost) {
             Ask("Delete “${it.name}”?", "These are all of its pages. " + if (bin) "The document goes to the bin." else "The document is deleted for good.", "Delete", done) { model.deleteDocument(host.back) }
         }
         PagesQuestion.SCAN -> Ask(
-            "Replace the scan?", "With these changes it becomes an ordinary PDF: its pages can't be cropped or filtered as a scan any more. To keep the scan, save as a new file.",
+            "Replace the scan?",
+            (listOf("With these changes it becomes an ordinary PDF: its pages can't be cropped or filtered as a scan any more. To keep the scan, save as a new file.") + lost).joinToString("\n\n"),
             "Replace", done
         ) { made.replace() }
+        PagesQuestion.REPLACE -> Ask("Replace the document?", lost.joinToString("\n\n"), "Replace", done) { made.replace() }
         PagesQuestion.SPLIT -> SplitDialog(chosen.size, e!!.pages.size, model.own() != null, done) { each, remove ->
             val ids = e.pages.map { it.id }.filter { chosen.isEmpty() || it in chosen }
             model.split(if (each) ids.map { setOf(it) } else listOf(ids.toSet()), remove) { n ->

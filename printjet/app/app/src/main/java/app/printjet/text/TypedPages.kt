@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import app.printjet.markup.Redaction
 import app.printjet.pdftools.PdfPictures
 import app.printjet.pdftools.PdfStamp
 import app.printjet.pdftools.fit
@@ -14,6 +15,7 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
 import java.io.File
 
 /**
@@ -28,9 +30,12 @@ object TypedPages {
     /** Copies [from] to [out]; [pages] are all its pages as read. [step] runs before each page that is changed. Blocking. */
     fun write(from: File, out: File, pages: List<TextPage?>, step: (done: Int, of: Int) -> Unit) {
         val hand = pages.indices.filter { pages[it]?.handwritten == true }
+        val cut = File(out.path + ".cut")
         try {
-            PDDocument.load(from, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
-                PdfPictures.use(from) { pictures ->
+            // Programs draw notes, stamps and filled-in fields over the page: there the old writing would stand on the typed letters.
+            val base = if (withoutNotes(from, hand, cut)) cut else from
+            PDDocument.load(base, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+                PdfPictures.use(base) { pictures ->
                     hand.forEachIndexed { i, n ->
                         step(i, hand.size)
                         val page = doc.getPage(n)
@@ -48,7 +53,17 @@ object TypedPages {
         } catch (e: Throwable) {
             out.delete()
             throw e
+        } finally {
+            cut.delete()
         }
+    }
+
+    /** Writes [from] to [out] with everything that lies over [pages] in the pages themselves, but for links. False if there is nothing. */
+    private fun withoutNotes(from: File, pages: List<Int>, out: File): Boolean = PDDocument.load(from, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+        val with = pages.map(doc::getPage).filter { p -> p.annotations.any { it !is PDAnnotationLink } }
+        with.forEach { Redaction.drawAnnotations(doc, it) }
+        if (with.isNotEmpty()) doc.save(out)
+        with.isNotEmpty()
     }
 
     /** [picture] with each handwritten line covered in the paper's colour and written again. */

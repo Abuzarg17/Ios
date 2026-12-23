@@ -134,7 +134,7 @@ fun ConvertScreen(model: ConvertModel, host: ToolHost) {
                         Row2(f.label, hint(f, model.sources), leading = { IconBadge(f.icon) }, onClick = { model.choose(f) })
                     }
                 }
-                if (model.canUseAi) AiChoice(model.ai) { model.ai = it }
+                if (model.canUseAi) AiChoice(model.ai, corrected = model.sources.any { it.known != null }) { model.ai = it }
             }
         }
     }
@@ -175,7 +175,7 @@ private fun RunningPanel(c: Conversion) = Panel {
 }
 
 @Composable
-private fun AiChoice(on: Boolean, onChange: (Boolean) -> Unit) = Panel {
+private fun AiChoice(on: Boolean, corrected: Boolean, onChange: (Boolean) -> Unit) = Panel {
     Row(
         Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange).heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -183,7 +183,7 @@ private fun AiChoice(on: Boolean, onChange: (Boolean) -> Unit) = Panel {
         Column(Modifier.weight(1f)) {
             Text("Better layout with AI", style = MaterialTheme.typography.bodyLarge)
             Text(
-                "For Word and Excel. The pages are sent to Anthropic, on the internet.",
+                "For Word and Excel. The pages are sent to Anthropic, on the internet." + if (corrected) " What you corrected in Get text isn't used." else "",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -245,7 +245,11 @@ private fun article(f: Format) = when (f) {
 /** What comes out, where it isn't clear from the name. */
 private fun hint(f: Format, from: List<ConvertSource>) = when (f) {
     Format.PDF -> if (from.size > 1) "One PDF with all pages" else "Looks the same everywhere"
-    Format.JPG -> if (from[0].pages == 1) "A picture of the page" else "A picture of each page"
+    Format.JPG -> when (from[0].pages) {
+        0 -> "A picture of each page; several come in a ZIP"
+        1 -> "A picture of the page"
+        else -> "A picture of each page, together in a ZIP"
+    }
     Format.WORD -> "The text, to edit (DOCX)"
     Format.EXCEL -> "Tables, a sheet for each page (XLSX)"
     Format.TEXT -> "Only the words (TXT)"

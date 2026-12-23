@@ -180,7 +180,7 @@ object PdfStamp {
         for ((index, onPage) in stamps.groupBy { it.page }) {
             val page = doc.getPage(index)
             val (w, h) = shownSize(page)
-            append(doc, page) { content ->
+            DrawingState.append(doc, page) { content ->
                 for (s in onPage) {
                     val image = pictures.getOrPut(s.signature.file to s.color) {
                         val b = tinted(s.signature, s.color)
@@ -221,7 +221,7 @@ object PdfStamp {
                     }
                 }
             }
-            append(doc, page) { it.drawForm(drawing) }
+            DrawingState.append(doc, page) { it.drawForm(drawing) }
         }
     }
 
@@ -266,10 +266,6 @@ object PdfStamp {
             throw e
         }
     }
-
-    /** Draws over what the page has, whatever drawing state its own content leaves behind. */
-    private fun append(doc: PDDocument, page: PDPage, draw: (PDPageContentStream) -> Unit) =
-        PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use(draw)
 
     private fun turn(page: PDPage) = ((page.rotation % 360) + 360) % 360
 

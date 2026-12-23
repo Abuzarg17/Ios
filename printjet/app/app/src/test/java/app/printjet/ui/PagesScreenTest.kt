@@ -65,7 +65,9 @@ import app.printjet.pages.PageTarget
 import app.printjet.pages.PagesModel
 import app.printjet.pages.Place
 import app.printjet.pages.Side
+import app.printjet.pages.keepObjects
 import app.printjet.pages.scanIn
+import app.printjet.pages.signed
 import app.printjet.pages.wordPdf
 import app.printjet.pages.wordsOf
 import app.printjet.screenRule
@@ -213,6 +215,7 @@ class PagesScreenTest {
         page(6).performClick()
         page(6).assertIsOn()
         rule.onNodeWithText("2 chosen").assertExists()
+        rule.onNodeWithText("8 pages").assertExists("Print and Save take all of them")
         drag(6, 4) { rule.shot("pages-drag-two") }
         assertEquals(listOf("Three", "Four", "Five", "Two", "Six", "One", "Seven", "Eight"), order)
         icon("Undo")
@@ -692,6 +695,28 @@ class PagesScreenTest {
         rule.runOnUiThread { model.split(listOf(setOf(edit.pages.last().id)), remove = false) {} }
         rule.until { model.busy.value == null && library.docs.value.size == 4 }
         assertEquals(pin, library.docs.value.last().lock)
+    }
+
+    @Test
+    fun savingInPlaceAsksWhenASignatureOrObjectsAreLost() {
+        show()
+        val doc = runBlocking { library.add(signed(wordPdf(app, "Contract", words))) }.also { keepObjects(library, it) }
+        val before = library.fileOf(doc).readBytes()
+        open(doc)
+        page(1).performClick()
+        action("Turn")
+        tap("Save")
+        tap("Replace “Contract”")
+        rule.onNodeWithText("“Contract” is digitally signed. The signature won't be valid any more.", substring = true).assertExists()
+        rule.onNodeWithText("What was added to “Contract” with Edit PDF stays, but can't be changed any more.", substring = true).assertExists()
+        rule.shot("pages-replace-signed")
+        tap("Cancel")
+        assertTrue(before.contentEquals(library.fileOf(doc).readBytes()))
+        tap("Save")
+        tap("Replace “Contract”")
+        tap("Replace")
+        rule.until { shown.size == 1 }
+        assertFalse(before.contentEquals(library.fileOf(doc).readBytes()))
     }
 
     @Test

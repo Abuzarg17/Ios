@@ -15,6 +15,13 @@ import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
+import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionURI
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationMarkup
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAppearanceDictionary
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAppearanceStream
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDAcroForm
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDTextField
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -172,6 +179,45 @@ class SearchTextTest {
         assertFalse("the writing is gone", (150..550).any { x -> (145..190).any { y -> t.getPixel(x, y) == Color.BLUE } })
         assertEquals("in the paper's colour", 0xFFFFEEAA.toInt(), t.getPixel(590, 142))
         assertTrue("typed instead", (100..400).any { x -> (140..196).any { y -> Color.luminance(t.getPixel(x, y)) < .2f } })
+    }
+
+    /** Notes and fields are drawn over the page: the old writing would stand on the typed letters. */
+    @Test
+    fun oldWritingInNotesAndFieldsGoesIntoThePicture() {
+        val from = file("notes.pdf")
+        PDDocument().use { d ->
+            val page = PDPage(PDRectangle.A4).also(d::addPage)
+            fun look(red: Float, blue: Float) = PDAppearanceDictionary().also { a ->
+                a.setNormalAppearance(PDAppearanceStream(d).also { s ->
+                    s.bBox = PDRectangle(100f, 20f)
+                    s.resources = PDResources()
+                    PDPageContentStream(d, s).use { it.setNonStrokingColor(red, 0f, blue); it.addRect(0f, 0f, 100f, 20f); it.fill() }
+                })
+            }
+            fun ink(top: Float) = PDAnnotationMarkup().also { it.cosObject.setName(COSName.SUBTYPE, "Ink"); it.rectangle = PDRectangle(100f, 842 - top, 100f, 20f); it.appearance = look(0f, 1f) }
+            val form = PDAcroForm(d).also { d.documentCatalog.acroForm = it }
+            val field = PDTextField(form).also { it.partialName = "name"; it.cosObject.setString(COSName.V, "Ann") }
+            field.widgets.single().run { rectangle = PDRectangle(100f, 442f, 100f, 20f); appearance = look(1f, 0f); this.page = page }
+            form.fields = listOf(field)
+            val link = PDAnnotationLink().also { it.rectangle = PDRectangle(300f, 300f, 50f, 20f); it.action = PDActionURI().also { a -> a.uri = "https://example.org" } }
+            // One under the typed line, one elsewhere on the page.
+            page.annotations = listOf(ink(110f), ink(300f), link, field.widgets.single())
+            PDPage(PDRectangle.A4).also(d::addPage).annotations = listOf(ink(300f))
+            d.save(from)
+        }
+        val hand = TextPage(listOf(TextPiece(0, Box(.1f, .1f, .6f, .14f), "Dear Ann", hand = true)), TextSource.AI)
+        TypedPages.write(from, file("notes-typed.pdf"), listOf(hand, null)) { _, _ -> }
+        PDDocument.load(file("notes-typed.pdf")).use { d ->
+            assertEquals("only the link is left", listOf("Link"), d.getPage(0).annotations.map { it.subtype })
+            assertEquals("not on the page without handwriting", listOf("Ink"), d.getPage(1).annotations.map { it.subtype })
+            assertEquals(0, d.documentCatalog.acroForm.fields.size)
+        }
+        val b = PdfPictures.use(file("notes-typed.pdf")) { it.draw(0, 1f) }
+        fun blue(x: Int, y: Int) = b.getPixel(x, y).let { Color.blue(it) > 200 && Color.red(it) < 90 }
+        assertFalse("covered", blue(190, 108))
+        assertTrue("what isn't handwriting stays to be seen", blue(150, 290))
+        assertTrue(b.getPixel(150, 390).let { Color.red(it) > 200 && Color.blue(it) < 90 })
+        assertFalse(File(file("notes-typed.pdf").path + ".cut").exists())
     }
 
     @Test

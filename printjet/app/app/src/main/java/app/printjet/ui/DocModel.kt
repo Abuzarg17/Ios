@@ -14,6 +14,7 @@ import app.printjet.files.Doc
 import app.printjet.files.FilePrefs
 import app.printjet.files.Kind
 import app.printjet.files.Library
+import app.printjet.files.Losses
 import app.printjet.files.NewDoc
 import app.printjet.files.clearFolder
 import app.printjet.office.OfficeFile
@@ -502,6 +503,12 @@ class DocModel(app: Application) : AndroidViewModel(app) {
         }
         ReceiptData.follow(library.side(s.doc), side, which)
         return side.takeIf { it.isDirectory }
+    }
+
+    /** What [doc], the document open here or another one, loses when its pages change; see Losses. */
+    internal suspend fun losses(doc: Doc): List<String> = withContext(Dispatchers.IO) {
+        PdfTools.init(getApplication())
+        Losses.of(library, doc, PdfTools.isSigned(library.fileOf(now(doc)), if (id == doc.id) password.orEmpty() else ""))
     }
 
     /** Whether the pages of a scan can still be adjusted after some of them are taken out: its pictures are those of the PDF. */

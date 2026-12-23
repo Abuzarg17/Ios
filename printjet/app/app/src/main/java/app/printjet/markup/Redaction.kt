@@ -4,6 +4,7 @@ import android.graphics.PointF
 import android.util.Log
 import androidx.compose.ui.geometry.Rect
 import app.printjet.pdftools.AF
+import app.printjet.pdftools.DrawingState
 import app.printjet.pdftools.form
 import app.printjet.pdftools.isFile
 import com.tom_roush.pdfbox.contentstream.operator.Operator
@@ -59,7 +60,7 @@ internal object Redaction {
         if (touched.isEmpty()) return
         draftFields(doc, touched.filterIsInstance<PDAnnotationWidget>())
         val drawn = identities(emptyList())
-        PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { c ->
+        DrawingState.append(doc, page) { c ->
             for (a in touched) {
                 if (a is PDAnnotationPopup || a.isHidden || a.isNoView) continue
                 val look = runCatching { a.normalAppearanceStream }.getOrNull() ?: continue

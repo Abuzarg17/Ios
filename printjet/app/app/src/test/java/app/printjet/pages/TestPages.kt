@@ -10,6 +10,7 @@ import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.interactive.digitalsignature.PDSignature
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.File
 
@@ -35,6 +36,17 @@ internal fun wordPdf(app: Application, name: String, words: List<String>, wide: 
         }
     }
 }
+
+/** The PDF with a digital signature. Nobody would trust it, but it stands in the place it names. */
+internal fun signed(from: File): File = File(from.parentFile, "signed").apply { mkdirs() }.let { File(it, from.name) }.also { to ->
+    PDDocument.load(from).use { d ->
+        d.addSignature(PDSignature().also { it.setFilter(PDSignature.FILTER_ADOBE_PPKLITE); it.setSubFilter(PDSignature.SUBFILTER_ADBE_PKCS7_DETACHED) }) { ByteArray(64) { 1 } }
+        to.outputStream().use(d::saveIncremental)
+    }
+}
+
+/** What Edit PDF keeps beside a document, so that its objects can be changed again. */
+internal fun keepObjects(library: Library, doc: Doc) = File(library.side(doc), "markup/markup.json").run { parentFile!!.mkdirs(); writeText("[]") }
 
 /** The first word of each page. */
 internal fun wordsOf(f: File): List<String> = PDDocument.load(f).use { d ->

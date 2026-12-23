@@ -5,12 +5,14 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Looper
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import app.printjet.ai.AiException
 import app.printjet.ai.FakeClaude
 import app.printjet.convert.Format
 import app.printjet.docscan.OcrScript
 import app.printjet.docscan.TextReader
+import app.printjet.files.Doc
 import app.printjet.files.ItemLock
 import app.printjet.files.Library
 import app.printjet.pdftools.PdfTools
@@ -25,6 +27,7 @@ import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import app.printjet.onMain
 import java.io.File
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -56,6 +59,7 @@ class TranslateModelTest {
     private lateinit var model: TranslateModel
     private val german = Languages.of("de")!!
     private val french = Languages.of("fr")!!
+    private val spanish = Languages.of("es")!!
 
     /** What the phone's reader finds on a picture. */
     private var onPictures = ""
@@ -906,6 +910,172 @@ class TranslateModelTest {
         model.listen(original = false) { read = it }
         settled { read != null }
         assertTrue(Library.of(app).isPrivate(listOf(read!!)))
+    }
+
+    // What the iPhone's second reader found, here too.
+
+    private fun save() {
+        onMain { model.write(Format.TEXT) }
+        model.saved()
+    }
+
+    @Test
+    fun aHalfDoneOtherLanguageStaysUntilItIsFinished() {
+        open(long)
+        translate(german)
+        failAt(3)
+        translate(french)
+        model.editText(0, "New words.")
+        ai.whileAsking = { echo(ai) }
+        translate(german)
+        assertTrue(model.translation.text(original = false).startsWith("German: New words."))
+        assertEquals("German was only mended", french, model.attemptInto)
+        translate(spanish)
+        assertEquals(spanish, model.language)
+        assertEquals("and Spanish is another one", french, model.attemptInto)
+        save()
+        assertEquals(Loss.ATTEMPT, model.loss)
+        val asked = ai.asked.size
+        model.finishAttempt()
+        settled()
+        assertTrue(model.translation.text(original = false).startsWith("French: New words."))
+        assertFalse("done before", ai.asked.drop(asked).any { it.prompt.substringAfter(LIST).contains("Paragraph 8.") })
+        assertNull("it is finished", model.attemptInto)
+    }
+
+    @Test
+    fun aHalfDoneOtherLanguageSurvivesAndroidDuringTheNextWork() {
+        open(long)
+        translate(german)
+        failAt(3)
+        translate(french)
+        model.editText(0, "New words.")
+        val go = java.util.concurrent.CountDownLatch(1)
+        val asked = ai.asked.size
+        ai.whileAsking = {
+            echo(ai)
+            go.await()
+        }
+        model.translate(german)
+        settled { ai.asked.size > asked }
+        model.editTranslation(1, "Von Hand")
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        settled { drafts.any { it.name == "draft.json" && it.readText().contains("Von Hand") } }
+        val old = model
+        model = TranslateModel(app)
+        settled()
+        assertEquals(german, model.language)
+        assertEquals(french, model.attemptInto)
+        old.forget()
+        go.countDown()
+        settled()
+    }
+
+    @Test
+    fun aCorrectionStaysOutOfTheOtherPagesOfAHalfDoneOne() {
+        open(pdf("Book.pdf", *Array(60) { "Page number $it of the book" }))
+        translate(german)
+        fun part(to: Language, vararg pages: Int) {
+            model.aiReads = true
+            translate(to)
+            assertEquals(Step.PART, model.step)
+            model.clearPart()
+            pages.forEach { model.choosePart(it, true) }
+            model.translatePart()
+            settled()
+        }
+        val asked = ai.asked.size
+        ai.whileAsking = {
+            ai.answers.apply { clear(); add("""{"original":"Read","translation":"Lu"}""") }
+            if (ai.asked.size == asked + 2) ai.problem = AiException("The AI is busy. Try again in a minute.")
+        }
+        part(french, 0, 1)
+        assertEquals(french, model.attemptInto)
+        part(spanish, 2, 3)
+        assertEquals(spanish, model.language)
+        model.editText(0, "Page 3, corrected")
+        model.finishAttempt()
+        settled()
+        assertEquals(french, model.language)
+        assertEquals("Read\n\nRead", model.translation.text(original = true))
+    }
+
+    @Test
+    fun whatAnotherToolChangedIsNotReplaced() {
+        val library = Library.of(app)
+        open(file("note.txt", "Hello"))
+        translate(german)
+        val doc = onMain { library.add(model.write(Format.TEXT), side = model.side) }
+        model.forget()
+        settled()
+        open(library.fileOf(doc))
+        fun replace() {
+            assertTrue(model.replaceable)
+            onMain { library.replace(doc.id, model.write(Format.TEXT), model.side) }
+            model.replaced()
+            assertFalse(model.unsaved)
+        }
+        model.editTranslation(0, "Hallo")
+        replace()
+        model.editTranslation(0, "Guten Tag")
+        replace()
+        model.editTranslation(0, "Servus")
+        again()
+        assertTrue("also after Android closed PrintJet", model.replaceable)
+        runBlocking { library.replace(doc.id, file("signed.txt", "Signed")) }
+        assertFalse(model.replaceable)
+        again()
+        assertFalse(model.replaceable)
+        model.open(listOf(Uri.fromFile(file("next.txt", "Next"))))
+        model.saveThenNext(replace = true)
+        settled { model.message != null && !model.opening }
+        assertEquals("This document was changed or is gone. Save it as a new one.", model.message)
+        assertEquals("Signed", library.fileOf(library.tree[doc.id]!!).readText())
+        assertTrue(model.unsaved)
+    }
+
+    private fun lock(doc: Doc) = runBlocking { Library.of(app).update(doc.id) { it.copy(lock = ItemLock("x", false)) } }
+
+    @Test
+    fun nothingShowsOfADocumentThatGotAPinAfterItWasLeft() {
+        val library = Library.of(app)
+        val doc = runBlocking { library.add(file("Diary.txt", "Dear me")) }
+        open(library.fileOf(doc))
+        translate(german)
+        later()
+        // Something else was asked for, and it isn't saved.
+        model.close()
+        settled()
+        assertEquals("German: Dear me", model.translation.text(original = false))
+        assertTrue(drafts.any { it.name == "draft.json" })
+        lock(doc)
+        settled { model.language == null }
+        assertEquals(Step.START, model.step)
+        settled { drafts.isEmpty() }
+    }
+
+    @Test
+    fun norAfterAndroidClosedPrintJet() {
+        val library = Library.of(app)
+        val doc = runBlocking { library.add(file("Diary.txt", "Dear me")) }
+        // A page of it, sent here by another tool.
+        val page = file("Page 1.txt", "Dear me").also { library.madeFrom(it, listOf(doc)) }
+        open(page)
+        translate(german)
+        later()
+        model.viewModelScope.cancel()
+        // After a new start nobody knows any more what the page is from.
+        library.madeFrom(page, emptyList())
+        again()
+        assertEquals("German: Dear me", model.translation.text(original = false))
+        later()
+        model.viewModelScope.cancel()
+        lock(doc)
+        model = TranslateModel(app)
+        settled()
+        assertNull(model.language)
+        assertEquals(Step.START, model.step)
+        settled { drafts.isEmpty() }
     }
 
     companion object {

@@ -236,7 +236,7 @@ object PageContent {
                 end = placed.last().second
             }
             val name = font.name.orEmpty()
-            val bold = listOf("bold", "black", "heavy").any { it in name.lowercase() } || font.fontDescriptor?.isForceBold == true || (font.fontDescriptor?.fontWeight ?: 0f) >= 600f
+            val bold = Font.isBold(name) || font.fontDescriptor?.isForceBold == true || (font.fontDescriptor?.fontWeight ?: 0f) >= 600f
             val italic = listOf("italic", "oblique").any { it in name.lowercase() } || font.fontDescriptor?.isItalic == true
             val color = runCatching { (if (mode == RenderingMode.STROKE) state.strokingColor else state.nonStrokingColor).toRGB() }.getOrDefault(0)
             runs += Run(

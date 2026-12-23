@@ -1,6 +1,7 @@
 package app.printjet.text
 
 import android.icu.lang.UCharacter
+import app.printjet.pdftools.DrawingState
 import app.printjet.pdftools.PdfStamp
 import app.printjet.scan.PdfWriter
 import com.tom_roush.pdfbox.contentstream.PDContentStream
@@ -18,7 +19,6 @@ import com.tom_roush.pdfbox.pdfparser.PDFStreamParser
 import com.tom_roush.pdfbox.pdfwriter.ContentStreamWriter
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
-import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.common.PDStream
 import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
@@ -63,7 +63,7 @@ object SearchText {
             resources.setItem(COSName.FONT, fonts)
             page.resources = PDResources(resources)
             @Suppress("DEPRECATION")
-            PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { it.appendRawCommands(content) }
+            DrawingState.append(doc, page) { it.appendRawCommands(content) }
         }
     }
 

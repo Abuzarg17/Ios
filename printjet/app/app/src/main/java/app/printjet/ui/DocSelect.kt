@@ -59,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +81,7 @@ import app.printjet.files.DocTree
 import app.printjet.files.FilePrefs
 import app.printjet.files.Kind
 import app.printjet.files.Library
+import kotlinx.coroutines.launch
 
 /** A button of a bar under a document. */
 internal class BarButton(val title: String, val icon: ImageVector, val enabled: Boolean = true, val isDanger: Boolean = false, val run: () -> Unit)
@@ -131,16 +133,19 @@ internal fun DocSelect(doc: Doc, model: DocModel, pages: DocPages, docs: List<Do
     val which = picked.sorted()
     var ask by remember { mutableStateOf<Ask?>(null) }
     val unlock = rememberUnlock()
+    val scope = rememberCoroutineScope()
     val all = picked.size == pages.count
     fun count(n: Int) = if (n == 1) "1 page" else "$n pages"
 
     /** Asks only when the document loses something that Undo or the user may not expect. */
     fun changing(verb: String, run: () -> Unit) {
-        val lost = listOfNotNull(
-            "It will have no password any more.".takeIf { model.hadPassword },
-            "It becomes a plain PDF: Adjust won't be possible any more.".takeIf { doc.scanned && !model.keepsScan(doc) }
-        )
-        if (lost.isEmpty()) run() else ask = Ask.Sure("$verb and change “${doc.name}”?", lost.joinToString(" "), verb, run)
+        scope.launch {
+            val lost = listOfNotNull(
+                "It will have no password any more.".takeIf { model.hadPassword },
+                "It becomes a plain PDF: Adjust won't be possible any more.".takeIf { doc.scanned && !model.keepsScan(doc) }
+            ) + model.losses(doc)
+            if (lost.isEmpty()) run() else ask = Ask.Sure("$verb and change “${doc.name}”?", lost.joinToString(" "), verb, run)
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -219,14 +224,13 @@ internal fun DocSelect(doc: Doc, model: DocModel, pages: DocPages, docs: List<Do
         ) { to ->
             ask = null
             val go = { model.send(doc, a.which, to, a.move, onGone) }
-            val lost = (to as? PageTarget.Into)?.let { t ->
-                listOfNotNull(
-                    "It will have no password any more.".takeIf { t.doc.id == doc.id && model.hadPassword },
-                    "It becomes a plain PDF: Adjust won't be possible any more.".takeIf { t.doc.scanned }
-                )
-            }.orEmpty()
-            if (to is PageTarget.Into && lost.isNotEmpty()) ask = Ask.Sure("Add pages to “${to.doc.name}”?", lost.joinToString(" "), "Add", go)
-            else go()
+            if (to is PageTarget.Into) scope.launch {
+                val lost = listOfNotNull(
+                    "It will have no password any more.".takeIf { to.doc.id == doc.id && model.hadPassword },
+                    "It becomes a plain PDF: Adjust won't be possible any more.".takeIf { to.doc.scanned }
+                ) + model.losses(to.doc)
+                if (lost.isEmpty()) go() else ask = Ask.Sure("Add pages to “${to.doc.name}”?", lost.joinToString(" "), "Add", go)
+            } else go()
         }
         null -> {}
     }

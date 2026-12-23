@@ -13,12 +13,13 @@ import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
+import java.text.Normalizer
 
 /**
  * Whether the text that a page of a PDF brings is all it says. A scan can have a line printed on
  * it: the name of the app that made it, a web address, a court's filing line. Such a page is read
- * from its picture too, and what says clearly more counts. So a title page or a slide with a photo
- * keeps its own exact words. The one rule for every tool that needs the text of a page.
+ * from its picture too, and what says more counts. A title page or a slide with a photo keeps its own
+ * exact words, if the photo holds hardly any. The one rule for every tool that needs the text of a page.
  */
 internal object LittleText {
 
@@ -33,8 +34,8 @@ internal object LittleText {
     /** Whether the picture of [page] may say more than its own text, which has so many [letters]. */
     fun mayBeMore(letters: Int, page: PDPage): Boolean = letters in FEW until LITTLE && runCatching { showsLargePicture(page) }.getOrDefault(false)
 
-    /** Whether so many letters [read] on the page's picture count, and not the page's [own]. */
-    fun isMore(read: Int, own: Int): Boolean = read >= 2 * own
+    /** Whether so many letters [read] on the page's picture count, and not the page's [own]. A quarter more: a wrong letter does less harm than a short note that is left out. */
+    fun isMore(read: Int, own: Int): Boolean = read * 4 > own * 5
 
     /** By the pixels of what the page draws, without decoding any of it. A scan can also be cut into strips. */
     private fun showsLargePicture(page: PDPage): Boolean {
@@ -92,6 +93,30 @@ internal abstract class OwnFinder : PDFTextStripper() {
         if (graphicsState.textState.renderingMode == RenderingMode.NEITHER) unseen++ else seen++
         super.processTextPosition(text)
     }
+
+    override fun writePage() {
+        for (signs in charactersByArticle) signs.replaceAll(::asSeen)
+        super.writePage()
+    }
+
+    /**
+     * Arabic has one sign for lam and alef, and PdfBox puts marks to the letter they are drawn over.
+     * Such letters are in the order they are read in, but PdfBox turns a word that runs from the right
+     * round letter by letter, as if they were in the order they are seen in: then they swap.
+     */
+    private fun asSeen(sign: TextPosition): TextPosition {
+        val letters = sign.unicode?.let { if (it.any { c -> c in '\uFB1D'..'\uFDFF' || c in '\uFE70'..'\uFEFC' }) Normalizer.normalize(it, Normalizer.Form.NFKC) else it }
+        if (letters == null || !severalFromTheRight(letters)) return sign
+        return TextPosition(
+            sign.rotation, sign.pageWidth, sign.pageHeight, sign.textMatrix, sign.endX, sign.endY, sign.height, sign.individualWidths.sum(), sign.widthOfSpace,
+            letters.reversed(), sign.characterCodes, sign.font, sign.fontSize, sign.fontSizeInPt.toInt()
+        )
+    }
+
+    /** The letters of [sign], of those the page is written with, in the order they are read in. */
+    protected fun asRead(sign: TextPosition): String = sign.unicode.let { if (severalFromTheRight(it)) it.reversed() else it }
+
+    private fun severalFromTheRight(s: String) = s.length > 1 && s.any { Character.getDirectionality(it).let { d -> d == Character.DIRECTIONALITY_RIGHT_TO_LEFT || d == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC } }
 
     /** [LittleText.mayBeMore], after the page. Unseen text is what was read on its picture before. */
     protected fun mayBeMore(letters: Int, page: PDPage) = unseen < LittleText.FEW && LittleText.mayBeMore(letters, page)

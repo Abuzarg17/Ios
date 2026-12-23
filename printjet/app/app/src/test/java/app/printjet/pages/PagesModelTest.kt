@@ -435,6 +435,72 @@ class PagesModelTest {
         assertEquals(listOf("one", "alpha"), words(target))
     }
 
+    @Test
+    fun whatTheDocumentsLoseIsAskedAboutBeforePagesMove() {
+        val from = runBlocking { library.add(signed(wordPdf(app, "Contract", five))) }
+        val to = keep("Letters", listOf("one")).also { keepObjects(library, it) }
+        open(library.uriOf(from))
+        fun files() = listOf(from, to).map { library.fileOf(it).readBytes().toList() }
+        val before = files()
+        model.send(at(0), PageTarget.Document(to), move = true) { error("stays open") }
+        wait { model.unprotects.value != null && model.busy.value == null }
+        assertNull("no password", model.unprotects.value!!.name)
+        val objects = "What was added to “Letters” with Edit PDF stays, but can't be changed any more."
+        assertEquals(listOf(objects, "“Contract” is digitally signed. The signature won't be valid any more."), model.unprotects.value!!.lost)
+        assertEquals("nothing is done yet", before, files())
+        model.unprotects.value!!.goOn()
+        model.asked()
+        idle()
+        assertEquals(listOf("one", "alpha") to five.drop(1), words(to) to words(from))
+        // Both are gone now, so there is nothing to ask any more.
+        model.send(at(0), PageTarget.Document(to), move = true) { error("stays open") }
+        idle()
+        assertNull(model.unprotects.value)
+        assertEquals(listOf("one", "alpha", "bravo"), words(to))
+        // A copy leaves this one alone.
+        val other = runBlocking { library.add(signed(wordPdf(app, "Other", five))) }
+        model.close()
+        open(library.uriOf(other))
+        model.send(at(0), PageTarget.Document(to), move = false) { error("stays open") }
+        idle()
+        assertNull(model.unprotects.value)
+    }
+
+    @Test
+    fun pagesThatArrivedButCannotGoHereAreSaidSo() {
+        val from = keep("From")
+        val to = keep("To", listOf("one"))
+        open(library.uriOf(from))
+        model.tap(ids[0])
+        // As soon as the pages are in the other document, this one can't be written any more.
+        val spoil = CoroutineScope(Dispatchers.Unconfined).launch { library.docs.collect { if (library.tree[to.id]?.pages == 2) library.fileOf(from).run { delete(); mkdirs(); resolve("x").createNewFile() } } }
+        model.send(at(0), PageTarget.Document(to), move = true) { error("stays open") }
+        idle()
+        spoil.cancel()
+        assertEquals("1 page copied to “To”, but it couldn't be removed here. The phone may be full.", model.message.value)
+        assertEquals("no tick invites to do it again", emptySet<Long>(), model.chosen.value)
+        assertEquals(listOf("one", "alpha"), words(to))
+        assertEquals("they are still here", five, order)
+        assertNull(model.notice.value)
+    }
+
+    @Test
+    fun partsThatAreThereWhileTheDocumentCannotGoAreSaidSo() {
+        val doc = keep("Whole")
+        open(library.uriOf(doc))
+        model.chooseAll(true)
+        val list = File(library.fileOf(doc).parentFile!!.parentFile, "index.json.part")
+        val spoil = CoroutineScope(Dispatchers.Unconfined).launch { library.docs.collect { all -> if (all.any { it.name == "Whole page 5" }) list.mkdirs() } }
+        model.split(ids.map { setOf(it) }, remove = true) { error("not done") }
+        idle()
+        spoil.cancel()
+        list.deleteRecursively()
+        assertEquals("The new documents are in My files, but “Whole” couldn't be deleted. The phone may be full.", model.message.value)
+        assertEquals(emptySet<Long>(), model.chosen.value)
+        assertNull(library.tree[doc.id]!!.binned)
+        assertEquals(5, library.docs.value.count { it.name.startsWith("Whole page") })
+    }
+
     private fun picture(name: String) = File(app.cacheDir, "$name.png").also { f -> f.outputStream().use { Bitmap.createBitmap(300, 200, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) } }
 
     @Test

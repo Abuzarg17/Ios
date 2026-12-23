@@ -54,6 +54,7 @@ import app.printjet.markup.ShapeKind
 import app.printjet.markup.Signed
 import app.printjet.markup.Templates
 import app.printjet.markup.Words
+import app.printjet.pages.signed
 import app.printjet.pdftools.PdfTools
 import app.printjet.screenRule
 import app.printjet.shot
@@ -491,6 +492,26 @@ class MarkupScreenTest {
         rule.until { shown.isNotEmpty() }
         assertEquals(listOf(doc.id), shown)
         assertTrue(File(library.side(doc), "markup/markup.json").isFile)
+    }
+
+    @Test
+    fun aSignatureThatIsLostIsAskedAbout() {
+        val library = Library.of(app)
+        val doc = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { library.add(signed(form())) }
+        val shown = mutableListOf<String>()
+        model.open(listOf(library.uriOf(doc)), null)
+        rule.setContent { PrintJetTheme { MarkupScreen(model, ToolHost(back = {}, print = {}, show = { shown += it })) } }
+        rule.until { runCatching { page.fetchSemanticsNode() }.isSuccess }
+        model.choose(MarkTool.SHAPES)
+        model.place(model.prefs.shape(ShapeKind.OVAL))
+        rule.waitForIdle()
+        tap(0.5f, 0.5f)
+        press("Save")
+        press("Replace “Club form”")
+        rule.onNodeWithText("Its digital signature is lost. Save as a new file to keep both.").assertExists()
+        assertTrue(shown.isEmpty())
+        press("Replace")
+        rule.until { shown.isNotEmpty() }
     }
 
     @Test

@@ -11,18 +11,29 @@ import app.printjet.pdftools.PdfTools
 import app.printjet.pdftools.Watermark
 import app.printjet.pdftools.fit
 import app.printjet.scan.Corners
+import com.tom_roush.pdfbox.cos.COSArray
 import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSNumber
 import com.tom_roush.pdfbox.cos.COSStream
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDDocumentNameDictionary
+import com.tom_roush.pdfbox.pdmodel.PDEmbeddedFilesNameTreeNode
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.common.filespecification.PDComplexFileSpecification
+import com.tom_roush.pdfbox.pdmodel.common.filespecification.PDEmbeddedFile
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
+import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDDestination
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitRectangleDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitWidthDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageXYZDestination
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDAcroForm
@@ -120,6 +131,30 @@ class PageFileTest {
         assertEquals("the picture is in the file once", pictures(from), pictures(out))
         PDDocument.load(out).use { doc -> assertEquals(listOf(0, 90, 0, 0, 0), doc.pages.map { it.rotation }) }
         assertTrue("${out.length()} of ${from.length()}", out.length() < from.length() * 1.1)
+    }
+
+    @Test
+    fun filesAttachedToThePdfStayAlsoWithAPassword() {
+        val from = words("attached", "alpha", "bravo")
+        PDDocument.load(from).use { d ->
+            val file = PDEmbeddedFile(d, "a,b\n1,2".byteInputStream()).also { it.subtype = "text/csv" }
+            val spec = PDComplexFileSpecification().also { it.file = "table.csv"; it.embeddedFile = file }
+            d.documentCatalog.names = PDDocumentNameDictionary(d.documentCatalog).also { n -> n.embeddedFiles = PDEmbeddedFilesNameTreeNode().also { it.names = mapOf("table.csv" to spec) } }
+            d.save(from)
+        }
+        fun attached(f: File) = PDDocument.load(f).use { d -> d.documentCatalog.names?.embeddedFiles?.names.orEmpty().mapValues { (_, s) -> String(s.embeddedFile.toByteArray()) } }
+        assertEquals(mapOf("table.csv" to "a,b\n1,2"), attached(from))
+        val (locked, open, again, last) = listOf("locked", "open", "again", "last").map { File(tmp.root, "$it.pdf") }
+        PdfTools.protect(from, locked, "secret")
+        PdfTools.unlock(locked, open, "secret")
+        val out = edit(open).let { e -> e.copy(pages = e.pages.drop(1), numbering = Numbering()) }.save("changed")
+        PdfTools.protect(out, again, "secret")
+        PdfTools.unlock(again, last, "secret")
+        assertEquals(mapOf("table.csv" to "a,b\n1,2"), attached(last))
+        // At the end of another document that has files of its own, too.
+        val both = File(tmp.root, "both.pdf")
+        PdfTools.merge(listOf(words("other", "charlie"), last), both)
+        assertEquals(mapOf("table.csv" to "a,b\n1,2"), attached(both))
     }
 
     @Test
@@ -273,6 +308,43 @@ class PageFileTest {
         spots(out, 0).single().let { assertEquals(PageSize.LEGAL.width / 6, it.x, 0.5f); assertEquals(PageSize.LEGAL.height / 8, it.y, 0.5f) }
         val k = PageSize.LEGAL.width / 600
         spots(out, 2).single().let { assertEquals(100 * k, it.x, 0.5f); assertEquals((PageSize.LEGAL.height - 800 * k) / 2 + 100 * k, it.y, 0.5f) }
+    }
+
+    @Test
+    fun whatLinksLeadToGoesAlongToTheNewPaper() {
+        val from = words("targets", "a", "b")
+        PDDocument.load(from).use { d ->
+            val page = d.getPage(0)
+            // Half as high as the page, and a fifth of its width.
+            val exact = PDPageXYZDestination().also { it.page = page; it.left = 120; it.top = 400; it.zoom = 2f }
+            d.documentCatalog.documentOutline = PDDocumentOutline().also { o ->
+                o.addLast(PDOutlineItem().also { it.title = "Exact"; it.destination = exact })
+                o.addLast(PDOutlineItem().also { it.title = "Same one"; it.destination = exact })
+                o.addLast(PDOutlineItem().also { it.title = "Elsewhere"; it.destination = PDPageXYZDestination().also { to -> to.page = d.getPage(1); to.top = 400 } })
+            }
+            val across = PDPageFitWidthDestination().also { it.page = page; it.top = 200 }
+            val part = PDPageFitRectangleDestination().also { it.page = page; it.left = 60; it.bottom = 80; it.right = 300; it.top = 800 }
+            d.getPage(1).annotations = listOf(
+                PDAnnotationLink().also { it.rectangle = PDRectangle(9f, 9f); it.action = PDActionGoTo().also { a -> a.destination = across } },
+                PDAnnotationLink().also { it.rectangle = PDRectangle(9f, 9f); it.destination = part }
+            )
+            // Its points are twice as large as usual, for this page.
+            page.cosObject.setInt(COSName.getPDFName("UserUnit"), 2)
+            d.save(from)
+        }
+        val e = edit(from)
+        val out = e.copy(pages = listOf(e.pages[0].copy(size = PageSize.LEGAL), e.pages[1])).save("targets-legal")
+        val (w, h) = PageSize.LEGAL.width to PageSize.LEGAL.height
+        fun numbers(d: PDDestination) = (d.cosObject as COSArray).let { a -> (2 until a.size()).map { (a.getObject(it) as? COSNumber)?.floatValue()?.let(Math::round) } }
+        PDDocument.load(out).use { d ->
+            assertEquals("the paper that was asked for", listOf(w, h, 1f), d.getPage(0).run { listOf(mediaBox.width, mediaBox.height, userUnit) })
+            val marks = d.documentCatalog.documentOutline.children().toList()
+            val exact = listOf(w / 5, h / 2).map(Math::round) + 2
+            assertEquals(listOf(exact, exact, listOf(null, 400, null)), marks.map { numbers(it.destination).let { n -> List(3) { i -> n.getOrNull(i) } } })
+            val (across, part) = d.getPage(1).annotations.map { it as PDAnnotationLink }
+            assertEquals(listOf(Math.round(h / 4)), numbers((across.action as PDActionGoTo).destination))
+            assertEquals(listOf(w / 10, h / 10, w / 2, h).map(Math::round), numbers(part.destination))
+        }
     }
 
     @Test

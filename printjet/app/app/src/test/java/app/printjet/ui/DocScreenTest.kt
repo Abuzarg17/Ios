@@ -54,6 +54,7 @@ import app.printjet.files.FilePrefs
 import app.printjet.files.FilesModel
 import app.printjet.files.ItemLock
 import app.printjet.files.Library
+import app.printjet.pages.signed
 import app.printjet.pdftools.PdfTools
 import app.printjet.screenRule
 import app.printjet.shot
@@ -397,6 +398,30 @@ class DocScreenTest {
         assertTrue("the selection stays", there(hasText("Select pages")) && there(hasText("Select all")))
         tap("Undo")
         rule.until { library.tree[doc.id]!!.pages == 5 }
+    }
+
+    @Test
+    fun aSignatureThatIsLostIsAskedAbout() {
+        val doc = keep(signed(pdf("Contract", 3)))
+        val other = keep(signed(pdf("Orchard", 2)))
+        open(doc)
+        tap("Select pages")
+        rule.onNodeWithContentDescription("Page 1").performClick()
+        tap("Copy")
+        rule.until { there(hasText("Copy 1 page to")) }
+        tap("Orchard")
+        rule.until { there(hasText("“Orchard” is digitally signed. The signature won't be valid any more.")) }
+        assertEquals(2, library.tree[other.id]!!.pages)
+        tap("Add")
+        rule.until { library.tree[other.id]!!.pages == 3 && there(hasText("Select pages")) }
+        tap("Select pages")
+        rule.onNodeWithContentDescription("Page 1").performClick()
+        tap("Delete")
+        rule.until { there(hasText("“Contract” is digitally signed. The signature won't be valid any more.")) }
+        rule.shot("select-signed")
+        assertEquals(3, library.tree[doc.id]!!.pages)
+        rule.onAllNodesWithText("Delete").let { it[it.fetchSemanticsNodes().lastIndex].performClick() }
+        rule.until { library.tree[doc.id]!!.pages == 2 }
     }
 
     @Test

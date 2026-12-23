@@ -48,6 +48,16 @@ class PageLayoutTest {
         assertTrue(page().run { parts.isEmpty() && text.isEmpty() && sure == 1f })
     }
 
+    /** A web page can be one page of a PDF. */
+    @Test
+    fun aVeryLongPageTakesNoTime() {
+        val from = System.nanoTime()
+        val p = page(*(0 until 1600).flatMap { listOf(at("the quick brown fox jumps over", 50, 100 + it * 30, 420), at("a lazy dog in the other column", 530, 100 + it * 30, 420)) }.toTypedArray())
+        assertTrue(p.parts.none { it is TextTable })
+        val took = (System.nanoTime() - from) / 1_000_000
+        assertTrue("$took ms", took < 20_000)
+    }
+
     @Test
     fun blocksComeFromTopToBottomAndLeftToRight() {
         val blocks = listOf(listOf(at("footer", 0, 900)), listOf(at("right", 500, 95), at("right 2", 500, 125)), listOf(at("left", 0, 100), at("left 2", 0, 130)), listOf(at("title", 0, 10)))
