@@ -87,6 +87,8 @@ private struct FileQuestions: ViewModifier {
 struct MoveSheet: View {
     var docs: [Doc]
     var copy: Bool
+    /// Once they were moved or copied; [onDone] also when nothing was.
+    var onMoved: () -> Void
     var onDone: () -> Void
     @ObservedObject private var library = Library.shared
     @State private var asking: FileQuestion?

@@ -671,7 +671,7 @@ final class AskModel: ObservableObject {
             var problem: String?, tooBig = false, share: Double?, full = false, broke: String?
             do {
                 let answer: Claude.Answer
-                do { answer = try await Claude.new.ask(now) { text in await self.write(text, mine) } } catch let error as AIError where error.retry {
+                do { answer = try await Claude.new.ask(now) { text in self.write(text, mine) } } catch let error as AIError where error.retry {
                     // The connection broke off: what is there stays, and "Go on" gets the rest.
                     guard mine == run, let part = writing, !part.isBlank else { throw error }
                     answer = Claude.Answer(text: part, cutOff: true)

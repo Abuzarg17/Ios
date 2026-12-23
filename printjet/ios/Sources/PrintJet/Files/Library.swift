@@ -59,7 +59,7 @@ final class Library: ObservableObject {
     }
 
     /// To open a document is to use it: "Recent" lists it first.
-    func opened(_ doc: Doc) { try? change { try $0.update(doc.id) { $0.used = Date() } } }
+    func opened(_ doc: Doc) { _ = try? change { try $0.update(doc.id) { $0.used = Date() } } }
 
     func star(_ doc: Doc) { attempt { try $0.update(doc.id) { $0.starred.toggle() } } }
 
