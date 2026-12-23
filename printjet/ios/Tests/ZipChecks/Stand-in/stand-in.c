@@ -8,17 +8,26 @@
 
 CCCryptorStatus CCCrypt(CCOperation op, CCAlgorithm alg, CCOptions options, const void *key, size_t keyLength, const void *iv,
                         const void *in, size_t inLength, void *out, size_t room, size_t *moved) {
-    if (alg != kCCAlgorithmAES || options != kCCOptionECBMode || inLength % 16 || room < inLength) return -4300;
-    const EVP_CIPHER *c = keyLength == 16 ? EVP_aes_128_ecb() : keyLength == 24 ? EVP_aes_192_ecb() : keyLength == 32 ? EVP_aes_256_ecb() : NULL;
+    int alone = options == kCCOptionECBMode, fills = options == kCCOptionPKCS7Padding && op == kCCEncrypt;
+    if (alg != kCCAlgorithmAES || (options && !alone && !fills) || (!fills && inLength % 16) || room < inLength + (fills ? 16 - inLength % 16 : 0)) return -4300;
+    const EVP_CIPHER *c = keyLength == 16 ? alone ? EVP_aes_128_ecb() : EVP_aes_128_cbc() : keyLength == 24 ? alone ? EVP_aes_192_ecb() : EVP_aes_192_cbc()
+                        : keyLength == 32 ? alone ? EVP_aes_256_ecb() : EVP_aes_256_cbc() : NULL;
     if (!c) return -4310;
     EVP_CIPHER_CTX *x = EVP_CIPHER_CTX_new();
-    int n = 0;
-    EVP_CipherInit_ex(x, c, NULL, key, NULL, op == kCCEncrypt);
-    EVP_CIPHER_CTX_set_padding(x, 0);
+    int n = 0, end = 0;
+    EVP_CipherInit_ex(x, c, NULL, key, alone ? NULL : iv, op == kCCEncrypt);
+    EVP_CIPHER_CTX_set_padding(x, fills);
     EVP_CipherUpdate(x, out, &n, in, (int)inLength);
+    EVP_CipherFinal_ex(x, (uint8_t *)out + n, &end);
     EVP_CIPHER_CTX_free(x);
-    *moved = (size_t)n;
+    *moved = (size_t)(n + end);
     return kCCSuccess;
+}
+
+unsigned standInHash(int kind, const void *data, size_t length, uint8_t *out) {
+    unsigned n = 0;
+    EVP_Digest(data, length, out, &n, kind == 5 ? EVP_md5() : kind == 256 ? EVP_sha256() : kind == 384 ? EVP_sha384() : EVP_sha512(), NULL);
+    return n;
 }
 
 int CCKeyDerivationPBKDF(CCPBKDFAlgorithm a, const char *p, size_t pn, const uint8_t *s, size_t sn, CCPseudoRandomAlgorithm prf, unsigned rounds, uint8_t *k, size_t kn) {

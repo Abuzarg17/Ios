@@ -223,7 +223,9 @@ enum ToolChecks {
         let link = PDFAnnotation(bounds: CGRect(x: 60, y: 60, width: 100, height: 20), forType: .link, withProperties: nil)
         if let to = doc.page(at: 1) { link.action = PDFActionGoTo(destination: PDFDestination(page: to, at: CGPoint(x: 0, y: 500))) }
         doc.page(at: 0)?.addAnnotation(link)
-        try PdfFile.write(doc, to: file, password: "abc")
+        let plain = fresh()
+        try PdfFile.write(doc, to: plain)
+        try PdfFile.write(PdfFile.open(plain), to: file, password: "abc")
         func tell(_ d: PDFDocument) -> String {
             func page(_ to: PDFDestination?) -> String { to?.page.map { "\(d.index(for: $0))" } ?? "-" }
             let one = d.outlineRoot?.child(at: 0), link = d.page(at: 0)?.annotations.first { $0.type == "Link" }
@@ -427,7 +429,7 @@ enum ToolChecks {
         try need(wrong.isEmpty, wrong.joined(separator: "; "))
     }
 
-    /// PDFKit writes PDFs with a password, and copies the pages of one to open it. If the note on them were lost, new numbers would lie over the old ones.
+    /// PrintJet is left between the PIN and what follows it.
     private static func leaving() async throws {
         let desk = PinDesk.shared
         func soon() async { try? await Task.sleep(for: .milliseconds(800)) }
@@ -451,6 +453,7 @@ enum ToolChecks {
         try need(nobody == nil, "it was answered")
     }
 
+    /// If the note on them were lost with the password, new numbers would lie over the old ones.
     private static func numbered() throws {
         let folder = ToolFolder.new(), plain = fresh(), locked = fresh()
         var edit = try Self.edit(PdfFile.open(sample(2)), in: folder), footer = PagesFooter()

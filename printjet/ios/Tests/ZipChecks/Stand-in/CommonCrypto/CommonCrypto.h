@@ -1,4 +1,4 @@
-// The few calls of Apple's CommonCrypto that ZIP and the PINs need, for the checks on machines without it; OpenSSL does the work.
+// The few calls of Apple's CommonCrypto that ZIP, PDFs and the PINs need, for the checks on machines without it; OpenSSL does the work.
 #include <stddef.h>
 #include <stdint.h>
 typedef int32_t CCCryptorStatus;
@@ -19,3 +19,5 @@ int CCKeyDerivationPBKDF(CCPBKDFAlgorithm algorithm, const char *password, size_
 void CCHmacInit(CCHmacContext *ctx, CCHmacAlgorithm algorithm, const void *key, size_t keyLength);
 void CCHmacUpdate(CCHmacContext *ctx, const void *data, size_t dataLength);
 void CCHmacFinal(CCHmacContext *ctx, void *macOut);
+// For CryptoKit's hashes (PdfChecks/Hashes.swift): 5 for MD5, 256, 384 or 512 for SHA-2. Gives the length.
+unsigned standInHash(int kind, const void *data, size_t length, uint8_t *out);

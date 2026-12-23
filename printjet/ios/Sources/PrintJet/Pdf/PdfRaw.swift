@@ -224,11 +224,23 @@ struct PdfReader {
     }
 }
 
+/// Locks a new PDF.
+protocol PdfSealing {
+    /// What the PDF says of how it is locked.
+    var dict: [String: PdfObject] { get }
+    func close(_ data: Data) throws -> Data
+}
+
+protocol PdfOpening {
+    /// What a PDF with a password has under this number, readable. Throws if it can't be.
+    func open(_ entry: PdfEntry, _ number: Int, _ generation: Int) throws -> PdfEntry
+}
+
 /**
  A PDF object by object, for what PDFKit has no way to do, such as packing its pictures anew. It
- reads what is in the file's own table of objects, and writes all that is still used. A PDF with a
- password throws OddPdf, and so does a damaged one, also if only one object isn't where the table
- says: PDFKit writes such a file anew first (PdfFile.raw).
+ reads what is in the file's own table of objects, and writes all that is still used. A damaged PDF
+ throws OddPdf, also if only one object isn't where the table says: PDFKit writes such a file anew
+ first (PdfFile.raw). So does one with a password, unless that is given (PdfLock.swift).
  */
 final class PdfRaw {
     private enum Place { case at(Int), inside(Int, Int), free }
@@ -252,22 +264,19 @@ final class PdfRaw {
     /// Such as "%PDF-1.7", as the file begins.
     var version: String
 
-    /// Where the newest table is.
-    private let table: Int
+    /// Nil without a password.
+    private var lock: (any PdfOpening)?
 
     /// A new one, still without anything in it.
     init() {
         data = Data()
         version = "%PDF-1.5"
-        table = 0
     }
 
     convenience init(_ file: URL) throws { try self.init(Data(contentsOf: file, options: .mappedIfSafe)) }
 
-    convenience init(_ all: Data) throws { try self.init(all, locked: false) }
-
-    /// [locked]: also with a password. Its numbers and names can be read then, but neither text nor streams.
-    private init(_ all: Data, locked: Bool) throws {
+    /// [unlock] gets what the PDF says of how it is locked, and its own mark.
+    init(_ all: Data, unlock: (([String: PdfObject], Data) throws -> any PdfOpening)? = nil) throws {
         // A part of other data counts its bytes from where it was; here they count from 0.
         data = all.startIndex == 0 ? all : Data(all)
         let first = String(decoding: data.prefix(8), as: UTF8.self)
@@ -275,7 +284,6 @@ final class PdfRaw {
         guard data.count > 100, let mark = data.range(of: Data("startxref".utf8), options: .backwards, in: max(0, data.count - 2048)..<data.count) else { throw OddPdf() }
         var r = PdfReader(data, at: mark.upperBound)
         guard var at = r.next()?.int else { throw OddPdf() }
-        table = at
         var seen: Set<Int> = []
         while seen.insert(at).inserted {
             var free: [Int] = []
@@ -287,9 +295,15 @@ final class PdfRaw {
             guard let older = more["Prev"]?.int else { break }
             at = older
         }
-        guard trailer["Encrypt"] == nil || locked, root["Pages"] != nil else { throw OddPdf() }
+        if let how = trailer["Encrypt"] {
+            guard let unlock else { throw OddPdf() }
+            lock = try unlock(self[how].dict, list(trailer["ID"]).first?.bytes ?? Data())
+            trailer["Encrypt"] = nil
+            // Read before it was open.
+            bundles = [:]
+        }
+        guard root["Pages"] != nil else { throw OddPdf() }
         last = places.keys.max() ?? 0
-        if locked { return }
         _ = used()
         if isBroken { throw OddPdf() }
     }
@@ -352,23 +366,24 @@ final class PdfRaw {
         guard (0..<data.count).contains(at), reading.insert(at).inserted else { throw OddPdf() }
         defer { reading.remove(at) }
         var r = PdfReader(data, at: at)
-        guard case .int(let n) = r.next(), number == nil || n == number, case .int = r.next(), r.next() == .word("obj"), let object = r.next() else { throw OddPdf() }
-        guard case .dict(let dict) = object else { return PdfEntry(object: object) }
+        guard case .int(let n) = r.next(), number == nil || n == number, case .int(let generation) = r.next(), r.next() == .word("obj"), let object = r.next() else { throw OddPdf() }
+        func opened(_ entry: PdfEntry) throws -> PdfEntry { try lock?.open(entry, n, generation) ?? entry }
+        guard case .dict(let dict) = object else { return try opened(PdfEntry(object: object)) }
         r.space()
-        guard r.next() == .word("stream") else { return PdfEntry(object: object) }
+        guard r.next() == .word("stream") else { return try opened(PdfEntry(object: object)) }
         if r.at < r.end, data[r.at] == 13 { r.at += 1 }
         if r.at < r.end, data[r.at] == 10 { r.at += 1 }
         let start = r.at
         // Some programs count wrongly: what is right is where it says that the stream ends.
         if let length = dict["Length"].flatMap({ self[$0].object.int }), length >= 0, length <= data.count - start {
             var after = PdfReader(data, at: start + length)
-            if after.next() == .word("endstream") { return PdfEntry(object: object, stream: data[start..<(start + length)]) }
+            if after.next() == .word("endstream") { return try opened(PdfEntry(object: object, stream: data[start..<(start + length)])) }
         }
         guard let mark = data.range(of: Data("endstream".utf8), in: start..<data.count) else { throw OddPdf() }
         var stop = mark.lowerBound
         if stop > start, data[stop - 1] == 10 { stop -= 1 }
         if stop > start, data[stop - 1] == 13 { stop -= 1 }
-        return PdfEntry(object: object, stream: data[start..<stop])
+        return try opened(PdfEntry(object: object, stream: data[start..<stop]))
     }
 
     // MARK: - Objects
@@ -523,7 +538,8 @@ final class PdfRaw {
     // MARK: - Writing
 
     /// Writes all that is used, small objects packed together, as Word and LaTeX do it (PDF 1.5). If it throws, a part of the file is there.
-    func write(to file: URL, step: () throws -> Void = {}) throws {
+    /// [seal]: with a password.
+    func write(to file: URL, seal: PdfSealing? = nil, step: () throws -> Void = {}) throws {
         if isBroken { throw OddPdf() }
         try Data().write(to: file)
         let out = try FileHandle(forWritingTo: file)
@@ -539,9 +555,13 @@ final class PdfRaw {
         var next = (used.last ?? 0) + 1
         var bundle: [(number: Int, body: Data)] = []
 
-        func stream(_ n: Int, _ dict: [String: PdfObject], _ body: Data) throws {
+        func stream(_ n: Int, _ dict: [String: PdfObject], _ body: Data, isOpen: Bool = false) throws {
             rows[n] = (1, at, 0)
-            var dict = dict
+            var dict = dict, body = body
+            if let seal, !isOpen {
+                dict = try PdfObject.dict(dict).texts(seal.close).dict ?? dict
+                body = try seal.close(body)
+            }
             dict["Length"] = .int(body.count)
             var head = Data("\(n) 0 obj\n".utf8)
             Self.append(.dict(dict), to: &head)
@@ -550,12 +570,12 @@ final class PdfRaw {
             try write(body)
             try write(Data("\nendstream\nendobj\n".utf8))
         }
-        func packed(_ dict: [String: PdfObject], _ body: Data) throws {
+        func packed(_ dict: [String: PdfObject], _ body: Data, isOpen: Bool = false) throws {
             var dict = dict
             let small = PdfPacking.pack(body)
             if small != nil { dict["Filter"] = .name("FlateDecode") }
             next += 1
-            try stream(next - 1, dict, small ?? body)
+            try stream(next - 1, dict, small ?? body, isOpen: isOpen)
         }
         func together() throws {
             guard !bundle.isEmpty else { return }
@@ -572,7 +592,7 @@ final class PdfRaw {
         }
 
         // At least 1.5, for the packed objects; the second line says that there is more than text in it.
-        try write(Data(max(version, "%PDF-1.5").utf8) + Data([10, 37, 226, 227, 207, 211, 10]))
+        try write(Data(max(version, seal == nil ? "%PDF-1.5" : "%PDF-1.7").utf8) + Data([10, 37, 226, 227, 207, 211, 10]))
         for n in used {
             try step()
             let entry = self[n]
@@ -584,6 +604,15 @@ final class PdfRaw {
             }
         }
         try together()
+        var lock: Int?
+        if let seal {
+            // Open, and not among the packed ones: nothing can be read without it.
+            (lock, next) = (next, next + 1)
+            rows[next - 1] = (1, at, 0)
+            var text = Data("\(next - 1) 0 obj\n".utf8)
+            Self.append(.dict(seal.dict), to: &text)
+            try write(text + Data("\nendobj\n".utf8))
+        }
 
         let start = at
         rows[next] = (1, at, 0)
@@ -596,27 +625,12 @@ final class PdfRaw {
         }
         var dict: [String: PdfObject] = ["Type": .name("XRef"), "Size": .int(next + 1), "W": .array([.int(1), .int(4), .int(2)])]
         for key in ["Root", "Info", "ID"] { dict[key] = trailer[key] }
-        try packed(dict, table)
+        if let lock {
+            dict["Encrypt"] = .ref(lock)
+            if dict["ID"] == nil { dict["ID"] = .array(Array(repeating: .hex(Data((0..<16).map { _ in UInt8.random(in: 0...255) })), count: 2)) }
+        }
+        try packed(dict, table, isOpen: true)
         try write(Data("startxref\n\(start)\n%%EOF\n".utf8))
-    }
-
-    /// Puts [entries] into the catalog of a finished PDF, also of one with a password. What is in the file stays
-    /// as it is: the new catalog comes behind it. Throws OddPdf, and changes nothing, if the old one can't be read.
-    static func mark(_ file: URL, _ entries: [String: PdfObject]) throws {
-        let pdf = try PdfRaw(Data(contentsOf: file), locked: true)
-        guard let n = pdf.trailer["Root"]?.ref else { throw OddPdf() }
-        var new = Data("\n\(n) 0 obj\n".utf8), trailer: [String: PdfObject] = ["Size": .int(pdf.last + 1), "Prev": .int(pdf.table)]
-        append(.dict(pdf.root.merging(entries) { $1 }), to: &new)
-        new.append(Data("\nendobj\n".utf8))
-        let table = pdf.data.count + new.count
-        for key in ["Root", "Info", "ID", "Encrypt"] { trailer[key] = pdf.trailer[key] }
-        new.append(Data((String(format: "xref\n%d 1\n%010d 00000 n \ntrailer\n", n, pdf.data.count + 1)).utf8))
-        append(.dict(trailer), to: &new)
-        new.append(Data("\nstartxref\n\(table)\n%%EOF\n".utf8))
-        let out = try FileHandle(forWritingTo: file)
-        defer { try? out.close() }
-        try out.seekToEnd()
-        try out.write(contentsOf: new)
     }
 
     private static func append(_ object: PdfObject, to out: inout Data) {
@@ -661,6 +675,18 @@ extension PdfObject {
         guard n.isFinite else { return "0" }
         let whole = Int((min(max(n, -1e12), 1e12) * 100_000).rounded()), rest = String(abs(whole) % 100_000)
         return whole % 100_000 == 0 ? "\(whole / 100_000)" : (whole < 0 ? "-" : "") + "\(abs(whole) / 100_000)." + String(repeating: "0", count: 5 - rest.count) + rest
+    }
+
+    static func hex(_ bytes: Data) -> PdfObject { .string(Data(("<" + bytes.map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined() + ">").utf8)) }
+
+    /// With all its texts turned by [turn], which gets and gives their bytes; not a signature itself, which is never locked.
+    func texts(_ turn: (Data) throws -> Data) rethrows -> PdfObject {
+        switch self {
+        case .string: return try bytes.map { .hex(try turn($0)) } ?? self
+        case .array(let a): return .array(try a.map { try $0.texts(turn) })
+        case .dict(let d): return .dict(Dictionary(uniqueKeysWithValues: try d.map { ($0, $0 == "Contents" && d["ByteRange"] != nil ? $1 : try $1.texts(turn)) }))
+        default: return self
+        }
     }
 
     /// A text to be read by people.

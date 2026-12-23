@@ -17,6 +17,7 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "try" {
     let file = URL(fileURLWithPath: CommandLine.arguments[2]), out = file.appendingPathExtension("out")
     let work = Thread {
         for one: () throws -> Void in [
+            { for word in ["s3cret !", ""] { do { _ = try PdfRaw(file, password: word).pages() } catch is OddPdf {} } },
             { try PdfShrinker(file).shrink(to: out, level: .high, scan: false, pack: { _, _, _, _ in nil }) { _, _ in } },
             { try PdfBinder.join([PdfRaw(file), PdfRaw(file)]).write(to: out) },
             { try PdfBinder.bind([PdfRaw(file)], [PagePlan(page: 0, turn: 90, paper: PdfSize(width: 100, height: 100), fit: true)], .first).write(to: out) },
@@ -452,34 +453,100 @@ do {
     }(), [said])
 }
 
-// Something said in the catalog of a finished PDF, also of one with a password, which nothing here can read.
+// With a password: nothing else in the PDF changes, and it is locked as a whole.
 do {
-    let marks: [String: PdfObject] = ["PrintJetRealSize": .bool(true), "PrintJetRealSizePages": .int(3)]
-    let plain = textPages(catalog: "/PageMode /UseNone /Lang (en)")
-    try PdfRaw.mark(plain, marks)
-    try PdfRaw.mark(plain, ["PageMode": .name("UseOutlines")])
-    let p = try PdfRaw(plain)
-    same("marks are added, twice", p.root.filter { $0.key != "Pages" && $0.key != "Type" }, marks.merging(["PageMode": .name("UseOutlines"), "Lang": .string(latin("(en)"))]) { a, _ in a })
-    same("the pages stay", words(p), ["page 1", "page 2", "page 3"])
-    let bundled = bundledPage()
-    try PdfRaw.mark(bundled, marks)
-    same("after a table that is packed", try PdfRaw(bundled).root["PrintJetRealSize"], .bool(true))
-    same("and its page", words(try PdfRaw(bundled)), ["bundled"])
+    struct One: Equatable { var object: PdfObject, stream: Data? }
+    /// All that is in it, by its numbers, whatever way its texts are written.
+    func whole(_ p: PdfRaw) -> [Int: One] {
+        Dictionary(uniqueKeysWithValues: p.used().map { n in
+            var e = p[n]
+            if e.stream != nil { e.dict["Length"] = nil }
+            return (n, One(object: e.object.texts { $0 }, stream: e.stream.map { Data($0) }))
+        })
+    }
+    func isOdd(_ file: URL, _ word: String) -> Bool { do { _ = try PdfRaw(file, password: word); return false } catch { return error is OddPdf } }
+    func sealed(_ p: PdfRaw, _ word: String) throws -> URL {
+        let to = root.appendingPathComponent("sealed-\(UUID().uuidString).pdf")
+        try p.write(to: to, seal: PdfSeal(word))
+        return to
+    }
+    let from = try PdfRaw(threePages()), first = from.pages()[0].number
+    from[first].dict["PrintJetPages"] = .text("Gr\u{F6}\u{DF}e \u{6F22}\u{5B57}")
+    from[from[first].dict["Contents"]!.ref!].stream = Data("%PrintJet begin\nBT /F 20 Tf (one) Tj ET\n%PrintJet end\n".utf8)
+    let names = from.add(PdfEntry(object: .dict(["Type": .name("EmbeddedFile")]), stream: Data("an attached file".utf8)))
+    let catalog = from.trailer["Root"]!.ref!
+    from[catalog].dict.merge(["Names": .dict(["EmbeddedFiles": .dict(["Names": .array([.text("a (1).txt"), .dict(["EF": .dict(["F": .ref(names)])])])])]), "PrintJetRealSize": .bool(true), "Lang": .string(latin("()"))]) { $1 }
+    from[catalog].dict["Metadata"] = .ref(from.add(PdfEntry(object: .dict(["Type": .name("Metadata"), "Subtype": .name("XML")]), stream: Data("<x>about it</x>".utf8))))
+    let was = whole(from), locked = try sealed(from, "s3cret !"), read = try PdfRaw(locked, password: "s3cret !")
+    check("all is there, and the same", try whole(read) == was)
+    let text = String(data: try Data(contentsOf: locked), encoding: .isoLatin1)!
+    for word in ["one", "https", "Mira", "about it", "attached", "%PrintJet", "PrintJetPages"] { check("can't be read in the file: \(word)", !text.contains(word)) }
+    check("a wrong password", ["", "s3cret", "S3cret !", "s3cret ! "].allSatisfy { isOdd(locked, $0) })
+    check("without saying one", (try? PdfRaw(locked)) == nil)
+    let other = try sealed(read, "another"), free = root.appendingPathComponent("free.pdf")
+    check("another password", try whole(try PdfRaw(other, password: "another")) == was)
+    check("the old one is out", isOdd(other, "s3cret !"))
+    try PdfRaw(other, password: "another").write(to: free)
+    check("and off again", try whole(try PdfRaw(free)) == was)
+    check("the table says nothing of a lock then", try PdfRaw(free).trailer["Encrypt"] == nil)
+    same("it has got a mark of its own", read.trailer["ID"]?.array?.count, 2)
+    check("which stays", try PdfRaw(free).trailer["ID"] == read.trailer["ID"])
+    let long = String(repeating: "x", count: 127), cut = try sealed(from, long + "tail")
+    check("127 bytes count", !isOdd(cut, long) && !isOdd(cut, long + "other") && isOdd(cut, String(long.dropLast())))
+    let looks = try sealed(from, "\u{FB01}n\u{AD} e\u{301}\u{A0}\u{2168}")
+    check("letters that look the same", !isOdd(looks, "fin \u{E9} IX"))
 
-    let secret = Data([40, 255, 0, 92, 41, 7, 41]), locked = made([latin("<< /Type /Catalog /Pages 2 0 R /Lang ") + secret + latin(" >>"), latin("<< /Type /Pages /Kids [] /Count 0 >>"), latin("<< /Filter /Standard >>")], trailer: "/Encrypt 3 0 R /ID [<01> <02>]")
-    let before = try Data(contentsOf: locked)
-    try PdfRaw.mark(locked, marks)
-    let after = try Data(contentsOf: locked), new = after.dropFirst(before.count)
-    check("a locked one keeps every byte it had", after.starts(with: before))
-    check("its text is taken as it is, locked", new.range(of: secret) != nil)
-    let text = String(data: new, encoding: .isoLatin1)!
-    for part in ["1 0 obj", "/PrintJetRealSize true", "/PrintJetRealSizePages 3", "/Encrypt 3 0 R", "/ID [<01> <02>]", "/Prev "] { check("in its new catalog or table: \(part)", text.contains(part)) }
-    check("one whose catalog is locked in a bundle is left alone", {
-        let url = bundledPage("/N 1 /First 4 /Filter /Unheard", number: 1), all = try! Data(contentsOf: url)
-        try! latin(String(data: all, encoding: .isoLatin1)!.replacingOccurrences(of: "/Root 1 0 R", with: "/Root 3 0 R")).write(to: url)
-        let was = try! Data(contentsOf: url)
-        do { try PdfRaw.mark(url, marks); return false } catch { return error is OddPdf && (try? Data(contentsOf: url)) == was }
-    }())
+    // A signature itself is never locked, what is said about it is.
+    let seal = try PdfSeal("x"), mark = PdfObject.hex(Data([1, 2, 3])), reason = PdfObject.hex(Data("agreed".utf8))
+    let signed = PdfEntry(object: .dict(["ByteRange": .array([.int(0)]), "Contents": mark, "Reason": reason])), closed = try signed.object.texts(seal.close)
+    check("a signature stays as it is", closed.dict?["Contents"] == mark && closed.dict?["Reason"] != reason)
+    check("and is read like that", try PdfUnlock(seal.dict, id: Data(), "x").open(PdfEntry(object: closed), 1, 0).object == signed.object)
+
+    let cut16 = try seal.close(Data(count: 16)).dropLast(16)
+    check("one that was cut off isn't taken for whole", (try? PdfUnlock(seal.dict, id: Data(), "x").open(PdfEntry(object: .dict([:]), stream: Data(cut16)), 1, 0)) == nil)
+
+    // Taken from what was locked, for the tools that change pages.
+    same("pages taken out of it", words(try bound(PdfBinder.take([2, 0], from: read))).count, 2)
+
+    // Damaged in many places, or cut off: it is read or not, but nothing stops or hangs.
+    let bytes = try Data(contentsOf: locked), start = text.range(of: "/CF")!.lowerBound.utf16Offset(in: text)
+    var bad: [String] = []
+    for i in 0..<40 {
+        var d = bytes
+        // Half of them where it says how it is locked.
+        let at = i % 2 == 0 ? start + i * 23 : (i * 7919) % d.count
+        for j in 0..<3 where at + j < d.count { d[at + j] = UInt8((i * 31 + j * 7) & 255) }
+        if i % 10 == 9 { d = Data(d.prefix(d.count * i / 45)) + d.suffix(60) }
+        let file = root.appendingPathComponent("bad-\(i).pdf")
+        try d.write(to: file)
+        let end = try survives(file)
+        if end != "yes" { bad.append("\(i) \(end)") }
+    }
+    check("damaged ones: \(bad)", bad.isEmpty)
+
+    // What other programs locked (locks.py), and one of ours for them.
+    if CommandLine.arguments.count == 2 {
+        let dir = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        let theirs = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasPrefix("their-") }.sorted { $0.path < $1.path }
+        for file in theirs {
+            let name = file.lastPathComponent, accents = name.contains("accents")
+            for word in accents ? ["\u{FC}ser", "\u{F6}wner"] : ["user", "owner"] {
+                do {
+                    let p = try PdfRaw(file, password: word)
+                    same("\(name), \(word): its pages", words(p), ["first", "second"])
+                    same("\(name), \(word): its title", p.trailer["Info"].flatMap { p[$0].dict["Title"]?.text }, "\u{DC}ber (alles) \u{6F22}\u{5B57}")
+                    check("\(name), \(word): its attached file and what is said about it", all(p).contains("made-up contents") && all(p).contains("xmpmeta"))
+                    let again = try PdfRaw(sealed(p, "anew"), password: "anew")
+                    check("\(name), \(word): locked anew", try whole(again) == whole(p))
+                } catch { check("\(name), \(word): \(error)", false) }
+            }
+            check("\(name), a wrong password", isOdd(file, "usher") && isOdd(file, ""))
+        }
+        check("other programs' files: \(theirs.count)", theirs.count > 8)
+        same("one that anyone may open, but not change", words(try PdfRaw(dir.appendingPathComponent("rights.pdf"), password: "")), ["first", "second"])
+        let plain = try PdfRaw(dir.appendingPathComponent("plain.pdf"))
+        for (name, word) in [("abc", "s3cret !"), ("accents", "\u{FC}\u{6F22}\u{5B57}"), ("long", long + "tail")] { try plain.write(to: dir.appendingPathComponent("our-\(name).pdf"), seal: PdfSeal(word)) }
+    }
 }
 
 /// Packed as in older PDFs: [early] is 1 if codes grow a bit sooner than they must.

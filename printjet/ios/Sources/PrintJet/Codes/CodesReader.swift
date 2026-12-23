@@ -20,8 +20,11 @@ enum CodesReader {
                 let second = framed(picture, invert: false).flatMap(look)
                 // A bar code can be misread: it counts when two looks say the same.
                 if let second, second.sure || second.text == first?.text { return second.text }
-                guard let third = framed(picture, invert: true).flatMap(look), third.sure || [first?.text, second?.text].contains(third.text) else { return nil }
-                return third.text
+                guard let third = framed(picture, invert: true).flatMap(look) else { return nil }
+                if third.sure || [first?.text, second?.text].contains(third.text) { return third.text }
+                // Light bars on dark are seen only this way round, so the second look is at a smaller picture.
+                let less = ScanImaging.load(file, maxPixels: max(picture.width, picture.height) * 7 / 10)
+                return less.flatMap { framed($0, invert: true) }.flatMap(look)?.text == third.text ? third.text : nil
             }
             if let found { return found }
         }
