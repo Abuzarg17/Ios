@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <!-- The name under the icon in the share sheet. -->
+    <key>CFBundleDisplayName</key>
+    <string>PrintJet</string>
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>$(PRODUCT_NAME)</string>
+    <key>CFBundlePackageType</key>
+    <string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
+    <!-- The same version as the app (from the app's Info.plist through make-xcode-project.sh). -->
+    <key>CFBundleShortVersionString</key>
+    <string>$(MARKETING_VERSION)</string>
+    <key>CFBundleVersion</key>
+    <string>$(CURRENT_PROJECT_VERSION)</string>
+    <!-- Checking the remembered printer may reach it over the local network. -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>PrintJet looks for printers on your Wi-Fi network.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_ipp._tcp</string>
+        <string>_ipps._tcp</string>
+    </array>
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionPointIdentifier</key>
+        <string>com.apple.share-services</string>
+        <key>NSExtensionPrincipalClass</key>
+        <string>ShareViewController</string>
+        <key>NSExtensionAttributes</key>
+        <dict>
+            <!-- Offered for 1 to 20 photos, PDFs, web links and plain text. Other files (Word,
+                 Pages, zip) don't show PrintJet; a file link only counts as a web link when it
+                 is http(s), checked when it is read. -->
+            <key>NSExtensionActivationRule</key>
+            <string>SUBQUERY (
+    extensionItems, $extensionItem,
+    SUBQUERY (
+        $extensionItem.attachments, $attachment,
+        ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.image"
+        || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "com.adobe.pdf"
+        || ANY $attachment.registeredTypeIdentifiers UTI-EQUALS "public.url"
+        || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.plain-text"
+    ).@count BETWEEN {1, 20}
+).@count >= 1</string>
+        </dict>
+    </dict>
+</dict>
+</plist>

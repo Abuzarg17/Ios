@@ -1,0 +1,130 @@
+# Builds PrintJet for iPhone on a GitHub macOS runner (which has Xcode), so no Mac is needed:
+# 1. builds the app with the newest Xcode and reports errors as annotations,
+# 2. packs an unsigned PrintJet.ipa,
+# 3. publishes it as the "ios-latest" release. SideStore, Sideloadly or `xtool install` sign it
+#    with your Apple ID when they install it.
+# Xcode, not xtool, builds the release: the app is then linked against the newest iOS SDK and
+# gets the Liquid Glass look on iOS 26 and later (see printjet/ios/xcodegen.yml).
+name: iOS build
+
+on:
+  push:
+    paths:
+      - "printjet/ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use the newest Xcode on the runner
+        run: |
+          XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+          swift --version
+
+      - name: Make the Xcode project
+        working-directory: printjet/ios
+        run: |
+          brew install xcodegen
+          ./make-xcode-project.sh
+
+      - name: Ink checks
+        working-directory: printjet/ios
+        run: ./Tests/run-ink-checks.sh
+
+      - name: Address checks
+        working-directory: printjet/ios
+        run: ./Tests/run-address-checks.sh
+
+      - name: Scan (eSCL) checks
+        working-directory: printjet/ios
+        run: ./Tests/run-scan-checks.sh
+
+      # Which pages print, n-up, booklets, photo sizes, copies and two-sided (Imposition.swift).
+      - name: Page layout checks
+        working-directory: printjet/ios
+        run: ./Tests/run-imposition-checks.sh
+
+      # IPP requests (Print-Job, Create-Job, Send-Document, Cancel-Job, Get-Jobs) and responses,
+      # and the raster encoders: plain swiftc, a few seconds.
+      - name: IPP checks
+        run: printjet/ios/Tests/IppChecks/run.sh
+
+      - name: Build for iPhone
+        working-directory: printjet/ios
+        run: |
+          set +e
+          xcodebuild -project PrintJet.xcodeproj -scheme PrintJet -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build > xcodebuild.log 2>&1
+          status=$?
+          grep -E ": (error|warning): " xcodebuild.log | sort -u | head -100 | while IFS= read -r line; do
+            file=$(echo "$line" | sed -E 's#^(/[^:]*/printjet/ios/)?([^:]+):([0-9]+):([0-9]+): (error|warning): (.*)$#\2#')
+            lno=$(echo "$line" | sed -E 's#^[^:]+:([0-9]+):.*#\1#')
+            kind=$(echo "$line" | sed -E 's#.*: (error|warning): .*#\1#')
+            msg=$(echo "$line" | sed -E 's#.*: (error|warning): (.*)$#\2#')
+            echo "::$kind file=printjet/ios/$file,line=$lno::$msg"
+          done
+          tail -5 xcodebuild.log
+          exit $status
+
+      # Printing ten 48 MP photos must keep peak memory bounded (Tests/PhotoMemory, ImageIO on macOS).
+      - name: Photo memory check
+        run: printjet/ios/Tests/PhotoMemory/run.sh
+
+      - name: Pack PrintJet.ipa
+        working-directory: printjet/ios
+        run: |
+          APP=build/Build/Products/Release-iphoneos/PrintJet.app
+          test -d "$APP"
+          rm -rf Payload && mkdir Payload && cp -R "$APP" Payload/
+          zip -qry "$GITHUB_WORKSPACE/PrintJet.ipa" Payload
+          ls -la "$GITHUB_WORKSPACE/PrintJet.ipa"
+          # The SDK the app is linked against decides the look: 26 or later for Liquid Glass.
+          xcrun vtool -show-build Payload/PrintJet.app/PrintJet
+          plutil -p Payload/PrintJet.app/Info.plist | grep -E 'CFBundle(ShortVersionString|Version|Icons)|DTSDKName|DTXcode\b|NSSupportsLiveActivities' || true
+          # The Live Activity extension (Widgets/) must be inside, with the app's version.
+          plutil -p Payload/PrintJet.app/PlugIns/PrintJetLiveActivity.appex/Info.plist \
+            | grep -E 'CFBundle(Identifier|ShortVersionString|Version)"|NSExtensionPointIdentifier'
+          # The share extension (ShareExtension/) too, with its activation rule and entry class.
+          SHARE=Payload/PrintJet.app/PlugIns/PrintJetShare.appex
+          test -x "$SHARE/PrintJetShare"
+          plutil -p "$SHARE/Info.plist" \
+            | grep -E 'CFBundle(Identifier|ShortVersionString|Version)"|NSExtension(PointIdentifier|PrincipalClass)'
+          plutil -extract NSExtension.NSExtensionPointIdentifier raw "$SHARE/Info.plist" | grep -qx com.apple.share-services
+          plutil -extract NSExtension.NSExtensionAttributes.NSExtensionActivationRule raw "$SHARE/Info.plist" | grep -q 'UTI-CONFORMS-TO "public.image"'
+          # Siri, Shortcuts and Spotlight read the App Intents from the metadata Xcode extracts.
+          test -d Payload/PrintJet.app/Metadata.appintents
+          ls Payload/PrintJet.app/Metadata.appintents
+          grep -o -E '"(CheckPrinterIntent|PrintPhotosIntent|PrintTestPageIntent|MakePassportPhotoIntent|ScanDocumentIntent|PrintFileIntent)"' \
+            Payload/PrintJet.app/Metadata.appintents/extract.actionsdata | sort -u || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrintJet-ipa
+          path: PrintJet.ipa
+
+      # Only the main development branch publishes ios-latest (the build the site releases).
+      # Agent and feature branches still build here; their .ipa is the run's artifact.
+      - name: Publish the ios-latest release
+        if: github.ref == 'refs/heads/claude/charming-goldberg-22tw6x'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ios-latest --yes --cleanup-tag || true
+          gh release create ios-latest PrintJet.ipa --prerelease --target "$GITHUB_SHA" \
+            --title "PrintJet for iPhone (latest build)" \
+            --notes "Unsigned build of ${GITHUB_SHA::7}, made with Xcode. Install with SideStore, Sideloadly or: xtool install PrintJet.ipa"

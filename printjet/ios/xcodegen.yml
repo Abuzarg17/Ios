@@ -1,0 +1,106 @@
+# Xcode project for PrintJet, made on the GitHub macOS runners by make-xcode-project.sh.
+# The release .ipa is built with Xcode, not xtool: Xcode links the app against the newest iOS
+# SDK, so on iOS 26 and later it gets the Liquid Glass look (the floating glass tab bar and
+# toolbars). xtool marks its builds as made for the iOS 17 SDK, and iOS then keeps them on the
+# old look. xtool.yml still works for building on a PC.
+name: PrintJet
+options:
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  PrintJet:
+    type: application
+    platform: iOS
+    sources:
+      - Sources/PrintJet
+      - XcodeAssets/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.printjet.ios
+        PRODUCT_NAME: PrintJet
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "@VERSION@"
+        CURRENT_PROJECT_VERSION: "@BUILD@"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: NO
+    dependencies:
+      # Copied into PrintJet.app/PlugIns.
+      - target: PrintJetLiveActivity
+        embed: true
+      - target: PrintJetShare
+        embed: true
+
+  # The print job's Live Activity (Lock Screen and Dynamic Island). Its own App ID, so a free
+  # Apple ID sideload signs two App IDs for PrintJet.
+  PrintJetLiveActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widgets
+        excludes:
+          - Info.plist
+      # Shared with the app: the activity's attributes and intents, and its views.
+      - Sources/PrintJet/LiveActivity/PrintActivity.swift
+      - Sources/PrintJet/LiveActivity/PrintActivityViews.swift
+      # Ink names and colours for the Printer widget, shared with the app's details screen and
+      # Siri card.
+      - Sources/PrintJet/IPP/InkSupply.swift
+      - Sources/PrintJet/Views/InkViews.swift
+      # The Printer widget's model and views, and the widgets' links and Control Center intent.
+      # (Not WidgetGallery.swift: that is the app's screenshot mode.)
+      - Sources/PrintJet/HomeWidgets/PrinterSnapshot.swift
+      - Sources/PrintJet/HomeWidgets/PrinterWidgetViews.swift
+      - Sources/PrintJet/HomeWidgets/WidgetLinks.swift
+      # The accent colours (the activity and widget draw with the app's accent).
+      - Sources/PrintJet/Theme/Theme.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.printjet.ios.LiveActivity
+        PRODUCT_NAME: PrintJetLiveActivity
+        INFOPLIST_FILE: Widgets/Info.plist
+        # The same version as the app; iOS wants an extension's to match.
+        MARKETING_VERSION: "@VERSION@"
+        CURRENT_PROJECT_VERSION: "@BUILD@"
+        # PrintActivity.swift leaves out the intents' calls into the app.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WIDGET_EXTENSION"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: NO
+
+  # PrintJet in the share sheet of Photos, Safari, Files and Mail. It prints by itself with
+  # AirPrint, so it needs no App Group (which a free Apple ID may not get). Its own App ID: with
+  # it, a free Apple ID sideload signs three App IDs for PrintJet.
+  PrintJetShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ShareExtension
+        excludes:
+          - Info.plist
+      # Shared with the app: the sheet, and the code that lays out and sends a job.
+      - Sources/PrintJet/Share
+      - Sources/PrintJet/Models.swift
+      - Sources/PrintJet/Imposition.swift
+      - Sources/PrintJet/PrintDocument.swift
+      - Sources/PrintJet/Printing.swift
+      - Sources/PrintJet/Imaging/PhotoSource.swift
+      - Sources/PrintJet/Imaging/PhotoSource+UIImage.swift
+      - Sources/PrintJet/Views/Components.swift
+      - Sources/PrintJet/Views/Glass.swift
+      - Sources/PrintJet/Theme/Theme.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.printjet.ios.Share
+        PRODUCT_NAME: PrintJetShare
+        INFOPLIST_FILE: ShareExtension/Info.plist
+        MARKETING_VERSION: "@VERSION@"
+        CURRENT_PROJECT_VERSION: "@BUILD@"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: NO

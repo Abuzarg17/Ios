@@ -1,0 +1,107 @@
+# Takes screenshots of PrintJet for iPhone in the iOS simulator on a GitHub macOS runner and
+# attaches them to the "ios-screens" release, so the UI can be reviewed without a phone.
+# The app opens each screen with sample printers and pages when launched with -PJScreen
+# (Sources/PrintJet/DemoMode.swift); normal launches never do.
+name: iOS screenshots
+
+on:
+  push:
+    paths:
+      - "printjet/ios/**"
+      - ".github/workflows/ios-screens.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-screens-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screens:
+    # Mac minutes count 10× against the Actions allowance, so screenshots run only when a
+    # commit message asks for them with [screens], or by hand from the Actions tab.
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[screens]')
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use the newest Xcode on the runner
+        run: |
+          XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Make the Xcode project
+        working-directory: printjet/ios
+        run: |
+          brew install xcodegen
+          ./make-xcode-project.sh
+
+      - name: Build for the simulator
+        working-directory: printjet/ios
+        run: |
+          xcodebuild -project PrintJet.xcodeproj -scheme PrintJet -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build build > build.log 2>&1 \
+            || { grep -E "error:" build.log | head -40; exit 1; }
+          find build -name PrintJet.app -path '*iphonesimulator*' | head -1 > app-path.txt
+          cat app-path.txt
+
+      - name: Take screenshots
+        working-directory: printjet/ios
+        run: |
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devs = [d for r, ds in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in ds]
+          pick = [d for d in devs if d["name"].startswith("iPhone") and "Pro" in d["name"] and "Max" not in d["name"]] or \
+                 [d for d in devs if d["name"].startswith("iPhone")]
+          print(pick[-1]["udid"])')
+          xcrun simctl boot "$DEVICE"
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
+          xcrun simctl install "$DEVICE" "$(cat app-path.txt)"
+          mkdir -p shots
+          shoot() {
+            xcrun simctl terminate "$DEVICE" app.printjet.ios 2>/dev/null || true
+            xcrun simctl launch "$DEVICE" app.printjet.ios -PJScreen "$1"
+            # The passport screens load a photo and scroll first; give them longer. The Live
+            # Activity screens measure and scale their drawing once laid out.
+            case "$1" in passport-*) sleep 12 ;; web-preview) sleep 25 ;; tool-checks) sleep 45 ;; word-*|defaults-word) sleep 15 ;; live-activity*|docscan*|viewer*) sleep 8 ;; *) sleep 6 ;; esac
+            xcrun simctl io "$DEVICE" screenshot "shots/$2.png"
+          }
+          xcrun simctl ui "$DEVICE" appearance light
+          n=1
+          # Feature branch (tools, My files, Ask AI): only the screens it adds or changes, to spare
+          # Mac minutes. tool-checks tries what only an iPhone can run, and says what failed.
+          for s in tool-checks home-new home tools tools-ai files files-folder doc-pdf doc-word doc-picture ask ask-chat ask-task tool-merge tool-split tool-compress tool-protect document viewer; do
+            shoot "$s" "$(printf %02d $n)-$s"; n=$((n+1))
+          done
+          xcrun simctl ui "$DEVICE" appearance dark
+          for s in home tools files doc-pdf ask-chat tool-merge tool-split tool-compress; do
+            shoot "$s" "$(printf %02d $n)-$s-dark"; n=$((n+1))
+          done
+          ls -la shots
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrintJet-ios-screens
+          path: printjet/ios/shots/*.png
+
+      - name: Attach to the ios-screens release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The main development branch uses ios-screens; any other branch gets its own release,
+          # ios-screens-<branch with / as ->, so feature branches never replace the main screenshots.
+          TAG=ios-screens
+          if [ "$GITHUB_REF_NAME" != "claude/charming-goldberg-22tw6x" ]; then TAG="ios-screens-$(echo "$GITHUB_REF_NAME" | tr '/' '-')"; fi
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease \
+            --title "PrintJet for iPhone: screenshots ($GITHUB_REF_NAME)" --notes "iOS simulator screenshots of the latest build."
+          # Screens are numbered in order, so a new one renames those after it: drop the old names.
+          gh release view "$TAG" --json assets --jq '.assets[].name' | while read -r old; do
+            [ -f "printjet/ios/shots/$old" ] || gh release delete-asset "$TAG" "$old" --yes
+          done
+          gh release upload "$TAG" printjet/ios/shots/*.png --clobber
+          gh release edit "$TAG" --notes "iOS simulator screenshots of ${GITHUB_SHA::7}." --target "$GITHUB_SHA"

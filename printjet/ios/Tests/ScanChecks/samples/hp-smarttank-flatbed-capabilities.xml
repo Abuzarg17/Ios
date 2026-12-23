@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A flatbed-only HP Smart Tank on eSCL 2.0: no DocumentFormatExt, a resolution range instead of a
+     list, and a 1-bit mode it doesn't offer (from the Mopria eSCL specification's ResolutionRange
+     example, with HP's elements). -->
+<scan:ScannerCapabilities xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm" xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03">
+  <pwg:Version>2.0</pwg:Version>
+  <pwg:MakeAndModel>HP Smart Tank 580-590 series</pwg:MakeAndModel>
+  <scan:UUID>3f9b0d27-1d4e-4c3a-9a51-6c4d2c1b0a99</scan:UUID>
+  <scan:Platen>
+    <scan:PlatenInputCaps>
+      <scan:MinWidth>16</scan:MinWidth>
+      <scan:MaxWidth>2550</scan:MaxWidth>
+      <scan:MinHeight>16</scan:MinHeight>
+      <scan:MaxHeight>3510</scan:MaxHeight>
+      <scan:MaxScanRegions>1</scan:MaxScanRegions>
+      <scan:SettingProfiles>
+        <scan:SettingProfile>
+          <scan:ColorModes>
+            <scan:ColorMode>Grayscale8</scan:ColorMode>
+            <scan:ColorMode>RGB24</scan:ColorMode>
+          </scan:ColorModes>
+          <scan:DocumentFormats>
+            <pwg:DocumentFormat>application/pdf</pwg:DocumentFormat>
+            <pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat>
+          </scan:DocumentFormats>
+          <scan:SupportedResolutions>
+            <scan:XResolutionRange>
+              <scan:Min>75</scan:Min>
+              <scan:Max>600</scan:Max>
+              <scan:Normal>300</scan:Normal>
+              <scan:Step>1</scan:Step>
+            </scan:XResolutionRange>
+            <scan:YResolutionRange>
+              <scan:Min>75</scan:Min>
+              <scan:Max>600</scan:Max>
+              <scan:Normal>300</scan:Normal>
+              <scan:Step>1</scan:Step>
+            </scan:YResolutionRange>
+          </scan:SupportedResolutions>
+        </scan:SettingProfile>
+      </scan:SettingProfiles>
+      <scan:SupportedIntents>
+        <scan:Intent>Document</scan:Intent>
+        <scan:Intent>Photo</scan:Intent>
+      </scan:SupportedIntents>
+    </scan:PlatenInputCaps>
+  </scan:Platen>
+</scan:ScannerCapabilities>

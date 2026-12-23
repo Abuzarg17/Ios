@@ -1,0 +1,197 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key>
+    <string>PrintJet</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.7.2</string>
+    <key>CFBundleVersion</key>
+    <string>15</string>
+    <!-- The print job on the Lock Screen and in the Dynamic Island (the PrintJetLiveActivity
+         extension, Widgets/). -->
+    <key>NSSupportsLiveActivities</key>
+    <true/>
+    <!-- Passport photos: taking the photo in the app. -->
+    <key>NSCameraUsageDescription</key>
+    <string>PrintJet uses the camera to scan documents and to take passport and ID photos.</string>
+    <!-- Finding printers: iOS asks once for local network access. -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>PrintJet looks for printers on your Wi-Fi network.</string>
+    <!-- Plain IPP (http on port 631) to printers on the local network: jobs sent straight to
+         the printer (IPP/IppClient.swift) and "Check my printer" (status and ink levels).
+         Covers local addresses only. -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+        <key>NSAllowsArbitraryLoadsInWebContent</key>
+        <true/>
+    </dict>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_ipp._tcp</string>
+        <string>_ipps._tcp</string>
+        <!-- Scanning: eSCL (AirScan) scanners, Scan/ScannerDiscovery.swift. -->
+        <string>_uscan._tcp</string>
+        <string>_uscans._tcp</string>
+    </array>
+    <!-- Scanning talks plain HTTP to the printer's scanner on the home network
+         (http://192.168.x.x/eSCL) when it has no HTTPS. Local addresses only. -->
+    <!-- "Open in PrintJet" for PDFs and pictures from Files, Mail and other apps. -->
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>PDF document</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.adobe.pdf</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Image</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.image</string>
+            </array>
+        </dict>
+        <!-- Text files (.txt and other plain text) open in the Text screen. -->
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Text</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.plain-text</string>
+            </array>
+        </dict>
+        <!-- Word files (.docx, .docm, .dotx, .dotm; .doc to say it can't be read) are converted
+             to PDF on the phone (Sources/PrintJet/Word). "Open in" and "Copy to PrintJet" from
+             WhatsApp, Files and Mail hand them over this way; the share extension doesn't take them. -->
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Word document</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>org.openxmlformats.wordprocessingml.document</string>
+                <string>org.openxmlformats.wordprocessingml.document.macroenabled</string>
+                <string>org.openxmlformats.wordprocessingml.template</string>
+                <string>org.openxmlformats.wordprocessingml.template.macroenabled</string>
+                <string>com.microsoft.word.doc</string>
+            </array>
+        </dict>
+    </array>
+    <!-- Word's macro and template types, in case iOS doesn't know them (the system's own
+         declarations win where it does). -->
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>org.openxmlformats.wordprocessingml.document.macroenabled</string>
+            <key>UTTypeDescription</key>
+            <string>Word macro-enabled document</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+                <string>public.composite-content</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>docm</string>
+                </array>
+                <key>public.mime-type</key>
+                <array>
+                    <string>application/vnd.ms-word.document.macroEnabled.12</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>org.openxmlformats.wordprocessingml.template</string>
+            <key>UTTypeDescription</key>
+            <string>Word template</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+                <string>public.composite-content</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>dotx</string>
+                </array>
+                <key>public.mime-type</key>
+                <array>
+                    <string>application/vnd.openxmlformats-officedocument.wordprocessingml.template</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>org.openxmlformats.wordprocessingml.template.macroenabled</string>
+            <key>UTTypeDescription</key>
+            <string>Word macro-enabled template</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+                <string>public.composite-content</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>dotm</string>
+                </array>
+                <key>public.mime-type</key>
+                <array>
+                    <string>application/vnd.ms-word.template.macroEnabled.12</string>
+                </array>
+            </dict>
+        </dict>
+    </array>
+    <!-- printjet://web?url=<link> and printjet://text?text=<text> (Shortcuts, other apps), and
+         printjet://photos, documents, scan, testpage from the Home Screen widget
+         (Sources/PrintJet/HomeWidgets/WidgetLinks.swift). -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>app.printjet.ios.web-text</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>printjet</string>
+            </array>
+        </dict>
+    </array>
+    <!-- Web page printing loads http:// pages too; only in the web view, not for anything else. -->
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <false/>
+    <!-- ProMotion: let animations run at up to 120 Hz on iPhone Pro models. -->
+    <key>CADisableMinimumFrameDurationOnPhone</key>
+    <true/>
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+    </array>
+</dict>
+</plist>

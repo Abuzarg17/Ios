@@ -1,0 +1,90 @@
+import SwiftUI
+
+/**
+ My files for the screens: the list as it is now, and every change to it. All of it runs on the main
+ thread; that is quick there, as the iPhone's file system clones a file instead of copying its bytes.
+ */
+@MainActor
+final class Library: ObservableObject {
+    /// The sample screens have files of their own (Files/DemoFiles.swift).
+    static let shared = Library(dir: DemoMode.isOn ? DemoFiles.folder() : home)
+
+    static var home: URL { URL.applicationSupportDirectory.appending(path: "My files", directoryHint: .isDirectory) }
+
+    @Published private(set) var tree: DocTree
+    /// What went wrong with a change, for the alert of the screen in front.
+    @Published var problem: String?
+    let store: LibraryStore
+
+    init(dir: URL) {
+        store = LibraryStore(dir: dir, pagesIn: Self.pages)
+        tree = store.tree
+    }
+
+    /// 0 for a file without pages, or locked with a password.
+    nonisolated static func pages(in file: URL) -> Int {
+        guard file.pathExtension.lowercased() == "pdf", let pdf = CGPDFDocument(file as CFURL), pdf.isUnlocked else { return 0 }
+        return pdf.numberOfPages
+    }
+
+    subscript(id: String?) -> Doc? { tree[id] }
+
+    func file(of doc: Doc) -> URL { store.file(of: doc) }
+
+    /// Changes My files; a problem is thrown on, as a sentence for the user.
+    @discardableResult
+    func change<T>(_ by: (LibraryStore) throws -> T) throws -> T {
+        defer { tree = store.tree }
+        do { return try by(store) } catch let error as LibraryError { throw error } catch {
+            throw LibraryError(Self.isFull(error) ? "The iPhone is full. Make some room, then try again." : "That didn't work. Try again.")
+        }
+    }
+
+    /// The same for a change nothing waits for: a problem shows as an alert.
+    func attempt(_ by: (LibraryStore) throws -> Void) {
+        do { try change(by) } catch { problem = error.localizedDescription }
+    }
+
+    nonisolated static func isFull(_ error: Error) -> Bool {
+        let e = error as NSError
+        return e.domain == NSCocoaErrorDomain && e.code == NSFileWriteOutOfSpaceError || e.domain == NSPOSIXErrorDomain && e.code == Int(ENOSPC)
+            || (e.userInfo[NSUnderlyingErrorKey] as? Error).map(isFull) == true
+    }
+
+    /// Where a new document goes that was made from [from]: beside the first of them, or into the
+    /// folder PrintJet keeps for its kind.
+    func place(for kind: AutoFolder, from: [Doc] = []) throws -> String? {
+        if let beside = from.first(where: { tree[$0.id].map { !tree.isBinned($0) } == true }) { return tree[beside.id]?.folder }
+        return try change { try $0.folderFor(kind) }
+    }
+
+    /// To open a document is to use it: "Recent" lists it first.
+    func opened(_ doc: Doc) { try? change { try $0.update(doc.id) { $0.used = Date() } } }
+
+    func star(_ doc: Doc) { attempt { try $0.update(doc.id) { $0.starred.toggle() } } }
+
+    /// Into the bin, or for good where [forGood].
+    func delete(_ docs: [Doc], forGood: Bool = false) {
+        attempt { store in
+            let ids = docs.map(\.id)
+            if forGood { try store.delete(ids) } else { try store.bin(ids) }
+        }
+    }
+}
+
+extension View {
+    /// Shows what went wrong with a change to My files. On the root of each presentation.
+    func libraryProblems() -> some View { modifier(LibraryProblems()) }
+}
+
+private struct LibraryProblems: ViewModifier {
+    @ObservedObject private var library = Library.shared
+
+    func body(content: Content) -> some View {
+        content.alert("My files", isPresented: Binding(get: { library.problem != nil }, set: { if !$0 { library.problem = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(library.problem ?? "")
+        }
+    }
+}

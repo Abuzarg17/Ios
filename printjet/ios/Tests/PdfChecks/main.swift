@@ -1,0 +1,339 @@
+import Foundation
+
+// Checks for the PDF tools on the iPhone; run by Tests/run-pdf-checks.sh.
+
+var passed = 0, failed = 0
+
+func check(_ what: String, _ ok: Bool, line: Int = #line) {
+    if ok { passed += 1 } else { failed += 1; print("FAILED line \(line): \(what)") }
+}
+
+func same<T: Equatable>(_ what: String, _ got: T, _ want: T, line: Int = #line) {
+    check("\(what): got \(got), want \(want)", got == want, line: line)
+}
+
+let root = FileManager.default.temporaryDirectory.appendingPathComponent("pdf-checks-\(UUID().uuidString)", isDirectory: true)
+try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+defer { try? FileManager.default.removeItem(at: root) }
+
+func latin(_ s: String) -> Data { s.data(using: .isoLatin1)! }
+
+/// A PDF of these objects, the first one its root, with the table that says where each begins.
+func made(_ objects: [Data], trailer: String = "") -> URL {
+    var out = latin("%PDF-1.4\n"), places: [Int] = []
+    for (i, o) in objects.enumerated() {
+        places.append(out.count)
+        out.append(latin("\(i + 1) 0 obj\n") + o + latin("\nendobj\n"))
+    }
+    let table = out.count
+    out.append(latin("xref\n0 \(objects.count + 1)\n0000000000 65535 f \n" + places.map { String(repeating: "0", count: 10 - String($0).count) + "\($0) 00000 n \n" }.joined()))
+    out.append(latin("trailer\n<< /Size \(objects.count + 1) /Root 1 0 R \(trailer) >>\nstartxref\n\(table)\n%%EOF\n"))
+    let url = root.appendingPathComponent(UUID().uuidString + ".pdf")
+    try! out.write(to: url)
+    return url
+}
+
+func stream(_ dict: String, _ body: Data, length: Int? = nil) -> Data { latin("<< \(dict) /Length \(length ?? body.count) >>\nstream\n") + body + latin("\nendstream") }
+
+// Splitting.
+do {
+    same("cuts at 2 and 5 of 7", SplitChoice.ranges(7, [2, 5]), [[0, 1], [2, 3, 4], [5, 6]])
+    same("a cut outside doesn't count", SplitChoice.ranges(3, [0, 3, 9]), [[0, 1, 2]])
+    var c = SplitChoice()
+    same("nothing picked, nothing made", c.groups(4), [])
+    check("but every page can be a file", c.isEveryPage(4))
+    check("not of one page", !c.isEveryPage(1))
+    c.tap(2)
+    c.tap(0)
+    same("the picked ones in one file, in their order", c.groups(4), [[0, 2]])
+    c.separate = true
+    same("or each in its own", c.groups(4), [[0], [2]])
+    check("not all pages", !c.holdsAll(4))
+    c.tap(2)
+    same("a second tap takes it back", c.groups(4), [[0]])
+    c.by = .ranges
+    same("one range is nothing to split", c.groups(4), [])
+    c.tap(0)
+    c.tap(3)
+    same("a cut", c.groups(4), [[0, 1, 2], [3]])
+    check("all pages are in the new files", c.holdsAll(4))
+    same("names", PdfNames.split("Trip", [[0], [1, 2, 3], [0, 2]]), ["Trip page 1", "Trip pages 2-4", "Trip 2 pages"])
+    let long = PdfNames.of(String(repeating: "a", count: 300), "(merged)")
+    check("the ending stays whole", long.hasSuffix(" (merged)") && long.utf8.count <= 200)
+}
+
+// Passwords.
+do {
+    same("empty", PdfPassword.problem("", ""), "Enter a password.")
+    same("letters other apps can't type", PdfPassword.problem("pässword", "pässword"), "Use English letters, numbers and signs.")
+    same("not twice the same", PdfPassword.problem("one", "two"), "The passwords don't match.")
+    same("good", PdfPassword.problem("a B-3!", "a B-3!"), nil)
+}
+
+// Reading objects.
+do {
+    var r = PdfReader(latin("<< /A#42c 12 /B -.5 /C [1 0 R (a\\)b(c)) <48 69> /D true null] /E << /F 3 0 R >> >> % rest\n q 1 0 0 1 5 6 cm /Im Do ] Q"))
+    let d = r.next()?.dict ?? [:]
+    same("a name with a code in it", d["ABc"], .int(12))
+    same("a number", d["B"]?.number, -0.5)
+    same("references, strings, words", d["C"], .array([.ref(1), .string(latin("(a\\)b(c))")), .string(latin("<48 69>")), .name("D"), .bool(true), .null]))
+    same("a dictionary within", d["E"]?.dict?["F"], .ref(3))
+    same("after a remark", r.next(), .word("q"))
+    for _ in 0..<6 { _ = r.next() }
+    same("what a page does", r.next(), .word("cm"))
+    same("strings", PdfShrinker.bytes(.string(latin("(a\\(\\101\\n\\\\\r\nb\\\nc)"))), [97, 40, 65, 10, 92, 10, 98, 99])
+    same("strings in digits", PdfShrinker.bytes(.string(latin("<48 6>"))), [0x48, 0x60])
+}
+
+/// A page with a grey picture of 40 x 20 dots, drawn 72 x 36 points large: one inch by half an inch.
+func picturePage(_ entries: String = "/ColorSpace /DeviceGray /BitsPerComponent 8", content: String = "q 72 0 0 36 100 100 cm /Im Do Q", body: Data = Data((0..<800).map { UInt8($0 % 40 * 6) }), more: [Data] = [], page: String = "", catalog: String = "", trailer: String = "") -> URL {
+    made([
+        latin("<< /Type /Catalog /Pages 2 0 R \(catalog) >>"), latin("<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /XObject << /Im 5 0 R /Fm 6 0 R >> >> /MediaBox [0 0 300 300] >>"),
+        latin("<< /Type /Page /Parent 2 0 R /Contents 4 0 R \(page) >>"), stream("", latin(content)), stream("/Type /XObject /Subtype /Image /Width 40 /Height 20 \(entries)", body),
+    ] + more, trailer: trailer)
+}
+
+/// Takes every so many-th dot, and packs nothing.
+func thin(_ p: PdfPicture, _ w: Int, _ h: Int, _ q: Double) -> PdfPicture? {
+    var out = Data()
+    for y in 0..<h { for x in 0..<w { for c in 0..<p.parts { out.append(p.data[(y * p.height / h * p.width + x * p.width / w) * p.parts + c]) } } }
+    return PdfPicture(data: out, isJpeg: false, width: w, height: h, parts: p.parts)
+}
+
+func shrunk(_ file: URL, _ level: CompressLevel = .high, scan: Bool = false) throws -> PdfRaw {
+    let out = root.appendingPathComponent(UUID().uuidString + ".pdf")
+    try PdfShrinker(file).shrink(to: out, level: level, scan: scan, pack: thin) { _, _ in }
+    return try PdfRaw(out)
+}
+
+func size(_ p: PdfRaw, _ n: Int = 5) -> [Int?] { [p[n].dict["Width"]?.int, p[n].dict["Height"]?.int] }
+
+// Making pictures smaller: as many dots as the paper needs.
+do {
+    // The numbers of a level are for an inch of paper; the picture has 40 on it, so nothing is gained.
+    same("few dots stay", size(try shrunk(picturePage())), [40, 20])
+    same("half an inch wide", size(try shrunk(picturePage(content: "q 18 0 0 9 0 0 cm /Im Do Q"))), [18, 9])
+    same("turned", size(try shrunk(picturePage(content: "q 0 18 -9 0 50 50 cm /Im Do Q"))), [18, 9])
+    same("the largest place counts", size(try shrunk(picturePage(content: "q 18 0 0 9 0 0 cm /Im Do Q q 2 0 0 2 0 0 cm 14 0 0 7 0 0 cm /Im Do Q"))), [28, 14])
+    same("the page has a unit of its own", size(try shrunk(picturePage(content: "18 0 0 9 0 0 cm /Im Do", page: "/UserUnit 2"))), [36, 18])
+    same("a scan keeps a part of its dots", size(try shrunk(picturePage(), scan: true)), [16, 8])
+    let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Matrix [.5 0 0 .5 0 0]", latin("36 0 0 18 0 0 cm /Im Do"))
+    same("in a drawing within the page", size(try shrunk(picturePage(content: "/Fm Do", more: [form]))), [18, 9])
+    let looks = stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /P 5 0 R >> >>", latin("/P Do"))
+    same("in a note", size(try shrunk(picturePage(content: "", more: [looks], page: "/Annots [<< /Type /Annot /Subtype /Stamp /Rect [10 10 28 19] /AP << /N 6 0 R >> >>]"))), [18, 9])
+    let small = "q 18 0 0 9 0 0 cm /Im Do Q"
+    same("not a page that can't be followed", size(try shrunk(picturePage(content: small + " /Fm Do", more: [stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Filter /LZWDecode", latin("x"))]))), [40, 20])
+    same("a picture in the page's own text doesn't end it", size(try shrunk(picturePage(content: "BI /W 4 /H 1 /CS /G /BPC 8 ID ]EI( EI Q " + small))), [18, 9])
+    same("not a mask", size(try shrunk(picturePage("/ColorSpace /DeviceGray /BitsPerComponent 8 /ImageMask true", content: small))), [40, 20])
+    same("not where one colour means nothing", size(try shrunk(picturePage("/ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [0 0]", content: small))), [40, 20])
+    same("not the inks of a press", size(try shrunk(picturePage("/ColorSpace /DeviceCMYK /BitsPerComponent 8", content: small, body: Data(count: 3200)))), [40, 20])
+}
+
+// Colours stay what they are.
+do {
+    let small = "q 18 0 0 9 0 0 cm /Im Do Q"
+    let p = try shrunk(picturePage("/ColorSpace [/Indexed /DeviceRGB 1 <FF0000 00FF00>] /BitsPerComponent 8", content: small, body: Data((0..<800).map { $0 % 40 < 20 ? 0 : 1 })))
+    same("a palette becomes its colours", p[5].dict["ColorSpace"], .name("DeviceRGB"))
+    let dots = p.decoded(p[5]).map([UInt8].init) ?? []
+    same("three numbers for each dot", dots.count, 18 * 9 * 3)
+    same("red on the left, green on the right", [Array(dots.prefix(3)), Array(dots.suffix(3))], [[255, 0, 0], [0, 255, 0]])
+}
+
+// What is written.
+do {
+    let file = picturePage(content: "q 72 0 0 36 100 100 cm /Im Do Q % " + String(repeating: "a", count: 400), more: [latin("(no drawing)"), latin("(nobody needs this)"), latin("<< /Title (Trip \\(1\\)) /Odd#20Name 1.50 >>")], trailer: "/Info 8 0 R /ID [<01> <02>]")
+    let p = try shrunk(file)
+    same("what is used stays", p.used(), [1, 2, 3, 4, 5, 6, 8])
+    same("strings and names as they were", p[8].dict, ["Title": .string(latin("(Trip \\(1\\))")), "Odd Name": .real("1.50")])
+    same("the file's mark", p.trailer["ID"], .array([.string(latin("<01>")), .string(latin("<02>"))]))
+    check("the page's text", p.decoded(p[4]).map { String(decoding: $0, as: UTF8.self).hasPrefix("q 72 0 0 36 100 100 cm /Im Do Q % aaaa") } == true)
+    same("pages", p.pages().map(\.number), [3])
+    let again = root.appendingPathComponent("again.pdf")
+    try p.write(to: again)
+    same("read and written again it is the same", try Data(contentsOf: again).count, try { let o = root.appendingPathComponent("third.pdf"); try PdfRaw(again).write(to: o); return try Data(contentsOf: o).count }())
+}
+
+// Digital signatures can't hold; what they look like stays.
+do {
+    let look = latin("<< /Type /Annot /Subtype /Widget /FT /Sig /T (Name) /Rect [0 0 9 9] /V 7 0 R >>")
+    let file = picturePage(more: [look, latin("<< /Type /Sig /ByteRange [0 1 2 3] >>")], page: "/Annots [6 0 R]", catalog: "/AcroForm << /Fields [6 0 R] /SigFlags 3 >> /Perms << /DocMDP 7 0 R >>")
+    check("it is signed", try PdfShrinker(file).isSigned)
+    check("another isn't", try !PdfShrinker(picturePage()).isSigned)
+    let p = try shrunk(file)
+    check("no signature any more", p[6].dict["V"] == nil && p.root["Perms"] == nil && p.root["AcroForm"]?.dict?["SigFlags"] == nil)
+    same("but its place", p[6].dict["T"], .string(latin("(Name)")))
+}
+
+// Pages put together anew. Three pages: "one" with links to both others, an address and a field that is also on "three"; chapters; a layer.
+func threePages(_ word: String = "") -> URL {
+    let text = ["one", "two", "three"].map { stream("", latin("BT /F 20 Tf 30 150 Td (\(word)\($0)) Tj ET")) }
+    let link = { (what: String) in latin("<< /Type /Annot /Subtype /Link /Rect [0 0 50 20] \(what) >>") }
+    let box = { (page: Int) in latin("<< /Type /Annot /Subtype /Widget /Rect [20 20 80 40] /P \(page) 0 R /Parent 15 0 R /F 4 >>") }
+    return made([
+        latin("<< /Type /Catalog /Pages 2 0 R /Dests << /there [5 0 R /Fit] >> /AcroForm << /Fields [15 0 R 18 0 R] /DA (/F 0 Tf) >> /Outlines 19 0 R /PageLabels << /Nums [0 << /S /r >>] >> /OCProperties << /OCGs [22 0 R] /D << /OFF [22 0 R] >> >> >>"),
+        latin("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 200 300] /Resources << /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /Properties << /L 22 0 R >> >> >>"),
+        latin("<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Annots [9 0 R 10 0 R 11 0 R 12 0 R 16 0 R] >>"),
+        latin("<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Rotate 90 /CropBox [10 20 210 280] /Annots [13 0 R 18 0 R] >>"),
+        latin("<< /Type /Page /Parent 2 0 R /Contents 8 0 R /B [2 0 R] /Annots [17 0 R 23 0 R] >>"),
+        text[0], text[1], text[2],
+        link("/Dest /there"), link("/Dest [4 0 R /XYZ 0 100 0]"), link("/A << /S /GoTo /D [5 0 R /Fit] >>"), link("/A << /S /URI /URI (https://example.com) >>"),
+        latin("<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] /Contents (note) /Popup 14 0 R >>"), latin("<< /Type /Annot /Subtype /Popup /Rect [0 0 9 9] /Parent 13 0 R >>"),
+        latin("<< /T (name) /FT /Tx /V (Mira) /Kids [16 0 R 17 0 R] >>"), box(3), box(5), latin("<< /Type /Annot /Subtype /Widget /FT /Tx /T (sum) /V (secret) /Rect [20 20 80 40] /F 4 >>"),
+        latin("<< /Type /Outlines /First 20 0 R /Last 20 0 R /Count 1 >>"), latin("<< /Title (Second) /Parent 19 0 R /Dest [4 0 R /Fit] /First 21 0 R /Last 21 0 R /Count -1 >>"), latin("<< /Title (Third) /Parent 20 0 R /Dest /there >>"),
+        latin("<< /Type /OCG /Name (Plan) >>"), latin("<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] /Contents (reply) /IRT 13 0 R >>"),
+    ])
+}
+
+/// What was written, read again.
+func bound(_ new: PdfRaw) throws -> PdfRaw {
+    let to = root.appendingPathComponent("bound-\(UUID().uuidString).pdf")
+    try new.write(to: to)
+    return try PdfRaw(to)
+}
+
+/// The words on each page.
+func words(_ p: PdfRaw) -> [String] {
+    p.pages().map { page in
+        let text = p.content(page.dict).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        return text.components(separatedBy: "(").dropFirst().first?.components(separatedBy: ")").first ?? "-"
+    }
+}
+
+/// Where the links of a page lead: a page's place, or an address.
+func links(_ p: PdfRaw, _ page: Int) -> [String] {
+    let all = p.pages()
+    return p.list(all[page].dict["Annots"]).compactMap(\.dict).filter { $0["Subtype"]?.name == "Link" }.map { note in
+        let action = note["A"].map { p[$0].dict } ?? [:]
+        if let to = (note["Dest"] ?? action["D"]).map({ p[$0].object })?.array?.first?.ref { return all.firstIndex { $0.number == to }.map { "\($0)" } ?? "gone" }
+        return action["URI"]?.bytes.map { String(decoding: $0, as: UTF8.self) } ?? "nothing"
+    }
+}
+
+/// Every word of a file, unpacked.
+func all(_ p: PdfRaw) -> String {
+    p.used().map { n in "\(p[n].object) " + (p.decoded(p[n]).map { String(decoding: $0, as: UTF8.self) } ?? "") }.joined()
+}
+
+func fields(_ p: PdfRaw) -> [String] {
+    let on = p.pages().map { Set(($0.dict["Annots"].flatMap { p[$0].object.array } ?? []).compactMap(\.ref)) }
+    return (p.root["AcroForm"].map { p[$0].dict["Fields"] } ?? nil).flatMap { p[$0].object.array }?.compactMap(\.ref).map { n in
+        let kids = p[n].dict["Kids"].flatMap { p[$0].object.array }?.compactMap(\.ref) ?? [n]
+        return "\(p[n].dict["T"]?.text ?? "?")@" + kids.map { k in on.firstIndex { $0.contains(k) }.map { "\($0)" } ?? "gone" }.joined(separator: "+")
+    } ?? []
+}
+
+func titles(_ p: PdfRaw) -> [String] {
+    let all = p.pages()
+    func below(_ n: PdfObject?, _ depth: String) -> [String] {
+        guard let n else { return [] }
+        let d = p[n].dict, to = d["Dest"].map { p[$0].object }?.array?.first?.ref
+        return ["\(depth)\(d["Title"]?.text ?? "?") \(to.flatMap { t in all.firstIndex { $0.number == t } }.map { "\($0)" } ?? "-")"] + below(d["First"], depth + ">") + below(d["Next"], depth)
+    }
+    return p.root["Outlines"].map { below(p[$0].dict["First"], "") } ?? []
+}
+
+do {
+    let from = try PdfRaw(threePages())
+    let p = try bound(PdfBinder.take([2, 0], from: from))
+    same("pages in the order asked for", words(p), ["three", "one"])
+    same("links that lead somewhere", links(p, 1), ["0", "0", "https://example.com"])
+    same("a field with boxes on both", fields(p), ["name@1+0"])
+    same("no chapters in a part", titles(p), [])
+    check("an answer to a comment that is left out stands alone", p.list(p.pages()[0].dict["Annots"]).contains { $0.dict?["Contents"] != nil && $0.dict?["IRT"] == nil })
+    check("nothing of the page left out", !["two", "secret", "sum", "note", "Second"].contains { all(p).contains($0) || all(p).contains("\(Array(latin($0)))") })
+    same("what it had from above", p.box(p.pages()[0].dict["MediaBox"]), PdfBox(x0: 0, y0: 0, x1: 200, y1: 300))
+    same("a layer that didn't show still doesn't", (p.root["OCProperties"]?.dict?["D"]?.dict?["OFF"]?.array ?? []).count, 1)
+    check("no labels of the pages", p.root["PageLabels"] == nil)
+
+    let one = try bound(PdfBinder.take([1], from: from))
+    check("a comment keeps its window", one.list(one.pages()[0].dict["Annots"]).contains { $0.dict?["Popup"] != nil })
+    same("the crop box ends where the paper does", one.box(one.pages()[0].dict["CropBox"]), PdfBox(x0: 10, y0: 20, x1: 200, y1: 280))
+
+    let whole = try bound(PdfBinder.bind([from], (0..<3).map { PagePlan(page: $0) }, .first))
+    check("the same pages keep their labels", whole.root["PageLabels"] != nil)
+    same("and their chapters", titles(whole), ["Second 1", ">Third 2"])
+    let less = try bound(PdfBinder.bind([from], [PagePlan(page: 2), PagePlan(page: 0)], .first))
+    same("a chapter whose page is gone heads what is below it", titles(less), ["Second -", ">Third 0"])
+    let none = try bound(PdfBinder.bind([from], [PagePlan(page: 0)], .first))
+    same("no chapter leads anywhere", titles(none), [])
+
+    let twice = try bound(PdfBinder.bind([from], [PagePlan(page: 0), PagePlan(page: 0), PagePlan(page: 1)], .first))
+    same("a page twice", words(twice), ["one", "one", "two"])
+    same("its field has a name of its own", fields(twice), ["name@0", "sum@2", "name 2@1"])
+    same("its links lead there, too", links(twice, 1), ["2", "https://example.com"])
+
+    let both = try bound(PdfBinder.join([from, PdfRaw(threePages("2"))]))
+    same("one after the other", words(both), ["one", "two", "three", "2one", "2two", "2three"])
+    same("each links into itself", links(both, 3), ["5", "4", "5", "https://example.com"])
+    same("fields under names of their own", fields(both), ["name@0+2", "sum@1", "name 2@3+5", "sum 2@4"])
+    same("the chapters of both", titles(both), ["Second 1", ">Third 2", "Second 4", ">Third 5"])
+    same("the same file twice", words(try bound(PdfBinder.join([from, from]))), words(from) + words(from))
+    do {
+        _ = try PdfBinder.take([7], from: from)
+        check("no such page", false)
+    } catch { check("no such page", error is OddPdf) }
+}
+
+// Changed pages: page two is turned by 90 and shows 190 by 260 points from 10, 20.
+do {
+    let from = try PdfRaw(threePages())
+    func plan(_ p: PagePlan) throws -> (PdfRaw, PdfPlace) {
+        let new = try bound(PdfBinder.bind([from], [p], .first))
+        return (new, new.place(new.pages()[0].dict))
+    }
+    same("as shown", from.place(from.pages()[1].dict).shown, PdfSize(width: 260, height: 190))
+    same("cut from the left upper corner as shown", try plan(PagePlan(page: 1, crop: PdfBox(x0: 0, y0: 0, x1: 100, y1: 50))).1, PdfPlace(box: PdfBox(x0: 10, y0: 20, x1: 60, y1: 120), turn: 90))
+    same("cut and turned back", try plan(PagePlan(page: 1, crop: PdfBox(x0: 0, y0: 0, x1: 100, y1: 50), turn: -90)).1.shown, PdfSize(width: 50, height: 100))
+    let (wide, place) = try plan(PagePlan(page: 1, paper: PdfSize(width: 520, height: 380)))
+    same("on paper twice as large", place.shown, PdfSize(width: 520, height: 380))
+    same("its comment moved along", wide.box(wide.list(wide.pages()[0].dict["Annots"])[0].dict?["Rect"]), PdfBox(x0: -20, y0: -40, x1: -2, y1: -22))
+    for turn in [0, 90, 180, 270] {
+        let p = PdfPlace(box: PdfBox(x0: 10, y0: 20, x1: 110, y1: 220), turn: turn), upper = p.fromScreen(0, 0), lower = p.fromShown(0, 0)
+        let corners = [0: (10, 220, 10, 20), 90: (10, 20, 110, 20), 180: (110, 20, 110, 220), 270: (110, 220, 10, 220)][turn]!
+        same("the corners of a page turned by \(turn)", [upper.x, upper.y, lower.x, lower.y], [corners.0, corners.1, corners.2, corners.3].map(Double.init))
+    }
+}
+
+// What PrintJet puts on pages, and takes off again.
+do {
+    let mark = try PdfRaw(made([latin("<< /Type /Catalog /Pages 2 0 R >>"), latin("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"), latin("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 50 50] /Contents 4 0 R >>"), stream("", latin("0 0 10 10 re f % mark"))]))
+    let from = try PdfRaw(threePages()), new = try PdfBinder.bind([from], (0..<3).map { PagePlan(page: $0) }, .first), pages = new.pages().map(\.number)
+    let said = "{\"text\":\"Für Mira – №1\"}", drawing = try new.drawing(of: mark, watermark: said)
+    new.draw(drawing, over: pages[0])
+    new.dress(pages[1], note: said, paper: .plain(1, 0.5, 0), words: try new.drawing(of: mark))
+    let p = try bound(new), n = p.pages().map(\.number)
+    same("a watermark is found again", n.map(p.watermarks), [[said], [], []])
+    same("so are numbers", n.map(p.isAsDressed), [false, true, false])
+    check("the third page has nothing of it", p.content(p[n[2]].dict) == from.content(from.pages()[2].dict))
+    same("their note", p.undress(n[1]), said)
+    p.removeWatermarks(on: n[0])
+    let bare = try bound(p)
+    check("both have gone", !all(bare).contains("% mark") && !all(bare).contains("PrintJet") && words(bare) == ["one", "two", "three"])
+    same("a sheet that was put on another paper keeps its watermark", { () -> [String] in
+        let small = try! PdfBinder.bind([bound(new)], [PagePlan(page: 0, paper: PdfSize(width: 100, height: 100), fit: true)], .first)
+        return small.watermarks(on: small.pages()[0].number)
+    }(), [said])
+}
+
+// Files that aren't as they should be.
+do {
+    let wrong = root.appendingPathComponent("wrong.pdf")
+    var text = try Data(contentsOf: picturePage())
+    text.replaceSubrange(text.range(of: latin("/Length 800"))!, with: latin("/Length 795"))
+    try text.write(to: wrong)
+    same("a stream's length counted wrongly", try PdfRaw(wrong)[5].stream?.count, 800)
+    func odd(_ file: URL) -> Bool { do { _ = try PdfRaw(file); return false } catch { return error is OddPdf } }
+    check("a password", odd(picturePage(trailer: "/Encrypt 6 0 R")))
+    try Data("no PDF at all, only text that is long enough to be looked at, and that says startxref 5, and then more".utf8).write(to: wrong)
+    check("no PDF", odd(wrong))
+}
+
+// What it will come to, as on Android.
+do {
+    same("a scan", CompressLevel.optimal.estimate(1_000_000, pages: 3, scan: true), 367_200)
+    same("light pages", CompressLevel.optimal.estimate(40_000, pages: 1, scan: false), 34_400)
+    same("heavy pages", CompressLevel.high.estimate(5_000_000, pages: 2, scan: false), 1_600_000)
+}
+
+print("\(passed) passed, \(failed) failed")
+exit(failed == 0 ? 0 : 1)

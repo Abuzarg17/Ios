@@ -1,0 +1,17 @@
+.DS_Store
+/.build
+/Packages
+xcuserdata/
+DerivedData/
+.swiftpm/
+/xtool
+*.ipa
+/project.yml
+/PrintJetShots.xcodeproj
+/shots
+*.log
+app-path.txt
+/PrintJet.xcodeproj
+/XcodeAssets
+/Payload
+/build
