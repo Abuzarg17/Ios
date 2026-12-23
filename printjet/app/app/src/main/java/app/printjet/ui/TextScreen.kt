@@ -202,7 +202,7 @@ private fun Editor(model: TextModel, work: TextWork, page: Int, onPage: (Int) ->
 
     val output = rememberOutput(
         host, model::say, names = { listOf(model.fileName(format)) }, from = work.files, auto = AutoFolder.CONVERTED, side = { model.side },
-        mark = { if (format == TextFormat.PAGES && model.doc()?.signed == true) it.copy(signed = true) else it }, canReplace = format == TextFormat.PAGES, place = work.from, version = work.version, secret = work.typed, onSaved = model::saved
+        mark = { if (format == TextFormat.PAGES && model.doc()?.signed == true) it.copy(signed = true) else it }, canReplace = format == TextFormat.PAGES, place = work.from, version = work.version, secret = work.typed, onSaved = model::saved, onReplaced = model::replaced
     ) { model.make(format) }
     val busy = doing ?: if (output.working) "Saving" else null
     val free = busy == null

@@ -74,6 +74,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -296,11 +297,16 @@ class TextScreenTest {
         start()
         val doc = library.docs.value.single()
         Thread.sleep(5)
-        runBlocking { library.replace(doc.id, letters.scan(File(tmp.root, "newer.pdf"))) }
+        val newer = runBlocking { library.replace(doc.id, letters.scan(File(tmp.root, "newer.pdf"))) }!!
+        val bytes = library.fileOf(newer).readBytes()
         tap("Save")
         rule.waitForIdle()
-        rule.onNodeWithText("Save in My files").assertExists()
-        rule.onNodeWithText("Replace “Invoice and letters”").assertDoesNotExist()
+        rule.onNodeWithText("Pages").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Replace “Invoice and letters”").performClick()
+        rule.until { rule.onAllNodesWithText("This document was changed or is gone. Save it as a new one.").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf(newer), library.docs.value)
+        assertArrayEquals(bytes, library.fileOf(newer).readBytes())
     }
 
     /** Opens a PDF that needs a password, or whose owner doesn't allow changing it. */

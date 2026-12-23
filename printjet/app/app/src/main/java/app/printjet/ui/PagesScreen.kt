@@ -63,8 +63,8 @@ fun PagesScreen(model: PagesModel, host: ToolHost) {
 
     // Only the first file is what the tool works on; the others are pages added to it.
     val made = rememberOutput(
-        host, model::say, model::names, files.mapNotNull { it.from }, place = files.firstOrNull()?.from, pages = { model.edit.value?.let(model::order) }, version = model.version, anew = { model.edit.value?.anew.orEmpty() },
-        secret = files.any { it.hadPassword }, side = model::side, make = model::make
+        host, model::say, model::names, files.mapNotNull { it.from }, place = files.firstOrNull()?.from, pages = { model.edit.value?.let(model::order) }, version = model.version, anew = { model.edit.value?.let(model::anew).orEmpty() },
+        secret = files.any { it.hadPassword }, side = model::side, onReplaced = model::replaced, make = model::make
     )
     // Until the file is really there nothing may change: what is done meanwhile wouldn't be in it.
     val busy = doing ?: if (made.working) "Saving" else null

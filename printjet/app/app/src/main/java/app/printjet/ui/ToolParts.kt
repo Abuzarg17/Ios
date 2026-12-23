@@ -179,6 +179,11 @@ fun rememberOutput(
     onKept: suspend (List<Doc>) -> Unit = {},
     /** Told once it is really saved, in My files or on the phone; not when it is shared or printed. */
     onSaved: () -> Unit = {},
+    /**
+     * Told the document as it is once this tool has replaced it, before [onSaved]. The tool may stay open (for a PIN, say): with
+     * [version] it has to go on from there, or the next Replace takes its own work for another tool's.
+     */
+    onReplaced: (Doc) -> Unit = {},
     make: suspend () -> List<File>
 ): Output {
     val context = LocalContext.current
@@ -202,6 +207,7 @@ fun rememberOutput(
     val latestOnKept by rememberUpdatedState(onKept)
     val latestSay by rememberUpdatedState(say)
     val latestSaved by rememberUpdatedState(onSaved)
+    val latestReplaced by rememberUpdatedState(onReplaced)
     val latestAuto by rememberUpdatedState(auto)
     val latestIdentity by rememberUpdatedState(identity)
     val latestHost by rememberUpdatedState(host)
@@ -306,6 +312,7 @@ fun rememberOutput(
                 // Before any work is done for it.
                 if (isStale) latestSay(Library.CHANGED) else run { f ->
                     val doc = checkNotNull(source?.let { library.replace(it.id, f.single(), latestSide(), latestPages(), latestAnew?.invoke(), it.changed, latestMark) }) { Library.CHANGED }
+                    latestReplaced(doc)
                     latestSaved()
                     toast(savedText(1))
                     latestHost.show(doc.id)
@@ -443,7 +450,7 @@ fun PdfFrame(
     val message by model.message.collectAsState()
     val output = rememberOutput(
         host, model::say, { names(files) }, files.mapNotNull { it.from }, mark = mark, canReplace = canReplace, version = files.singleOrNull()?.version, anew = anew,
-        secret = files.any { it.hadPassword }, before = before, onKept = onKept, onSaved = onSaved, make = make
+        secret = files.any { it.hadPassword }, before = before, onKept = onKept, onSaved = onSaved, onReplaced = model::replaced, make = make
     )
     SideEffect { onWorking(output.working) }
     val busy = doing ?: if (output.working) "Saving" else null

@@ -801,8 +801,14 @@ class MarkupModel(app: Application) : PdfModel(app, "markup") {
     /** Which of the document's pages each of the new ones is: the data of a receipt on a page where something was covered would still say it. Null: they are all the same. */
     fun kept(): List<Int?>? = files.value.singleOrNull()?.let { file -> written.covered.takeIf { it.isNotEmpty() }?.let { gone -> List(file.pages) { n -> n.takeIf { it !in gone } } } }
 
-    /** The pages with something on them when the document was opened. */
+    /** The pages with something on them when the document was opened, or replaced since. */
     private var had: Set<Int> = emptySet()
+
+    override fun replaced(doc: Doc) {
+        // What was read since may be of what is on them now.
+        had = anew()
+        super.replaced(doc)
+    }
 
     /** The pages of what was written last that say something else than the document's: there is something on them, or there was. */
     fun anew(): Set<Int> = had + written.items.map { it.page } + written.gone.filterValues { it.isNotEmpty() }.keys

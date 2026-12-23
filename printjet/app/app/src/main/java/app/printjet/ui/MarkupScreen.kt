@@ -120,7 +120,7 @@ fun MarkupScreen(model: MarkupModel, host: ToolHost) {
 
     val output = rememberOutput(
         host, model::say, { listOf(model.name(files.single())) }, files.mapNotNull { it.from },
-        side = model::side, mark = model::marked, pages = model::kept, version = files.singleOrNull()?.version, anew = model::anew, secret = files.any { it.hadPassword }, onSaved = model::wasSaved, make = model::make
+        side = model::side, mark = model::marked, pages = model::kept, version = files.singleOrNull()?.version, anew = model::anew, secret = files.any { it.hadPassword }, onSaved = model::wasSaved, onReplaced = model::replaced, make = model::make
     )
     val choose = rememberFilePicker(setOf(Kind.PDF), false) { model.add(it, single = true) }
     ChooseAtOnce(file == null && busy == null && locked == null && message == null, choose)

@@ -148,8 +148,13 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
     private fun newer() = "“${place()?.name}” was changed after you opened it here. Open it again first."
 
     /** Which state of the document is open here (Doc.changed); moving pages out of it makes it another. */
-    val version: Long? get() = written ?: files.value.firstOrNull()?.version
-    private var written: Long? = null
+    val version: Long? get() = files.value.firstOrNull()?.version
+
+    /** What [make] made last is the document in My files now: that is what later changes are compared with. */
+    override fun replaced(doc: Doc) {
+        _saved.value = editMade
+        super.replaced(doc)
+    }
 
     /** All documents that pages come from; what is made of them is as private as the most private one. */
     private fun sources() = library.sourcesOf(files.value.mapNotNull { it.from })
@@ -200,8 +205,6 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
         editMade = null
         _unprotects.value = null
         scanWas = null
-        rewritten = false
-        written = null
         frames.value = emptyMap()
         viewModelScope.launch { pictures.forget() }
     }
@@ -507,7 +510,10 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
     }
 
     /** What is kept beside what [make] made last, in My files; for the pages of a scan see [keepsScan]. */
-    suspend fun side(): File? = withContext(Dispatchers.IO) { editMade?.let(::sideFor) }
+    suspend fun side(): File? = withContext(Dispatchers.IO) {
+        own()?.let(::holdScan)
+        editMade?.let(::sideFor)
+    }
 
     private var editMade: PagesEdit? = null
 
@@ -540,6 +546,17 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
             store.move(wanted[i], i - store.pages.value.indexOfFirst { it.id == wanted[i] })
         }
         return side
+    }
+
+    /** Before the document is written anew: later changes begin with the scan's pages as they were, too. */
+    private fun holdScan(doc: Doc) {
+        if (doc.scanned && scanWas == null) scanWas = File(dir, "scan").also { File(library.side(doc), Library.SCAN).copyRecursively(it, overwrite = true) }
+    }
+
+    /** The pages of [edit] that are turned, cut or on another paper than in the document's file now: nothing on them is where it was. */
+    fun anew(edit: PagesEdit): Set<Int> {
+        val old = _saved.value?.pages.orEmpty()
+        return order(edit).withIndex().filter { (i, was) -> was != null && edit.pages[i].let { p -> old[was].let { p.turn != it.turn || p.crop != it.crop || p.size != it.size } } }.map { it.index }.toSet()
     }
 
     /** Which page of the document, as its file is now, each page of [edit] is; null for one from elsewhere. */
@@ -698,10 +715,7 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
     }
 
     /** What the document open here, [doc] in My files, loses when it is written anew. */
-    fun losses(doc: Doc): List<String> = Losses.of(library, doc, files.value.firstOrNull()?.traits?.signed == true && !rewritten)
-
-    /** It was written since it was opened: then its signature is gone already. */
-    private var rewritten = false
+    fun losses(doc: Doc): List<String> = Losses.of(library, doc, files.value.firstOrNull()?.traits?.signed == true)
 
     /** The password that was typed for the document. */
     private fun lock(): String? = files.value.firstOrNull()?.password
@@ -719,9 +733,8 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
             val password = lock()?.takeIf { PdfTools.passwordProblem(it, it) == null }
             if (password != null) PdfTools.protect(plain, locked, password)
             val out = if (password != null) locked else plain
-            if (doc.scanned && scanWas == null) scanWas = File(dir, "scan").also { File(library.side(doc), Library.SCAN).copyRecursively(it, overwrite = true) }
-            written = checkNotNull(library.replace(doc.id, out, sideFor(edit), order(edit), edit.anew, doc.changed)) { "This document is gone." }.changed
-            rewritten = true
+            holdScan(doc)
+            super.replaced(checkNotNull(library.replace(doc.id, out, sideFor(edit), order(edit), anew(edit), doc.changed)) { "This document is gone." })
         } finally {
             plain.delete()
             locked.delete()

@@ -417,7 +417,7 @@ private fun PointsStep(model: MeasureModel, now: Measuring, photo: Bitmap, back:
                             if (metres != null) length(unit.length(metres), zoom.toScreen(l.first), zoom.toScreen(l.second), measurer, style, color)
                         }
                         if (running != null) outline.liveLength(plane, live).takeIf { it > SHORT }
-                            ?.let { length(unit.length(it, 1), zoom.toScreen(running.first), zoom.toScreen(running.second), measurer, style, color) }
+                            ?.let { length(unit.length(it), zoom.toScreen(running.first), zoom.toScreen(running.second), measurer, style, color) }
                         if (!outline.closed) {
                             val at = zoom.toScreen(pointer)
                             pointer(at, color, on, if (next == Next.NOTHING) 0.5f else 1f)

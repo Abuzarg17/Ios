@@ -21,8 +21,8 @@ android {
         applicationId = "app.printjet"
         minSdk = 26
         targetSdk = 34
-        versionCode = 24
-        versionName = "0.11.3"
+        versionCode = 25
+        versionName = "0.11.4"
         buildConfigField("String", "ANTHROPIC_KEY", "\"$aiKey\"")
         // Whether other apps offer "Ask AI" (the manifest's alias).
         resValue("bool", "with_ai", "${aiKey.isNotEmpty()}")

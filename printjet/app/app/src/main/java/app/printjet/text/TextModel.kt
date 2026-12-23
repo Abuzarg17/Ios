@@ -741,6 +741,12 @@ class TextModel(app: Application) : AndroidViewModel(app), ToolModel {
         mark()
     }
 
+    /** The file from [make] has taken the document's place: that is the version this goes on from. */
+    fun replaced(doc: Doc) {
+        _work.value = _work.value?.copy(version = doc.changed)
+        signed = false
+    }
+
     /** What is lost when the tool is left now, as a sentence; null if nothing is. */
     fun loses(): String? = if (_changed.value) "Your corrections are lost." else onlyHere
     override val losesWork: Boolean get() = loses() != null

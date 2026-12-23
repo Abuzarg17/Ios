@@ -109,6 +109,40 @@ class LocksTest {
         assertFalse(locks.isAppLocked)
     }
 
+    @Test
+    fun anOwnScreenThatNeverCameIsNoReasonNotToLock() = runBlocking {
+        withAppPin()
+        // Started as PrintJet was being left already.
+        locks.onPause(); locks.onOwnScreen(); locks.onStop(0)
+        locks.onStart(1); locks.onResume(); locks.unlockApp()
+        locks.onPause(); locks.onStop(2)
+        assertTrue(locks.isAppLocked)
+        // Android refused it without a word.
+        var now = 0L
+        val other = Locks(locks.file) { now }
+        other.unlockApp()
+        other.onOwnScreen()
+        now = 60_000
+        other.onPause(); other.onStop(now)
+        assertTrue(other.isAppLocked)
+    }
+
+    @Test(timeout = 60_000)
+    fun aSafeThatHoldsSomethingIsNeverOpenToWhoeverMakesItsPin() = runBlocking {
+        // Its PIN is gone, with its file or as PrintJet was closed before it was sealed.
+        Library(File(app.noBackupFilesDir, "library")).add(file("secret.txt"), folder = Library.SAFE)
+        val real = Library.of(app)
+        assertEquals(1, real.docs.value.size)
+        assertEquals(LockState.SEALED, Locks.of(app).state.value.safe)
+        // Written down on the main thread, which this test blocks.
+        val end = System.nanoTime() + 10_000_000_000
+        while (Locks(Locks.of(app).file).state.value.safe == null && System.nanoTime() < end) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(20) }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("also after PrintJet was closed", LockState.SEALED, Locks(Locks.of(app).file).state.value.safe)
+        Locks.of(app).removeAll(real)
+        assertNull(Locks.of(app).state.value.safe)
+    }
+
     /** The phone's clock since it was started, in seconds. */
     private var up = 50_000L
     private fun started() = Locks(locks.file) { up * 1000 }

@@ -48,6 +48,9 @@ class Library internal constructor(internal val dir: File, private val changed: 
     /** The same once more: a damaged list has the PINs of all documents in it, and which are in the Safe. */
     private val second = File(dir, "index.second.json")
 
+    /** The ids of [strays], until the user has been told: the start that found them may have been a reminder's or a widget's. */
+    private val untold = File(dir, "strays.txt")
+
     /** How many documents no list knows any more; they are in the Safe now, as nobody can tell which were private. */
     internal var strays = 0
         private set
@@ -482,7 +485,9 @@ class Library internal constructor(internal val dir: File, private val changed: 
      * nobody can tell, so they go to the Safe unless nothing else here is private.
      */
     private fun load(): List<Doc> {
-        val saved = read(index) ?: read(second)
+        val first = read(index)
+        val saved = first ?: read(second)
+        strays = told().size
         val listed = saved?.docs.orEmpty().map { it.id }.toSet()
         // PrintJet was closed while these were written; one that is in the list was complete.
         dir.listFiles { f -> f.isDirectory && f.extension == "part" }?.forEach { part ->
@@ -507,16 +512,37 @@ class Library internal constructor(internal val dir: File, private val changed: 
         }
         val docs = (known + found).map { if (it.folder == null || isSafe(it.folder) || it.folder in ids) it else it.copy(folder = null) }
         if (hides && found.isNotEmpty()) {
-            strays = found.size
+            val all = told() + found.map { it.id }
+            strays = all.size
+            write(all.joinToString("\n"), untold)
             // A damaged list is kept: there may be something left to read in it.
-            if (saved == null) index.renameTo(File(dir, "index.damaged.json"))
+            if (saved == null) keepDamaged()
             runCatching { save(docs) }.onFailure { Log.w("PrintJet", "list of files not saved", it) }
-        }
+        } else if (saved != null) mend(first != null)
         return docs
     }
 
+    /**
+     * Makes both lists the same again: an older PrintJet wrote only the first, one is damaged, or PrintJet was
+     * closed between the two. What stands in an older one can show what has become private since.
+     */
+    private fun mend(byFirst: Boolean) {
+        val (good, other) = if (byFirst) index to second else second to index
+        val text = runCatching { good.readText() }.getOrNull() ?: return
+        if (runCatching { other.readText() }.getOrNull() == text) return
+        if (!byFirst) keepDamaged()
+        if (!write(text, other) && byFirst) second.delete()
+    }
+
+    private fun keepDamaged() { index.renameTo(File(dir, "index.damaged.json")) }
+
+    private fun told(): Set<String> = runCatching { untold.readLines().filter { it.isNotEmpty() }.toSet() }.getOrDefault(emptySet())
+
     /** It has been told ([strays]). */
-    internal fun toldOfStrays() { strays = 0 }
+    internal fun toldOfStrays() {
+        strays = 0
+        untold.delete()
+    }
 
     private fun save(docs: List<Doc>) {
         val text = JSONObject().put("docs", JSONArray(docs.map { it.toJson() })).put("autos", JSONObject(autos.toMap())).toString()
@@ -582,7 +608,8 @@ class Library internal constructor(internal val dir: File, private val changed: 
             return one?.takeIf { it.dir == dir } ?: synchronized(this) {
                 one?.takeIf { it.dir == dir } ?: Library(dir) { before, after -> Reminders.changed(app, before, after) }.also {
                     one = it
-                    if (it.strays > 0) Locks.of(app).seal()
+                    // Without a PIN whoever comes first could make one, and see what is in there.
+                    if (it.docs.value.any { d -> d.folder == SAFE }) Locks.of(app).seal()
                     // Android forgets alarms when PrintJet is stopped in the phone's settings.
                     Reminders.changed(app, emptyList(), it.docs.value)
                 }

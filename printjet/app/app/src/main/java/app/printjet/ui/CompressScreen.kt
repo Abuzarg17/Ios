@@ -71,10 +71,10 @@ fun CompressScreen(model: CompressModel, host: ToolHost) {
     val level by model.level.collectAsState()
     val result by model.result.collectAsState()
     val file = files.firstOrNull()
-    val facts by produceState<ToCompress?>(null, file) { value = null; value = file?.let { model.look(it) } }
+    val facts by produceState<ToCompress?>(null, file?.file) { value = null; value = file?.let { model.look(it) } }
     val output = rememberOutput(
         host, model::say, { listOf("${file?.name}.pdf") }, listOfNotNull(file?.from), side = { model.side },
-        version = file?.version, secret = file?.hadPassword == true, onSaved = model::given, make = model::shared
+        version = file?.version, secret = file?.hadPassword == true, onSaved = model::given, onReplaced = model::replaced, make = model::shared
     )
     SideEffect { model.saving = { output.working } }
     val choose = rememberFilePicker(setOf(Kind.PDF)) { model.add(it, single = true) }
@@ -123,7 +123,7 @@ fun CompressScreen(model: CompressModel, host: ToolHost) {
                 if (done == null) Button(onClick = model::compress, enabled = ready) { Text("Compress") }
                 else {
                     OutlinedButton(onClick = output::print, enabled = free) { Icon(Icons.Outlined.Print, contentDescription = "Print", modifier = Modifier.size(18.dp)) }
-                    SaveButton(output, enabled = free, lost = PdfTraits.lost(signed = facts?.signed == true))
+                    SaveButton(output, enabled = free, lost = PdfTraits.lost(signed = file?.traits?.signed == true))
                 }
             }
         }

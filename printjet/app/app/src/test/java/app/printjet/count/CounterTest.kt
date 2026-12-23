@@ -173,6 +173,12 @@ class CounterTest {
         val left = Rect(10f, 50f, 30f, 70f)
         val right = Rect(90f, 50f, 110f, 70f)
         assertEquals(listOf(top, left, right), Counter.inOrder(listOf(right, left, top)))
+        // A row that isn't level, and one below it.
+        fun box(x: Int, y: Int, size: Int = 100) = Rect(x.toFloat(), y.toFloat(), (x + size).toFloat(), (y + size).toFloat())
+        val rows = listOf(box(0, 30), box(150, 10), box(300, 45), box(450, 0), box(0, 160), box(150, 130))
+        assertEquals(rows, Counter.inOrder(rows.shuffled()))
+        val beside = listOf(box(0, 0, 180), box(200, 60, 60), box(300, 60, 60))
+        assertEquals("small ones beside a large one", beside, Counter.inOrder(beside.reversed()))
     }
 
     @Test

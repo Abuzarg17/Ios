@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.util.AtomicFile
 import android.util.Log
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -128,7 +129,7 @@ class Locks internal constructor(internal val file: File, private val clock: () 
     }
 
     /** PrintJet has opened a screen of the phone (camera, files, share), which will cover it in a moment. */
-    private var ownScreen = false
+    private var ownScreenAt: Long? = null
     private var behindOwnScreen = false
     private var leftAt: Long? = null
 
@@ -136,7 +137,7 @@ class Locks internal constructor(internal val file: File, private val clock: () 
     private val inFront = mutableSetOf<Any>()
 
     /** How often PrintJet was left: what was asked for before that has to be asked for again. */
-    var leaves = 0
+    var leaves by mutableIntStateOf(0)
         private set
 
     fun unlockApp() {
@@ -152,18 +153,20 @@ class Locks internal constructor(internal val file: File, private val clock: () 
      * from it asks for no PIN, unless it took longer than [OWN_SCREEN_MS].
      */
     fun onOwnScreen() {
-        ownScreen = true
+        ownScreenAt = clock()
     }
 
     // The activity's life; [now] in milliseconds since the phone started.
 
     internal fun onPause() {
-        behindOwnScreen = ownScreen
-        ownScreen = false
+        // It comes at once. One that never came, as Android refused it, says nothing about why PrintJet is left later.
+        behindOwnScreen = ownScreenAt?.let { clock() - it < OWN_SCREEN_COMES_MS } == true
+        ownScreenAt = null
     }
 
     internal fun onStop(now: Long, window: Any = this) {
         inFront -= window
+        ownScreenAt = null
         if (behindOwnScreen && !isAppLocked) leftAt = now else left()
     }
 
@@ -261,8 +264,10 @@ class Locks internal constructor(internal val file: File, private val clock: () 
     /** What is in the Safe may be private, but nobody knows its PIN: see [LockState.SEALED]. */
     internal fun seal() {
         if (_state.value.safe != null) return
-        _state.update { it.copy(safe = LockState.SEALED) }
-        scope.launch { runCatching { change { it } }.onFailure { Log.w("PrintJet", "PINs not saved", it) } }
+        fun sealed(s: LockState) = if (s.safe == null) s.copy(safe = LockState.SEALED) else s
+        _state.update(::sealed)
+        // Another change may be on its way with the state from before.
+        scope.launch { runCatching { change(::sealed) }.onFailure { Log.w("PrintJet", "PINs not saved", it) } }
     }
 
     /**
@@ -329,6 +334,9 @@ class Locks internal constructor(internal val file: File, private val clock: () 
     companion object {
         /** Long enough to photograph a stack of paper or to choose a file. */
         const val OWN_SCREEN_MS = 10 * 60_000L
+
+        /** More than a slow phone needs to show one. */
+        private const val OWN_SCREEN_COMES_MS = 10_000L
 
         @Volatile
         private var one: Locks? = null

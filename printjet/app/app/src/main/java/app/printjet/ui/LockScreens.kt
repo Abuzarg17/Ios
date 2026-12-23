@@ -720,6 +720,12 @@ private fun SafeDialogs(step: SafeStep?, go: (SafeStep?) -> Unit) {
     val close = { go(null) }
     // As it was when the step began: "Remove all PINs" in one of these dialogs still has to say that it worked.
     val hasPin = remember(step) { state.safe != null }
+    // These come after the PIN of the Safe. If PrintJet was left meanwhile, somebody else may hold the phone now.
+    val leaves = remember(step) { locks.leaves }
+    if (locks.leaves != leaves && (step is SafeStep.Offer || step is SafeStep.NewFalse || step is SafeStep.FalseMade || step is SafeStep.FalseOn || step is SafeStep.ChangeTo)) {
+        LaunchedEffect(step) { close() }
+        return
+    }
     fun save(by: suspend () -> Unit) = locks.save(context, by)
 
     /** The PIN of the Safe, for whatever comes [next]. */

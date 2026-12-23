@@ -9,6 +9,7 @@ import android.util.LruCache
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.printjet.ToolModel
+import app.printjet.files.Doc
 import app.printjet.files.Library
 import app.printjet.files.clearFolder
 import app.printjet.ui.Shortcut
@@ -20,6 +21,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -75,6 +77,11 @@ abstract class PdfModel(app: Application, folder: String) : AndroidViewModel(app
 
     fun say(text: String?) {
         _message.value = text
+    }
+
+    /** The tool has written [doc], open here as the first file, anew: that is the version it goes on from. Its signature is gone. */
+    open fun replaced(doc: Doc) {
+        _files.update { all -> all.mapIndexed { i, f -> if (i == 0) f.copy(version = doc.changed, traits = f.traits.copy(signed = false)) else f } }
     }
 
     /** The files are replaced or left: forget what was set up for them. */

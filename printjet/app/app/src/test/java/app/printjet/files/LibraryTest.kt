@@ -279,7 +279,51 @@ class LibraryTest {
         assertEquals("{", File(dir, "index.damaged.json").readText())
         val later = Library(dir)
         assertEquals("the same after the next start", again.docs.value.toSet(), later.docs.value.toSet())
-        assertEquals("told once", 0, later.strays)
+        assertEquals("the first start may have been a reminder's, without a screen", 3, later.strays)
+        later.toldOfStrays()
+        assertEquals("told once", listOf(0, 0), listOf(later.strays, Library(dir).strays))
+    }
+
+    /** As PrintJet 0.11.3 wrote it, with one list only. */
+    private val before = """{"docs":[
+        {"id":"r","name":"Room","extension":"","size":0,"pages":0,"created":1,"changed":1,"isFolder":true,"icon":"home","place":0,"starred":false,"signed":false,"shared":false,"scanned":false,"lock":{"pin":"kept-room","fingerprint":true},"used":5},
+        {"id":"a","name":"Letter","extension":"txt","size":4,"pages":0,"created":2,"changed":3,"folder":"r","isFolder":false,"place":0,"starred":true,"signed":true,"shared":false,"scanned":false,"reminder":{"at":99,"text":"Pay","again":120},"used":0},
+        {"id":"b","name":"Will","extension":"txt","size":4,"pages":0,"created":2,"changed":2,"folder":"safe","isFolder":false,"place":0,"starred":false,"signed":false,"shared":false,"scanned":false,"used":0},
+        {"id":"c","name":"Shown","extension":"txt","size":4,"pages":0,"created":2,"changed":2,"folder":"safe-2","isFolder":false,"place":0,"starred":false,"signed":false,"shared":false,"scanned":false,"used":0},
+        {"id":"d","name":"Old","extension":"txt","size":4,"pages":0,"created":2,"changed":2,"isFolder":false,"place":3,"starred":false,"signed":false,"shared":true,"scanned":false,"binned":77,"lock":{"pin":"kept-old","fingerprint":false},"used":0}
+        ],"autos":{"SCANS":"r"}}"""
+
+    @Test
+    fun allOfAnOlderPrintJetStaysAndHasASecondListFromTheFirstStartOn() {
+        for ((id, name) in listOf("a" to "Letter", "b" to "Will", "c" to "Shown", "d" to "Old")) File(File(dir, id).apply { mkdirs() }, "$name.txt").writeText("text")
+        File(dir, "index.json").writeText(before)
+        fun check(what: String, l: Library) = l.docs.value.associateBy { it.id }.let { d ->
+            assertEquals(what, setOf("r", "a", "b", "c", "d"), d.keys)
+            assertEquals(what, listOf("r", Library.SAFE, Library.DECOY, null), listOf("a", "b", "c", "d").map { d[it]!!.folder })
+            assertEquals(what, listOf(ItemLock("kept-room", true), ItemLock("kept-old", false)), listOf(d["r"]!!.lock, d["d"]!!.lock))
+            assertEquals(what, Reminder(99, "Pay", 120), d["a"]!!.reminder)
+            assertTrue(what, d["a"]!!.starred && d["a"]!!.signed && d["d"]!!.shared && d["d"]!!.binned == 77L && d["r"]!!.icon == "home")
+            assertEquals(what, listOf("text", "text"), listOf("a", "d").map { l.fileOf(d[it]!!).readText() })
+            assertEquals(what, 0, l.strays)
+        }
+        check("the first start", Library(dir))
+        File(dir, "index.json").writeText("{")
+        check("damaged before anything was changed", Library(dir))
+        File(dir, "index.second.json").writeText("{")
+        check("and the other one was mended", Library(dir))
+    }
+
+    @Test
+    fun closedBetweenTheTwoListsTheOlderOneIsNotKept() = runBlocking {
+        val library = Library(dir)
+        val doc = library.add(file("a.txt"))
+        val second = File(dir, "index.second.json")
+        val old = second.readText()
+        library.update(doc.id) { it.copy(lock = ItemLock("pin", false)) }
+        second.writeText(old)
+        assertTrue(Library(dir).docs.value.single().lock != null)
+        File(dir, "index.json").writeText("{")
+        assertEquals("the PIN is still there", ItemLock("pin", false), Library(dir).docs.value.single().lock)
     }
 
     @Test

@@ -456,6 +456,58 @@ class LockScreensTest {
     }
 
     @Test
+    fun leftBeforeTheNewPinOfTheSafeIsMadeTheOldOneIsAskedAgain() {
+        setSafe("1111", "2222")
+        show { AppLock { LockSettings() } }
+        dialogTap("Change PIN")
+        type("1111")
+        rule.until { shows("Create a new PIN") }
+        leave()
+        rule.until { !shows("Create a new PIN") }
+        // Who has only the false one could be told by this, too.
+        dialogTap("False PIN")
+        type("1111")
+        rule.until { shows("The false PIN is on") }
+        leave()
+        rule.until { !shows("The false PIN is on") }
+        dialogTap("Change PIN")
+        rule.until { shows("Enter the PIN you have now.") }
+    }
+
+    @Test
+    fun theOfferOfAFalsePinDoesNotOpenTheSafeAfterLeaving() {
+        val opened = mutableListOf<String>()
+        lateinit var safe: Safe
+        show { AppLock { safe = rememberSafe() } }
+        rule.runOnIdle { safe.open { opened += it } }
+        type("1111")
+        type("1111")
+        rule.until { shows("Add a false PIN?") }
+        leave()
+        rule.until { !shows("Add a false PIN?") }
+        assertEquals(emptyList<String>(), opened)
+        rule.runOnIdle { safe.open { opened += it } }
+        rule.until { shows("Enter its PIN.") }
+    }
+
+    @Test
+    fun aWaitThatAnotherWindowBroughtRunsDownHereToo() {
+        val letter = doc("Letter", "1111")
+        show { unlock = rememberUnlock() }
+        ask(letter)
+        rule.until { empty() }
+        runBlocking { repeat(5) { locks.tried(letter.lock!!.pin, right = false) } }
+        type("1111")
+        val wait = "Too many wrong PINs. Try again in 30 seconds."
+        rule.until { shows(wait) }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(31))
+        rule.mainClock.advanceTimeBy(31_000)
+        rule.until { !shows(wait) }
+        type("1111")
+        rule.until { done.size == 1 }
+    }
+
+    @Test
     fun aDamagedListIsToldOnceAndSaysTheWayToTheSafe() {
         val dir = File(app.cacheDir, "damaged").apply { deleteRecursively(); mkdirs() }
         for (n in listOf("a", "b")) File(File(dir, n).apply { mkdirs() }, "$n.txt").writeText("text")

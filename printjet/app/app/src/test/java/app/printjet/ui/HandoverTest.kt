@@ -1,6 +1,8 @@
 package app.printjet.ui
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Color
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -19,6 +21,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.test.core.app.ApplicationProvider
 import app.printjet.compress.CompressModel
+import app.printjet.compress.Level
 import app.printjet.files.Doc
 import app.printjet.files.ItemLock
 import app.printjet.files.Library
@@ -35,6 +38,7 @@ import app.printjet.pdftools.PdfTools
 import app.printjet.pdftools.PdfToolsModel
 import app.printjet.pdftools.PdfTraits
 import app.printjet.pdftools.Watermark
+import app.printjet.pdftools.Signature
 import app.printjet.receipt.Field
 import app.printjet.receipt.ReadPage
 import app.printjet.receipt.Receipt
@@ -306,11 +310,12 @@ class HandoverTest {
     /** Replace says why it can't be, and changes nothing; a new document can be made, without the data of other pages. */
     private fun staysAsItIs(doc: Doc, old: List<String> = emptyList()) {
         val before = now(doc)
+        val had = shown.size
         ReceiptData.keep(library, before, listOf(ReadPage(0, Receipt(mapOf(Field.MERCHANT to "Newer")))))
         tap("Save")
         tap("Replace “${doc.name}”")
         rule.until { isThere("This document was changed or is gone. Save it as a new one.") }
-        assertTrue(shown.isEmpty())
+        assertEquals(had, shown.size)
         assertEquals(before, now(doc))
         val new = saveAsNew()
         assertEquals(before, now(doc))
@@ -512,5 +517,149 @@ class HandoverTest {
         tap("Replace")
         rule.until(30) { shown.isNotEmpty() }
         assertFalse(isSealed(library.fileOf(now(doc))))
+    }
+
+    // After Replace the tool can stay open: a document with a PIN asks for it, and that can be cancelled.
+
+    private fun again(doc: Doc, change: () -> Unit) {
+        replace(doc)
+        val first = now(doc)
+        rule.runOnUiThread(change)
+        rule.waitForIdle()
+        replace(doc)
+        assertTrue("replaced once more", now(doc).changed != first.changed)
+    }
+
+    private fun textOf(doc: Doc) = PDDocument.load(library.fileOf(now(doc))).use { PDFTextStripper().getText(it) }
+
+    @Test
+    fun aWatermarkCanBeChangedAndReplacedAgain() {
+        val doc = document()
+        val model = PdfToolsModel(app).with(doc)
+        model.watermark.value = Watermark("COPY")
+        show { PdfToolScreen(PdfTask.WATERMARK, model, it) }
+        again(doc) { model.watermark.value = Watermark("DRAFT") }
+        assertEquals(both, texts(now(doc)))
+        assertEquals(shops, receipts(now(doc)))
+        changeElsewhere(doc)
+        staysAsItIs(doc)
+    }
+
+    @Test
+    fun aSignatureCanBeAddedAndReplacedAgain() {
+        val doc = document(signed = false)
+        val ink = File(app.cacheDir, "ink.png").also { f -> f.outputStream().use { Bitmap.createBitmap(200, 80, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) }.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+        val model = PdfToolsModel(app).with(doc)
+        fun sign(page: Int) = model.place(Signature(ink, Color.BLACK, 200, 80), page, 0.2f, 0.2f, 0.3f, 0.1f)
+        rule.runOnUiThread { sign(0) }
+        show { PdfToolScreen(PdfTask.SIGN, model, it) }
+        again(doc) { sign(1) }
+        assertTrue(now(doc).signed)
+        assertEquals(both, texts(now(doc)))
+        PDDocument.load(library.fileOf(now(doc))).use { d -> assertTrue("on both pages", d.pages.all { p -> p.resources.xObjectNames.any() }) }
+    }
+
+    @Test
+    fun aPasswordCanBeChangedAndReplacedAgain() {
+        val doc = document()
+        val model = PdfToolsModel(app).with(doc)
+        fun type(word: String) { model.password.value = word; model.again.value = word }
+        type("made-up")
+        show { PdfToolScreen(PdfTask.PROTECT, model, it) }
+        again(doc) { type("another") }
+        PDDocument.load(library.fileOf(now(doc)), "another").use { assertEquals(2, it.numberOfPages) }
+    }
+
+    @Test
+    fun compressingAgainReplacesAgain() {
+        val doc = sealed()
+        val model = CompressModel(app).with(doc)
+        fun compress() {
+            rule.runOnUiThread { model.compress() }
+            rule.until(30) { model.work.value == null && (model.result.value != null || model.message.value != null) }
+            assertNull(model.message.value)
+        }
+        show { CompressScreen(model, it) }
+        compress()
+        replace(doc, asks)
+        read(now(doc))
+        rule.runOnUiThread { model.choose(Level.HIGH) }
+        compress()
+        // The signature is gone already: nothing to ask about.
+        replace(doc)
+        assertEquals("what was read since", both, texts(now(doc)))
+    }
+
+    @Test
+    fun editPdfGoesOnAfterReplace() {
+        val doc = document()
+        val model = MarkupModel(app).with(doc)
+        show { MarkupScreen(model, it) }
+        fun type(text: String) {
+            model.choose(MarkTool.TEXT)
+            model.put(Offset(200f, 300f))
+            model.change { (it as Words).copy(text = text) }
+            model.stop()
+        }
+        rule.runOnUiThread { type("First words") }
+        rule.waitForIdle()
+        replace(doc)
+        // Read since, with the words on it; then they are taken off again.
+        read(now(doc))
+        rule.runOnUiThread { model.select(setOf(model.marks.items.single().id)); model.delete() }
+        rule.waitForIdle()
+        replace(doc)
+        assertFalse("First words" in textOf(doc))
+        assertEquals(listOf(null, "Bravo corrected"), texts(now(doc)))
+    }
+
+    @Test
+    fun pagesGoOnAfterReplaceWithTheRightReceipts() {
+        val doc = document()
+        val model = PagesModel(app).with(doc)
+        show { PagesScreen(model, it) }
+        val ids = model.edit.value!!.pages.map { it.id }
+        rule.runOnUiThread { model.move(setOf(ids[1]), 0) }
+        rule.waitForIdle()
+        again(doc) { model.turn(setOf(ids[0])) }
+        assertEquals(shops.reversed(), receipts(now(doc)))
+        assertEquals(listOf("Bravo corrected", null), texts(now(doc)))
+        // Turned back: what was read of the turned page doesn't fit any more.
+        read(now(doc))
+        rule.runOnUiThread { model.undo() }
+        rule.waitForIdle()
+        replace(doc)
+        assertEquals(listOf("Alpha corrected", null), texts(now(doc)))
+        // Moving pages out writes the document without them, and not without the last changes.
+        rule.runOnUiThread { model.send(setOf(ids[1]), PageTarget.Folder(null, "My files"), move = true, sure = true) {} }
+        rule.until(30) { model.busy.value == null && now(doc).pages == 1 }
+        assertEquals(listOf("Alpha"), receipts(now(doc)))
+    }
+
+    @Test
+    fun getTextGoesOnAfterReplace() {
+        val doc = sealed().also(::read)
+        val model = TextModel(app)
+        model.open(listOf(library.uriOf(doc)), null)
+        rule.until(30) { model.work.value != null && model.busy.value == null && model.reading.value == null }
+        show { TextScreen(model, it) }
+        fun replaceText(first: Boolean) {
+            val had = shown.size
+            tap("Save")
+            rule.until { isThere("Save or share") }
+            rule.onNodeWithText("Pages").performClick()
+            rule.waitForIdle()
+            tap("Replace “Sealed”")
+            rule.waitForIdle()
+            if (first) tap("Replace")
+            rule.until(30) { shown.size > had }
+        }
+        replaceText(first = true)
+        rule.runOnUiThread { model.edit(1) { it.copy(parts = listOf(TextPiece(1, Box(0.1f, 0.5f, 0.5f, 0.53f), "Typed since"))) } }
+        rule.waitForIdle()
+        // Nothing left to ask about.
+        replaceText(first = false)
+        assertEquals(listOf("Alpha corrected", "Typed since"), texts(now(doc)))
+        assertTrue("Typed since" in textOf(doc))
     }
 }

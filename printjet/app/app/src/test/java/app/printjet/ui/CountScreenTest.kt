@@ -46,6 +46,7 @@ import app.printjet.count.CountPhotos
 import app.printjet.count.CountQuestion
 import app.printjet.count.CountState
 import app.printjet.count.CountStep
+import app.printjet.count.Counter
 import app.printjet.count.CountStore
 import app.printjet.count.MadePhoto
 import app.printjet.files.ItemLock
@@ -166,7 +167,7 @@ class CountScreenTest {
         rule.onAllNodesWithText("Count")[1].performClick()
         rule.until { s.step == CountStep.RESULT }
         text("23 objects").assertExists()
-        assertEquals("numbered from top to bottom", coins.things.map { it.top.toInt() }.sorted(), s.marks.map { it.top.toInt() })
+        assertEquals("numbered row by row", Counter.inOrder(coins.things).map { it.top.toInt() }, s.marks.map { it.top.toInt() })
         rule.shot("count-result")
         text("Next").performClick()
         rule.until { runCatching { rule.onNodeWithContentDescription("Page with", substring = true).fetchSemanticsNode() }.isSuccess }

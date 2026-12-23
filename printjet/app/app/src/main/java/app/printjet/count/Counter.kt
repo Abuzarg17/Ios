@@ -345,8 +345,21 @@ class Counter(private val dir: File) {
             return both / (a.width * a.height + b.width * b.height - both)
         }
 
-        /** Numbers run from top to bottom, and from left to right where two begin at the same height. */
-        internal fun inOrder(boxes: List<Rect>) = boxes.sortedWith(compareBy({ it.top }, { it.left }))
+        /**
+         * Numbers run row by row from the top, and in a row from left to right. Two boxes are in one row if their
+         * middles are at most half the height of the smaller one apart.
+         */
+        internal fun inOrder(boxes: List<Rect>): List<Rect> {
+            var left = boxes.sortedWith(compareBy({ it.center.y }, { it.left }))
+            return buildList {
+                while (left.isNotEmpty()) {
+                    val first = left.first()
+                    val (row, below) = left.partition { it.center.y - first.center.y <= minOf(it.height, first.height) / 2 }
+                    addAll(row.sortedWith(compareBy({ it.left }, { it.center.y })))
+                    left = below
+                }
+            }
+        }
 
         /**
          * [area] in four pieces: two by two or four in a row, whatever makes them smallest. Each

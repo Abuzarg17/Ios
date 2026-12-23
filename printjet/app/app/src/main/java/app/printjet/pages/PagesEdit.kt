@@ -125,9 +125,6 @@ data class PagesEdit(
     /** The base's pages differ in their watermarks: those from elsewhere keep theirs. */
     val mixed: Boolean = false
 ) {
-    /** The pages that are turned, cut or on another paper: nothing on them is where it was. */
-    val anew: Set<Int> get() = pages.indices.filter { pages[it].turn != 0 || pages[it].crop != null || pages[it].size != null }.toSet()
-
     fun at(id: Long): Int = pages.indexOfFirst { it.id == id }
 
     fun edited(ids: Set<Long>, by: (EditPage) -> EditPage) = copy(pages = pages.map { if (it.id in ids) by(it) else it })

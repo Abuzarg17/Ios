@@ -108,9 +108,11 @@ fun ConvertedScreen(model: TextModel, converted: Converted, host: ToolHost, busy
     var leaving by remember { mutableStateOf(false) }
     // Saved outside PrintJet: Back loses nothing any more.
     var saved by rememberSaveable { mutableStateOf(false) }
+    // The pages open in the tool are still the ones from before: only this screen goes on from what it has written.
+    var mine by rememberSaveable { mutableStateOf<Long?>(null) }
     val output = rememberOutput(
         host, model::say, { listOf(model.fileName(TextFormat.PAGES)) }, work.files, AutoFolder.CONVERTED, side = { model.side },
-        place = work.from, version = work.version, secret = work.typed, onSaved = { saved = true }
+        place = work.from, version = mine ?: work.version, secret = work.typed, onSaved = { saved = true }, onReplaced = { mine = it.changed }
     ) { model.makeConverted() }
     val doing = busy ?: if (output.working) "Saving" else null
     val lost = listOfNotNull(if (work.typed) NO_PASSWORD else null, model.lost(converted = true)).joinToString(" ").ifEmpty { null }

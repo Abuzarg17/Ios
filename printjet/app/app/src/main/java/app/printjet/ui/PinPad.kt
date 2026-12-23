@@ -112,7 +112,8 @@ internal fun PinPad(
     fun waits() = key?.let(locks::waits) ?: 0
     var left by remember(key) { mutableLongStateOf(waits()) }
 
-    LaunchedEffect(key, entry.misses) {
+    // Also when a wait shows up that another window brought.
+    LaunchedEffect(key, entry.misses, left > 0) {
         left = waits()
         while (left > 0) {
             delay(minOf(left, 1000))

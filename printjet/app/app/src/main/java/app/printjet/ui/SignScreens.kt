@@ -116,7 +116,7 @@ private const val OWN_COLOR = "own colour"
 /** The page to work on, once it is drawn. */
 @Composable
 private fun pagePicture(model: PdfToolsModel, file: PdfFile, page: Int): PagePicture? =
-    produceState<PagePicture?>(null, file, page) { value = null; value = model.page(file, page) }.value
+    produceState<PagePicture?>(null, file.file, page) { value = null; value = model.page(file, page) }.value
 
 /** One page as large as fits, with [over] drawn on it; [over] gets the page's size in points. */
 @Composable
@@ -148,7 +148,7 @@ internal fun SignBody(
 ) {
     val page by model.signPage.collectAsState()
     val picture = pagePicture(model, file, page)
-    var selected by remember(file) { mutableStateOf<Long?>(null) }
+    var selected by remember(file.file) { mutableStateOf<Long?>(null) }
     val here = stamps.filter { it.page == page }
     val current = here.firstOrNull { it.id == selected }
     val stage: @Composable (Modifier) -> Unit = { place ->
