@@ -468,6 +468,8 @@ for marks in [Marks.right, .astray, .none] {
     same("on a page upside down, marks \(marks)", together(apart(fathaTorn + [("2024", 2.5)], marks, over: true)), [peace + " 2024", peace + " 2024"])
 }
 same("one glyph a little over the other", together(apart(fathaTorn.map { ($0.0, $0.0 == "لاد" ? -1.5 : $0.1) })), [peace, peace])
+// The gaps that PDFKit has on an iPhone, in letters of 10 instead of 20.
+same("a small gap behind a letter that joins the next", together(apart(Array(zip(fathaTorn.map(\.0), [0, 0, 0.75, 2.45, 2.2, -0.35, 2.2, 2.2])))), [peace, peace])
 /// The same pieces with other gaps, as they are if nothing is joined.
 func stays(_ what: String, _ words: [String], _ gaps: [Double], line: Int = #line) {
     let all = words.joined(separator: " ")
@@ -486,6 +488,8 @@ for (words, name) in [(ordinary, "Hebrew"), (arabic, "Arabic")] {
     stays("\(name), a word far over another", words, [2.5, 2.5, -6] + Array(repeating: 2.5, count: n - 3))
 }
 stays("two pieces alone don't tell", ["الأو", "لاد"], [0])
+stays("a small gap behind a letter that never joins the next", ["هو", "في", "البيت", "الكبير"], [0.75, 2.2, 2.2])
+stays("a small gap, and the others hardly wider", ["بيت", "في", "البيت", "الكبير"], [0.75, 1.5, 1.5])
 stays("a number and a sign beside a word", ["رقم", "5", "في", "البيت", "(", "هنا"], [0, 2.5, 2.5, 2.5, 0])
 same("a mark over the word that follows", together({ var l = apart([("في", 0), ("\u{64E}", 2.5), ("بيت", 0), ("كبير", 2.5)]); l.letters[1][0].box = l.letters[2][0].box!.insetBy(dx: 2, dy: 0); return l }()).map { $0.split(separator: " ").count }, [3, 3])
 for marks in [Marks.right, .astray, .none] { same("a mark alone goes with the word before it, marks \(marks)", together(apart([("بيت", 0), ("\u{64C}", 0), ("كبير", 2.5)], marks)), ["بيت\u{64C} كبير", "بيت\u{64C} كبير"]) }

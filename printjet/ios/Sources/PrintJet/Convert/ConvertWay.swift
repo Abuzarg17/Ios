@@ -114,6 +114,9 @@ struct ConvertLine {
         }
     }
 
+    /// Letters that are drawn joined to the one after them.
+    private static let joining = Set("ئبتثجحخسشصضطظعغفقكلمنهيپچکگی".unicodeScalars)
+
     /**
      Which of the [words] of a line from the right are one, by their [boxes] on a page of this [size]: PDFKit puts
      spaces where nobody sees one. Marks alone belong to the letter they lie over, or else to the one before them. Two
@@ -138,7 +141,13 @@ struct ConvertLine {
             let at = real.map { way.place(boxes[$0], size) }, high = at.map(\.high).max() ?? 0
             let gaps = zip(at, at.dropFirst()).map { max($0.left - $1.right, $1.left - $0.right) }
             // Boxes are higher than letters are large: this is a twentieth of the size, and an eighth.
-            let close = gaps.indices.filter { gaps[$0] <= 0.035 * high && gaps[$0] > -0.2 * high }, apart = gaps.filter { $0 >= 0.085 * high }.count
+            let wide = gaps.filter { $0 >= 0.085 * high }, apart = wide.count, least = wide.min() ?? 0
+            // PDFKit leaves a small gap behind some letters that are drawn joined to the next. Behind one that never is, such as waw, it can be a real space.
+            func isClose(_ n: Int) -> Bool {
+                if gaps[n] <= 0.035 * high { return gaps[n] > -0.2 * high }
+                return gaps[n] < 0.085 * high && 2.5 * gaps[n] <= least && words[real[n]].last { !ConvertLayout.isMark($0.text) }?.text.unicodeScalars.last.map(Self.joining.contains) == true
+            }
+            let close = gaps.indices.filter(isClose)
             if close.count + apart == gaps.count, apart >= max(2, 2 * close.count) {
                 func isRight(_ l: Letter?) -> Bool { l.map { ConvertLayout.hasRtl($0.text) } ?? false }
                 for n in close where isRight(words[real[n]].last { !ConvertLayout.isMark($0.text) }) && isRight(words[real[n + 1]].first { !ConvertLayout.isMark($0.text) }) { join(real[n], real[n + 1]) }
