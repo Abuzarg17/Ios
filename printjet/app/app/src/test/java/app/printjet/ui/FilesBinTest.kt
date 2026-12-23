@@ -203,7 +203,8 @@ class FilesBinTest : FilesTab() {
         there = false
         show()
         val old = library.tree[id("Electricity")]!!
-        assertEquals("the oldest of the ten", old.id, model.recent.value!!.second.last().id)
+        // The list is made on another thread: it may still lack the last one.
+        rule.until { model.recent.value?.second?.last()?.id == old.id }
         rule.runOnIdle { model.show(old.id) }
         rule.until { model.recent.value!!.second.first().id == old.id }
         rule.waitForIdle()

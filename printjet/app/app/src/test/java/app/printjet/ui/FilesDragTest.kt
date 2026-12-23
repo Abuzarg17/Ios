@@ -130,6 +130,7 @@ class FilesDragTest : FilesTab() {
         fill()
         show()
         val before = names()
+        drawn()
         drag("Manual", hold = true, "Bills" to middle, shot = "files-drag-folder")
         rule.until { library.tree[id("Manual")]!!.folder == id("Bills") }
         assertNull(model.selected.value)
@@ -140,6 +141,7 @@ class FilesDragTest : FilesTab() {
         // Several that are marked go together.
         rule.runOnIdle { model.select(setOf(id("Garden"), id("Manual"))) }
         rule.waitForIdle()
+        drawn()
         drag("Garden", hold = true, "Empty" to middle, shot = "files-drag-two")
         rule.until { library.tree.children(id("Empty")).map { it.name } == listOf("Manual", "Garden") }
         rule.until { model.selected.value == null }

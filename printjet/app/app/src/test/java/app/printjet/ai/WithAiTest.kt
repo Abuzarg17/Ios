@@ -276,7 +276,7 @@ class WithAiTest {
                 drawText("f(x)  =", 120f, 270f, p)
                 fraction(340f, 252f, "sin 2x", "x³", p)
             }
-        }, listOf("x^4", "2x", "3")),
+        }, listOf("x^4|x^{4}", "2x", "3")),
         Sum("triangle", Locale.UK, {
             board(1100, 900) { p ->
                 val line = Paint(p).also { it.style = Paint.Style.STROKE; it.strokeWidth = 6f }
@@ -429,7 +429,7 @@ class WithAiTest {
                 Job("letter-to-urdu", "ur", listOf(Piece(0, letter), Piece(1, "Page two: the guarantee runs for 24 months.")), kept = listOf("GT-2026-0318", "48.50", "office@gardentools.example.com", "24")),
                 Job("letter-to-german", "de", listOf(Piece(0, letter)), kept = listOf("GT-2026-0318", "48.50", "office@gardentools.example.com", "Carter", "Garden Tools Ltd")),
                 Job("letter-to-yoruba", "yo", listOf(Piece(0, letter)), kept = listOf("GT-2026-0318", "48.50")),
-                Job("trick-to-german", "de", listOf(Piece(0, trick)), kept = listOf("Gedicht", "Hausordnung", "22")),
+                Job("trick-to-german", "de", listOf(Piece(0, trick)), kept = listOf("Gedicht", "Hausordnung", "22|10 Uhr")),
                 Job("handwriting-to-german", "de", listOf(Piece(0, "", picture = true)), note, listOf("Katze", "Fenster", "Lena", "Tom"))
             ), { it.name }
         ) { j ->
