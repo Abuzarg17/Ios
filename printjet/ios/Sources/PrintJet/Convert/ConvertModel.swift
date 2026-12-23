@@ -39,7 +39,10 @@ final class ConvertModel: ObservableObject {
 
     init(_ part: Shortcut?) { target = part.flatMap(Self.format) }
 
-    deinit { if let folder { Task { @MainActor in Conversions.shared.release(folder) } } }
+    deinit {
+        loading?.cancel()
+        if let folder { Task { @MainActor in Conversions.shared.release(folder) } }
+    }
 
     private static func format(_ part: Shortcut) -> ConvertFormat? {
         switch part {
@@ -63,7 +66,8 @@ final class ConvertModel: ObservableObject {
         let dir = ToolFolder.new()
         folder = dir
         opening = true
-        loading = Task {
+        // Not held by it: once the tool is left, it ends, and nothing starts any more.
+        loading = Task { [weak self] in
             var found: [ConvertSource] = [], name = ""
             do {
                 for (i, file) in files.enumerated() {
@@ -77,16 +81,16 @@ final class ConvertModel: ObservableObject {
                     })
                 }
                 // Nobody waits for them any more: what the screen shows now belongs to other files.
-                if Task.isCancelled { return }
-                use(found)
+                guard !Task.isCancelled, let self else { return }
+                self.use(found)
             } catch let needs as LockedPdf {
-                if Task.isCancelled { return }
-                if files.count == 1 { (wrong, locked) = (needs.wrong, files[0]) } else { problem = "“\(name)” has a password. Convert it by itself." }
+                guard !Task.isCancelled, let self else { return }
+                if files.count == 1 { (self.wrong, self.locked) = (needs.wrong, files[0]) } else { self.problem = "“\(name)” has a password. Convert it by itself." }
             } catch {
-                if Task.isCancelled { return }
-                problem = error is LibraryError || Library.isFull(error) ? Converter.reason(error) : "“\(name)” can't be read. It may be damaged."
+                guard !Task.isCancelled, let self else { return }
+                self.problem = error is LibraryError || Library.isFull(error) ? Converter.reason(error) : "“\(name)” can't be read. It may be damaged."
             }
-            opening = false
+            self?.opening = false
         }
     }
 

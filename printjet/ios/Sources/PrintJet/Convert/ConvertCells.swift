@@ -101,7 +101,7 @@ enum ConvertSheets {
         return parts.map { page in
             page.flatMap { p -> [[ConvertCell]] in
                 switch p {
-                case .lines(let rows): rows.map { r in [ConvertCell(text: r.pieces.map(\.text).joined(separator: "  "), bold: r.pieces.allSatisfy { $0.words.allSatisfy(\.bold) })] }
+                case .lines(let rows): rows.map { r in [ConvertCell(text: ConvertLayout.hyphened(r.pieces.map(\.text).joined(separator: "  ")), bold: r.pieces.allSatisfy { $0.words.allSatisfy(\.bold) })] }
                 case .table(let rows): rows.map { r in r.map { c in numbers.cell(ConvertLayout.text(c), bold: !c.isEmpty && c.allSatisfy(\.bold)) } }
                 }
             }

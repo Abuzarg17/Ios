@@ -105,7 +105,7 @@ final class AskModel: ObservableObject {
         values.isExcludedFromBackup = true
         try? folder.setResourceValues(values)
         store.clearUp(startedAt: Date())
-        history = store.list()
+        history = listed
     }
 
     func say(_ text: String?, _ fix: AskFix? = nil) {
@@ -209,13 +209,19 @@ final class AskModel: ObservableObject {
     /// Deletes [chats], but for the one that is open.
     func delete(_ chats: [SavedChat]) {
         chats.filter { $0.dir != chat }.forEach { store.delete($0.dir) }
-        history = store.list()
+        history = listed
     }
 
     /// The chats about the same document as the open one.
     var aboutThis: [SavedChat] {
         let ids = Set(documents.flatMap(\.from)), marks = Set(documents.compactMap(\.mark))
         return history.filter { $0.from.contains(where: ids.contains) || $0.marks.contains(where: marks.contains) }
+    }
+
+    /// Without the chats about a document that is private by now. They are kept, and shown again once it isn't.
+    private var listed: [SavedChat] {
+        let tree = library.tree
+        return store.list().filter { chat in !chat.from.contains { tree[$0].map(tree.isPrivate) == true } }
     }
 
     // MARK: - What isn't sent yet
@@ -726,7 +732,7 @@ final class AskModel: ObservableObject {
     private func keep(_ dir: URL, _ title: String, asked: Bool = true) -> Bool {
         guard kept else { return true }
         do { try store.write(dir, title: title, turns: turns, asked: asked) } catch { return false }
-        history = store.list()
+        history = listed
         return true
     }
 
@@ -805,7 +811,7 @@ final class AskModel: ObservableObject {
         input = ""
         try? store.write(dir, draft: draft)
         store.tidy(dir)
-        history = store.list()
+        history = listed
     }
 
     // MARK: - What to do with an answer or the document afterwards

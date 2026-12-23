@@ -103,6 +103,27 @@ enum ConvertScale {
     }
 }
 
+/// Pages out of files that aren't PDFs, and pages that got lost.
+enum ConvertPages {
+    /// The pages among the pictures in one file, of which the long edges are [edges]: small ones beside a
+    /// large one are only there to be shown in lists.
+    static func among(_ edges: [Int]) -> [Int] {
+        let most = edges.max() ?? 0
+        return edges.indices.filter { edges[$0] > 0 && edges[$0] * 3 >= most }
+    }
+
+    /// Says that pages are missing, counted from 0.
+    static func missing(_ pages: [Int]) -> [String] {
+        let all = pages.map { "\($0 + 1)" }
+        switch all.count {
+        case 0: return []
+        case 1: return ["Page \(all[0]) couldn't be read and is missing."]
+        case 2...12: return ["Pages \(all.dropLast().joined(separator: ", ")) and \(all[all.count - 1]) couldn't be read and are missing."]
+        default: return ["\(all.count) pages couldn't be read and are missing."]
+        }
+    }
+}
+
 enum ConvertNames {
     /// A name for a file that is given one with a day in it: what follows the last point of "Rent
     /// 12.05.2026" isn't an ending.

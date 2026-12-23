@@ -10,6 +10,7 @@ struct PrintJetApp: App {
         _ = MathsStore.left()
         SignatureStore.cleanUp()
         DemoAI.install()
+        Locks.shared.watch()
         Reminders.shared.begin()
     }
 
@@ -30,6 +31,7 @@ struct PrintJetApp: App {
             } else {
                 RootView()
                     .environmentObject(state)
+                    .modifier(BehindLock())
                     // Settings → Appearance: light or dark and the accent, everywhere (Theme/).
                     .appTheme()
                     // "Open in PrintJet" from Files, Mail and other apps; web links and text files;
@@ -38,8 +40,11 @@ struct PrintJetApp: App {
                         StartScreen.isTaken = true
                         if let destination = WidgetDestination(url: url) {
                             destination.open(state)
-                        } else if !FileImports.shared.takes(url) {
-                            WebText.shared.handle(url, state: state)
+                        } else {
+                            // Another request may come before the PIN: then this file is only offered to be kept.
+                            Locks.shared.whenOpen(otherwise: url.isFileURL ? { FileImports.shared.offer(url) } : nil) {
+                                if !FileImports.shared.takes(url) { WebText.shared.handle(url, state: state) }
+                            }
                         }
                     }
             }
@@ -96,7 +101,7 @@ struct RootView: View {
             (tab == .home ? home : files).open(route)
         }
         .tabAccessory(isEnabled: printHidden && state.document != nil) {
-            JobAccessory(job: state.job, title: state.document?.title ?? "", printer: state.selected?.displayName,
+            JobAccessory(job: state.job, title: state.document.map(state.publicTitle) ?? "", printer: state.selected?.displayName,
                          isShowing: printHidden, onOpen: { printHidden = false }, onClose: { state.closeDocument() })
         }
         .fullScreenCover(isPresented: Binding(
@@ -135,7 +140,8 @@ struct RootView: View {
         }
         .task { await StartScreen.open(home, state: state) { tab == .home } }
         .onAppear {
-            if DemoMode.isOn { DemoMode.apply(to: state) } else { state.scan(); TextBackground.wake(); ScanInsights.shared.wake() }
+            Locks.shared.start([home, files])
+            if DemoMode.isOn { DemoMode.apply(to: state); Locks.shared.showDemo() } else { state.scan(); TextBackground.wake(); ScanInsights.shared.wake() }
         }
     }
 

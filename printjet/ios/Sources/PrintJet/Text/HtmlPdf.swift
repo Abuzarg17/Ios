@@ -69,7 +69,7 @@ final class HtmlPdf: NSObject, WKNavigationDelegate {
 
     private func load(_ html: String) async throws {
         let limit = Task { @MainActor [weak self] in
-            try await Task.sleep(for: .seconds(60))
+            try await waitAwake(60)
             self?.end(LibraryError("The pages take too long to lay out."))
         }
         defer { limit.cancel() }

@@ -654,6 +654,51 @@ final class LibraryStore {
         }
     }
 
+    // MARK: - PINs
+
+    /**
+     Takes PINs away without taking a document along: what is in the Safes [roots] moves to an ordinary
+     folder each, in the bin what was in the bin there; with [locks], every document and folder loses its own.
+     All of it, or nothing. Called before the PINs themselves go, so that nothing is ever behind a PIN that is gone.
+     */
+    func openUp(_ roots: [String], locks: Bool) throws {
+        try change { all, undo in
+            for root in roots {
+                let inside = DocTree(all).all(in: root).sorted { $0.place < $1.place }
+                guard !inside.isEmpty else { continue }
+                var to: String?
+                if inside.contains(where: { $0.binned == nil }) {
+                    let folder = Self.newFolder("Safe", nil, all)
+                    all.append(folder)
+                    to = folder.id
+                }
+                try Self.take(inside, to, &all) { try self.rename($0, $1, "The Safe couldn't be opened.", &undo) }
+            }
+            if locks { for i in all.indices { all[i].lock = nil } }
+        }
+    }
+
+    /// The Safe has no PIN any more, as after PrintJet was signed by somebody else, and nor has any
+    /// other: what only a false PIN could open is in the one Safe then.
+    func joinSafes() throws {
+        try change { all, undo in
+            let inside = DocTree(all).docs.filter { Self.isSafe($0.folder) && $0.folder != Self.safe }
+            try Self.take(inside, Self.safe, &all) { try self.rename($0, $1, "The Safe couldn't be opened.", &undo) }
+        }
+    }
+
+    private static func take(_ docs: [Doc], _ folder: String?, _ all: inout [Doc], _ rename: (Doc, Doc) throws -> Void) throws {
+        for old in docs {
+            guard let i = all.firstIndex(where: { $0.id == old.id }) else { continue }
+            var new = old
+            new.folder = folder
+            new.place = nextPlace(folder, all)
+            new.name = free(old.name, old.ext, old.isFolder, folder, all.filter { $0.id != old.id })
+            try rename(old, new)
+            all[i] = new
+        }
+    }
+
     // MARK: - Names
 
     private static func free(_ name: String, _ ext: String, _ isFolder: Bool, _ folder: String?, _ docs: [Doc]) -> String {

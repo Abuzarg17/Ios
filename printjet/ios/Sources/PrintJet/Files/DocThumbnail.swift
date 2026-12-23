@@ -11,7 +11,7 @@ struct DocThumbnail: View {
     @State private var image: UIImage?
 
     private var height: CGFloat { (width * 1.3).rounded() }
-    private var locked: Bool { doc.lock != nil }
+    private var locked: Bool { library.tree.isPrivate(doc) }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: width * 0.14, style: .continuous)
@@ -19,7 +19,7 @@ struct DocThumbnail: View {
             if doc.isFolder {
                 shape.fill(Color.brand.opacity(0.12))
                 // What is in it, where there is room for that.
-                let inside = locked || doc.icon != nil || width < 70 ? [] : library.tree.children(doc.id).filter { !$0.isFolder && $0.lock == nil }.prefix(4)
+                let inside = locked || doc.icon != nil || width < 70 ? [] : library.tree.children(doc.id).filter { !$0.isFolder }.prefix(4)
                 if !inside.isEmpty {
                     LazyVGrid(columns: Array(repeating: GridItem(.fixed(width * 0.36), spacing: width * 0.08), count: 2), spacing: width * 0.08) {
                         ForEach(inside) { DocThumbnail(doc: $0, width: width * 0.36) }
@@ -53,6 +53,9 @@ enum Thumbnails {
         cache.countLimit = 300
         return cache
     }()
+
+    /// One of them became private.
+    static func forget() { kept.removeAllObjects() }
 
     static func image(of doc: Doc, file: URL, size: CGSize, scale: CGFloat) async -> UIImage? {
         let key = "\(doc.id) \(doc.changed.timeIntervalSince1970) \(Int(size.width))" as NSString

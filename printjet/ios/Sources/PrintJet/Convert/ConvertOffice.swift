@@ -30,17 +30,20 @@ final class ConvertOffice: NSObject, WKNavigationDelegate {
                 try await maker.convert(file, kind: WordFile.sniff(file), options: WordOptions(fallbackPage: usual), to: to).notes
             } onCancel: { Task { @MainActor in maker.cancel() } }
         case .rtf:
-            let text = try await aside { () -> NSAttributedString in
-                do { return try NSAttributedString(url: file, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil) } catch { throw damaged }
+            let (text, lacks) = try await aside { () -> (NSAttributedString, [String]) in
+                let data = try Data(contentsOf: file, options: .mappedIfSafe)
+                do { return (try NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil), ConvertRtf.lacks(data)) } catch { throw damaged }
             }
-            guard let data = FormatterPDF.render(UISimpleTextPrintFormatter(attributedText: text), paper: paper, margin: 56, most: mostPages) else { throw damaged }
-            try data.write(to: to)
-            return []
+            let all = try await FormatterPDF.write(UISimpleTextPrintFormatter(attributedText: text), paper: paper, margin: 56, most: mostPages, to: to)
+            if all == 0 { throw empty }
+            return lacks + cut(all)
         default: break
         }
         // The web view shows one sheet of a workbook at a time.
-        let isBook = DocKind.of(ext) == .excel && ext != "xls", sheets = try await aside { isBook ? ConvertBook.sheets(file) : [] }, count = max(1, sheets.count)
+        let isBook = DocKind.of(ext) == .excel, sheets = try await aside { isBook ? ConvertBook.sheets(file) : [] }, count = max(1, sheets.count)
         let out = PDFDocument()
+        // An .xls doesn't tell its sheets, nor does a damaged workbook.
+        var notes = isBook && sheets.isEmpty ? ["If the file has several sheets, check that all of them were converted."] : []
         for i in 0..<count {
             progress(Double(i) / Double(count))
             try Task.checkCancellation()
@@ -53,15 +56,19 @@ final class ConvertOffice: NSObject, WKNavigationDelegate {
             try await page.load(part)
             // An empty sheet.
             if count > 1, await page.number("document.body ? document.body.innerText.trim().length + document.querySelectorAll('img,svg,canvas,object').length : 0") == 0 { continue }
-            for data in try await page.pages(paper, slides: DocKind.of(ext) == .slides) {
-                guard let new = PDFDocument(data: data) else { throw damaged }
-                for n in 0..<new.pageCount { if let p = new.page(at: n) { out.insert(p, at: out.pageCount) } }
-            }
+            let (made, all) = try await page.pages(paper, slides: DocKind.of(ext) == .slides, in: work)
+            for new in made { for n in 0..<new.pageCount { if let p = new.page(at: n) { out.insert(p, at: out.pageCount) } } }
+            notes += cut(all, count > 1 ? " of a sheet" : "")
         }
-        guard out.pageCount > 0 else { throw LibraryError("There is nothing in this file.") }
+        guard out.pageCount > 0 else { throw empty }
         try await aside { try PdfFile.write(out, to: to) }
-        return ext == "xls" ? ["If the file has several sheets, check that all of them are in the PDF."] : []
+        return notes
     }
+
+    /// Whether pages are missing at the end of [all].
+    private static func cut(_ all: Int, _ what: String = "") -> [String] { all > mostPages ? ["Only the first \(mostPages) of \(all) pages\(what) were converted."] : [] }
+
+    private static let empty = LibraryError("There is nothing in this file.")
 
     nonisolated private static let damaged = LibraryError("This file can't be converted. It may be damaged, or have a password.")
 
@@ -104,7 +111,7 @@ final class ConvertOffice: NSObject, WKNavigationDelegate {
 
     private func load(_ file: URL) async throws {
         let limit = Task { @MainActor [weak self] in
-            try await Task.sleep(for: .seconds(60))
+            try await waitAwake(60)
             self?.end(LibraryError("This file takes too long to open."))
         }
         defer { limit.cancel() }
@@ -117,22 +124,26 @@ final class ConvertOffice: NSObject, WKNavigationDelegate {
         try Task.checkCancellation()
     }
 
-    /// What is shown, as PDFs: a page for each slide, or everything on sheets of [paper].
-    private func pages(_ paper: CGSize, slides: Bool) async throws -> [Data] {
+    /// What is shown, as PDFs: a page for each slide, or everything on sheets of [paper]; and how many pages that makes in all.
+    private func pages(_ paper: CGSize, slides: Bool, in work: URL) async throws -> (made: [PDFDocument], all: Int) {
         if slides, let found = try? await web.evaluateJavaScript(Self.boxes) as? [[Double]], !found.isEmpty {
-            var out: [Data] = []
+            var out: [PDFDocument] = []
             for box in found where box.count == 4 && box[2] > 1 && box[3] > 1 {
                 try Task.checkCancellation()
                 let one = WKPDFConfiguration()
                 one.rect = CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
-                out.append(try await web.pdf(configuration: one))
+                guard let slide = PDFDocument(data: try await web.pdf(configuration: one)) else { throw Self.damaged }
+                out.append(slide)
             }
-            if !out.isEmpty { return out }
+            if !out.isEmpty { return (out, out.count) }
         }
-        let wide = await number("document.documentElement.scrollWidth"), lies = slides || wide > Self.upright
+        let wide = await number("document.documentElement.scrollWidth") ?? 0, lies = slides || wide > Self.upright
         if wide > Self.across { _ = try? await web.evaluateJavaScript("document.body.style.zoom = \(Self.across / wide); true") }
-        guard let data = FormatterPDF.render(web.viewPrintFormatter(), paper: lies ? CGSize(width: paper.height, height: paper.width) : paper, most: Self.mostPages) else { throw Self.damaged }
-        return [data]
+        let file = work.appendingPathComponent("shown-\(UUID().uuidString).pdf")
+        let all = try await FormatterPDF.write(web.viewPrintFormatter(), paper: lies ? CGSize(width: paper.height, height: paper.width) : paper, most: Self.mostPages, to: file)
+        if all == 0 { return ([], 0) }
+        guard let made = PDFDocument(url: file) else { throw Self.damaged }
+        return ([made], all)
     }
 
     /// Where the slides stand on the page the web view makes of a presentation.
@@ -141,7 +152,8 @@ final class ConvertOffice: NSObject, WKNavigationDelegate {
         return [b.left + scrollX, b.top + scrollY, b.width, b.height]; })
         """
 
-    private func number(_ script: String) async -> Double { (try? await web.evaluateJavaScript(script) as? Double) ?? 0 }
+    /// Nil if the page doesn't answer.
+    private func number(_ script: String) async -> Double? { try? await web.evaluateJavaScript(script) as? Double }
 
     private func end(_ problem: (any Error)?) {
         guard let c = loaded else { return }

@@ -169,7 +169,7 @@ struct ToolFrame<Content: View>: View {
             .secondaryActionStyle()
             .accessibilityLabel("Share")
         if canPrint {
-            Button { if let prints { job.run(doing, prints) } else { start { if let file = $0.first { WebText.shared.handle(file, state: state) } } } } label: { Image(systemName: "printer").frame(minHeight: 24) }
+            Button { if let prints { job.run(doing, prints) } else { start { if let file = $0.first { WebText.shared.handle(file, state: state, secret: isSecret) } } } } label: { Image(systemName: "printer").frame(minHeight: 24) }
                 .secondaryActionStyle()
                 .accessibilityLabel("Print")
         }
@@ -186,6 +186,12 @@ struct ToolFrame<Content: View>: View {
     }
 
     // MARK: - What becomes of the new files
+
+    /// Made from a private document: its name isn't told to the printer. Nil: the name decides.
+    private var isSecret: Bool? {
+        let library = Library.shared
+        return keeping.from.contains { library.tree.isPrivate(library[$0.id] ?? $0) } ? true : nil
+    }
 
     private func start(_ then: @escaping @MainActor ([URL]) throws -> Void) {
         job.run(doing) {

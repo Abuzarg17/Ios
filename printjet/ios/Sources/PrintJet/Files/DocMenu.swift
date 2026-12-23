@@ -24,6 +24,7 @@ struct DocMenu: View {
         Button { asking = .rename(doc) } label: { Label("Rename", systemImage: "pencil") }
         Button { asking = .move([doc], copy: false) } label: { Label("Move", systemImage: "folder") }
         Button { asking = .move([doc], copy: true) } label: { Label("Copy", systemImage: "doc.on.doc") }
+        LockButton(doc: doc)
         Divider()
         Button(role: .destructive) { asking = .delete([doc]) } label: { Label("Delete", systemImage: "trash") }
     }

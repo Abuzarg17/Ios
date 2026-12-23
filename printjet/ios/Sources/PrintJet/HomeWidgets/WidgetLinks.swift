@@ -67,7 +67,10 @@ struct WidgetOpenIntent: OpenIntent {
 extension WidgetDestination {
     /// Shows the screen. A job under way stays on screen (IntentRoutes drops the route).
     @MainActor
-    func open(_ state: AppState) {
+    func open(_ state: AppState) { Locks.shared.whenOpen { show(state) } }
+
+    @MainActor
+    private func show(_ state: AppState) {
         switch self {
         case .home: break
         case .photos: state.route = .photos

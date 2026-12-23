@@ -23,6 +23,45 @@ enum FormatterPDF {
         UIGraphicsEndPDFContext()
         return data as Data
     }
+
+    /// The same into [file], for long documents. Gives back how many pages there are in all: more than [most] are left out.
+    static func write(_ formatter: UIPrintFormatter, paper: CGSize, margin: CGFloat = 36, most: Int, to file: URL) async throws -> Int {
+        let renderer = PaperRenderer(paper: CGRect(origin: .zero, size: paper), margin: margin)
+        renderer.addPrintFormatter(formatter, startingAtPageAt: 0)
+        let all = renderer.numberOfPages
+        if all > 0 { try await write(renderer, pages: min(all, most), to: file) }
+        return all
+    }
+
+    /**
+     Writes the first [pages] of [renderer] to [file], each in a turn of its own on the main thread: the
+     screen stays alive, and [check] can stop it by throwing.
+     */
+    static func write(_ renderer: UIPrintPageRenderer, pages: Int, about: [String: Any] = [:], to file: URL, check: () throws -> Void = { try Task.checkCancellation() }) async throws {
+        var paper = CGRect(origin: .zero, size: renderer.paperRect.size)
+        guard let out = CGContext(file as CFURL, mediaBox: &paper, about as CFDictionary) else { throw CocoaError(.fileWriteUnknown) }
+        do {
+            defer { out.closePDF() }
+            renderer.prepare(forDrawingPages: NSRange(location: 0, length: pages))
+            for page in 0..<pages {
+                try check()
+                autoreleasepool {
+                    out.beginPDFPage(nil)
+                    // UIKit counts from the top. Its context is this one only now: others draw between the pages.
+                    out.translateBy(x: 0, y: paper.height)
+                    out.scaleBy(x: 1, y: -1)
+                    UIGraphicsPushContext(out)
+                    renderer.drawPage(at: page, in: paper)
+                    UIGraphicsPopContext()
+                    out.endPDFPage()
+                }
+                await Task.yield()
+            }
+            try check()
+        }
+        // Nothing says when there is no room for it: then its end is missing.
+        guard CGPDFDocument(file as CFURL)?.numberOfPages == pages else { throw CocoaError(.fileWriteOutOfSpace) }
+    }
 }
 
 /// A page renderer for a fixed paper size: no printer is chosen yet when the pages are made.

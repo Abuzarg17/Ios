@@ -28,7 +28,7 @@ private struct ReminderOpening: ViewModifier {
             // PrintJet is just coming to the front.
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled else { return }
-            if told != id, !free || !ScreenRoom.isFree {
+            if told != id, !Locks.shared.isAppLocked, !free || !ScreenRoom.isFree {
                 told = id
                 ScreenRoom.say("Your document opens as soon as you close what is open here.")
             }

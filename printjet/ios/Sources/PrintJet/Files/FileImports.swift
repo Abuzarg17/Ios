@@ -84,11 +84,16 @@ final class FileImports: ObservableObject {
             if url.isFileURL { arrive(url) }
             return false
         }
+        offer(url)
+        return true
+    }
+
+    /// Whether to keep it in My files, once there is room for the question.
+    func offer(_ url: URL) {
         copy(url) { file in
             if Self.isInbox(url) { try? FileManager.default.removeItem(at: url) }
             self.ask(.keep([file]))
         }
-        return true
     }
 
     /// For the print screen, which has its own copy: another one for My files.

@@ -84,8 +84,10 @@ struct DocPrintButton: View {
     var body: some View {
         if can || bar {
             Button {
-                docs.forEach { Library.shared.opened($0) }
-                if docs.count == 1, isDirect(docs[0]) { WebText.shared.handle(Library.shared.file(of: docs[0]), state: state) } else { FilesPrinting.shared.print(docs, state: state) }
+                Locks.shared.ask(docs) {
+                    docs.forEach { Library.shared.opened($0) }
+                    if docs.count == 1, isDirect(docs[0]) { WebText.shared.handle(Library.shared.file(of: docs[0]), state: state) } else { FilesPrinting.shared.print(docs, state: state) }
+                }
             } label: { if bar { BarLabel(title: "Print", symbol: "printer") } else { Label("Print", systemImage: "printer") } }
                 .disabled(!can)
         }

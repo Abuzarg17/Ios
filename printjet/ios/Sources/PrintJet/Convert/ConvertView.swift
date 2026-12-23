@@ -124,7 +124,7 @@ struct ConvertView: View {
                         Toggle(isOn: $model.ai) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Better layout with AI")
-                                Text("For Word and Excel. The pages are sent to Anthropic, on the internet.").font(.footnote).foregroundStyle(.secondary)
+                                Text("For Word and Excel. The pages are sent to Anthropic, on the internet." + (model.sources.contains { $0.kept != nil } ? " What you corrected in Get text isn't used." : "")).font(.footnote).foregroundStyle(.secondary)
                             }
                         }
                         .padding(16)
@@ -145,7 +145,12 @@ struct ConvertView: View {
     private func hint(_ to: ConvertFormat) -> String {
         switch to {
         case .pdf: model.sources.count > 1 ? "One PDF with all pages" : "Looks the same everywhere"
-        case .jpg: model.sources[0].pages == 1 ? "A picture of the page" : "A picture of each page"
+        case .jpg:
+            switch model.sources[0].pages {
+            case 0: "A picture of each page; several come in a ZIP"
+            case 1: "A picture of the page"
+            default: "A picture of each page, together in a ZIP"
+            }
         case .word: "The text, to edit (DOCX)"
         case .excel: "Tables, a sheet for each page (XLSX)"
         case .text: "Only the words (TXT)"

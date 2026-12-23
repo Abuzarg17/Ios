@@ -5,7 +5,7 @@ import Foundation
 /// Two kept forms of the same PIN differ. A copied document has the same kept form.
 enum Pins {
     static let length = 4
-    private static let rounds = 200_000
+    private static let rounds = 100_000
 
     /// Takes a moment: not on the main thread.
     static func keep(_ pin: String) -> String {

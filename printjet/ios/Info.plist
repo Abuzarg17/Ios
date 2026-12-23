@@ -14,6 +14,8 @@
     <true/>
     <key>NSCameraUsageDescription</key>
     <string>PrintJet uses the camera to scan documents and cards, read QR codes, take passport photos, and take photos for Math, Receipts, Measure and Count.</string>
+    <key>NSFaceIDUsageDescription</key>
+    <string>PrintJet uses Face ID to open documents, folders and the Safe that you locked with a PIN, and PrintJet itself if you lock it.</string>
     <!-- "Save Image" in the share sheet (ShareTool/ShareFiles.swift). PrintJet only adds, it doesn't read the library. -->
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>PrintJet saves the pictures you choose to your photo library.</string>

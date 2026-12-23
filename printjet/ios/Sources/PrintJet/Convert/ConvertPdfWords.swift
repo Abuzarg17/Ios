@@ -6,41 +6,42 @@ enum ConvertPdfWords {
     /// Fonts of the unseen words that scanners lay over a page: their sizes are heights of boxes.
     private static let unseen = ["PrintJetText", "GlyphLessFont"]
 
+    /// A word on the page, or a whole line where PDFKit doesn't find the words.
     private struct Found {
-        var range: NSRange
+        var text: String
+        /// Where it is in the page's text, as PDFKit counts; nil for a line.
+        var range: NSRange?
         var box: CGRect
         /// The size its font says; 0 if it says none.
-        var size: Double
-        var bold: Bool
+        var size = 0.0
+        var bold = false
         /// What the page itself writes there.
         var run: ConvertFonts.Run?
+        /// Whether it stands in a line with Hebrew or Arabic.
+        var rtl = false
     }
 
     /// Nil if the page has hardly any words, as when it was scanned. [fonts]: those the page itself is written in; without them PDFKit's count.
     static func of(_ page: PDFPage, _ fonts: ConvertFonts.Page? = nil) -> ConvertWords? {
         guard let text = page.string, ConvertReader.enough(text) else { return nil }
-        let all = text as NSString
-        let looks = page.attributedString.flatMap { $0.length == all.length ? $0 : nil }
         let paper = page.bounds(for: .cropBox), turns = (page.rotation % 360 + 360) % 360
         let size = turns % 180 == 0 ? paper.size : CGSize(width: paper.height, height: paper.width), whole = CGRect(origin: .zero, size: size)
-        var lines: [[Found]] = []
-        all.enumerateSubstrings(in: NSRange(location: 0, length: all.length), options: [.byLines, .substringNotRequired]) { _, line, _, _ in
-            let words = word.matches(in: text, range: line).flatMap { found in
-                let font = looks?.attribute(.font, at: found.range.location, effectiveRange: nil) as? UIFont
-                return boxes(found.range, page, all, letters: font?.pointSize ?? 12).compactMap { range, box -> Found? in
-                    let run = fonts?.run(at: box), box = ConvertWay.shown(box, paper, turns)
-                    // What the page's edge cuts off isn't on it.
-                    guard whole.contains(CGPoint(x: box.midX, y: box.midY)) else { return nil }
-                    return Found(range: range, box: box, size: font.map { Double($0.pointSize) } ?? 0, bold: run?.bold ?? font.map(isBold) ?? false, run: run)
-                }
+        func shown(_ box: CGRect) -> CGRect { ConvertWay.shown(box, paper, turns) }
+        let lines = (found(text, page) ?? foundLines(page)).map { line in
+            line.compactMap { w -> Found? in
+                var w = w
+                w.run = fonts?.run(at: w.box)
+                w.bold = w.run?.bold ?? w.bold
+                w.box = shown(w.box)
+                // What the page's edge cuts off isn't on it.
+                return whole.contains(CGPoint(x: w.box.midX, y: w.box.midY)) ? w : nil
             }
-            if !words.isEmpty { lines.append(words) }
         }
         /// Each with its place as seen by one who reads along its line.
         var placed: [(way: ConvertWay, words: [(Found, at: (left: Double, right: Double, middle: Double, high: Double))])] = []
         for line in lines {
-            guard let longest = line.max(by: { $0.range.length < $1.range.length }) else { continue }
-            let way = direction(longest, page, all) { ConvertWay.shown($0, paper, turns) }
+            guard let longest = line.max(by: { $0.text.count < $1.text.count }) else { continue }
+            let way = direction(longest, page, shown)
             placed.append((way, line.map { ($0, way.place($0.box, size)) }))
         }
         let sizes = ConvertSizes(placed.flatMap { line in line.words.map { w, at in (high: at.high, said: w.size) } })
@@ -48,7 +49,10 @@ enum ConvertPdfWords {
         for (way, line) in placed {
             for (w, at) in line {
                 let points = sizes.size(high: at.high, said: w.size, drawn: w.run?.size)
-                let text = letters(w.range, page, all)
+                let text = letters(w, page) { box in
+                    let at = way.place(shown(box), size)
+                    return (at.left + at.right) / 2
+                }
                 if points > 0, !ConvertLayout.isBlank(text) { ways[way, default: []].append(ConvertWord(text: text, left: at.left, right: at.right, middle: at.middle, size: points, bold: w.bold)) }
             }
         }
@@ -72,21 +76,53 @@ enum ConvertPdfWords {
 
     // MARK: - Places
 
-    /// Where the letters of [range] stand, in the page's own points: one box, or one for each line if the word goes on in the next.
-    private static func boxes(_ range: NSRange, _ page: PDFPage, _ all: NSString, letters: CGFloat) -> [(NSRange, CGRect)] {
+    /// Every word with its place in the page's own points, line by line; nil if PDFKit doesn't find them again.
+    private static func found(_ text: String, _ page: PDFPage) -> [[Found]]? {
+        let all = text as NSString, looks = page.attributedString.flatMap { $0.length == all.length ? $0 : nil }
+        var out: [[Found]] = [], breaks = 0, lag = 0, count = 0, lost = 0
+        all.enumerateSubstrings(in: NSRange(location: 0, length: all.length), options: [.byLines, .substringNotRequired]) { _, line, whole, _ in
+            let rtl = ConvertLayout.hasRtl(all.substring(with: line))
+            let words = word.matches(in: text, range: line).flatMap { found -> [Found] in
+                let said = all.substring(with: found.range)
+                func at(_ lag: Int) -> NSRange { NSRange(location: found.range.location - lag, length: found.range.length) }
+                count += 1
+                // Some versions of iOS don't count the line breaks.
+                if let right = [0, breaks].first(where: { page.selection(for: at($0))?.string?.trimmingCharacters(in: .whitespacesAndNewlines) == said }) { lag = right } else { lost += 1 }
+                let font = looks?.attribute(.font, at: found.range.location, effectiveRange: nil) as? UIFont
+                return boxes(said, at(lag), page, letters: font?.pointSize ?? 12).map { text, range, box in
+                    Found(text: text, range: range, box: box, size: font.map { Double($0.pointSize) } ?? 0, bold: font.map(isBold) ?? false, rtl: rtl)
+                }
+            }
+            if !words.isEmpty { out.append(words) }
+            breaks += whole.length - line.length
+        }
+        // One word in twenty can be a strange one. More, and places belong to other words than they seem to.
+        return lost * 20 > count ? nil : out
+    }
+
+    /// Whole lines with their places.
+    private static func foundLines(_ page: PDFPage) -> [[Found]] {
+        (page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine() ?? []).compactMap { line in
+            guard let text = line.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, case let box = line.bounds(for: page), box.width > 0, box.height > 0 else { return nil }
+            return [Found(text: text, box: box)]
+        }
+    }
+
+    /// Where a word stands: one box, or one for each line if it goes on in the next.
+    private static func boxes(_ text: String, _ range: NSRange, _ page: PDFPage, letters: CGFloat) -> [(String, NSRange, CGRect)] {
         guard let whole = box(range, page) else { return [] }
         if whole.height > letters * 1.8, range.length > 1 {
             let parts = (page.selection(for: range)?.selectionsByLine() ?? []).map { ($0.string ?? "", $0.bounds(for: page)) }
             // They say what they are, but not where in the text.
-            if parts.count > 1, parts.map(\.0).joined() == all.substring(with: range) {
+            if parts.count > 1, parts.map(\.0).joined() == text {
                 var at = range.location
                 return parts.map { text, box in
                     defer { at += text.utf16.count }
-                    return (NSRange(location: at, length: text.utf16.count), box)
+                    return (text, NSRange(location: at, length: text.utf16.count), box)
                 }
             }
         }
-        return [(range, whole)]
+        return [(text, range, whole)]
     }
 
     private static func box(_ range: NSRange, _ page: PDFPage) -> CGRect? {
@@ -95,35 +131,29 @@ enum ConvertPdfWords {
         return box.isNull ? nil : box
     }
 
+    /// Its letters, each with its place in the page's own points if PDFKit knows that.
+    private static func parts(_ w: Found, _ page: PDFPage) -> [(text: String, box: CGRect?)] {
+        var at = w.range?.location ?? 0
+        return w.text.map { letter in
+            defer { at += letter.utf16.count }
+            return (String(letter), w.range == nil ? nil : box(NSRange(location: at, length: letter.utf16.count), page))
+        }
+    }
+
     /// By where the first and the last letter of a word stand.
-    private static func direction(_ w: Found, _ page: PDFPage, _ all: NSString, _ shown: (CGRect) -> CGRect) -> ConvertWay {
-        guard w.range.length > 2, let first = box(all.rangeOfComposedCharacterSequence(at: w.range.location), page).map(shown),
-              let last = box(all.rangeOfComposedCharacterSequence(at: NSMaxRange(w.range) - 1), page).map(shown) else { return .along }
-        let rtl = ConvertLayout.isRtl(all.substring(with: w.range)), dx = last.midX - first.midX, dy = last.midY - first.midY
+    private static func direction(_ w: Found, _ page: PDFPage, _ shown: (CGRect) -> CGRect) -> ConvertWay {
+        let letters = parts(w, page)
+        guard letters.count > 2, let first = letters[0].box.map(shown), let last = letters[letters.count - 1].box.map(shown) else { return .along }
+        let rtl = ConvertLayout.isRtl(w.text), dx = last.midX - first.midX, dy = last.midY - first.midY
         if abs(dy) > abs(dx) { return (dy < 0) != rtl ? .up : .down }
         return dx < 0 && !rtl ? .over : .along
     }
 
     // MARK: - Words
 
-    /// What stands there. Hebrew and Arabic can be written in a PDF from either side: their letters are put in order by their places.
-    private static func letters(_ range: NSRange, _ page: PDFPage, _ all: NSString) -> String {
-        var text = all.substring(with: range)
-        if ConvertLayout.isRtl(text) {
-            var letters: [(String, CGFloat)] = []
-            all.enumerateSubstrings(in: range, options: .byComposedCharacterSequences) { letter, at, _, _ in
-                if let letter, let box = box(at, page) { letters.append((letter, box.midX)) }
-            }
-            if letters.count > 1 { text = ConvertLayout.word(letters.sorted { $0.1 < $1.1 }.map(\.0)) }
-        }
-        // Letters that are drawn as one, such as "fi", and the shapes of Arabic letters become the letters themselves.
-        return String(String.UnicodeScalarView(text.unicodeScalars.flatMap { u -> [Unicode.Scalar] in
-            switch u.value {
-            case 0..<32, 0xAD, 0xFFFC: []
-            case 0xFB00...0xFB06, 0xFB50...0xFDFF, 0xFE70...0xFEFC: Array(String(u).precomposedStringWithCompatibilityMapping.unicodeScalars)
-            default: [u]
-            }
-        }))
+    /// What stands there. [along]: how far along its line a place is.
+    private static func letters(_ w: Found, _ page: PDFPage, _ along: (CGRect) -> Double) -> String {
+        w.rtl ? ConvertLayout.word(parts(w, page).map { (text: $0.text, at: $0.box.map(along)) }) : ConvertLayout.plain(w.text)
     }
 
     private static func isBold(_ font: UIFont) -> Bool { font.fontDescriptor.symbolicTraits.contains(.traitBold) || EditPdfFont.isBold(font.fontName) }

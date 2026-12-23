@@ -154,12 +154,14 @@ enum PublicName {
     /// [title] without the name of a private document, or of a file made from one. Only for a title of
     /// which nothing else is known: where the files are known, they decide.
     static func of(_ title: String, _ tree: DocTree) -> String {
-        let hidden = tree.docs.contains { doc in
-            guard !doc.isFolder, !doc.name.isEmpty, let start = title.range(of: doc.name, options: [.caseInsensitive, .anchored]) else { return false }
-            let rest = String(title[start.upperBound...])
-            return ending.firstMatch(in: rest, range: NSRange(rest.startIndex..., in: rest)) != nil && tree.isPrivate(doc)
-        }
-        return hidden ? locked : title
+        tree.docs.contains { !$0.isFolder && isOf($0.name, title) && tree.isPrivate($0) } ? locked : title
+    }
+
+    /// Whether [title] is what a print or file of a document called [name] is called.
+    static func isOf(_ name: String, _ title: String) -> Bool {
+        guard !name.isEmpty, let start = title.range(of: name, options: [.caseInsensitive, .anchored]) else { return false }
+        let rest = String(title[start.upperBound...])
+        return ending.firstMatch(in: rest, range: NSRange(rest.startIndex..., in: rest)) != nil
     }
 }
 

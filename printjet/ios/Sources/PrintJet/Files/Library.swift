@@ -59,10 +59,28 @@ final class Library: ObservableObject {
     /// Changes My files; a problem is thrown on, as a sentence for the user.
     @discardableResult
     func change<T>(_ by: (LibraryStore) throws -> T) throws -> T {
-        defer { tree = store.tree }
+        let before = tree
+        defer {
+            tree = store.tree
+            hideNew(before)
+        }
         do { return try by(store) } catch let error as LibraryError { throw error } catch {
             throw LibraryError(Self.isFull(error) ? "The iPhone is full. Make some room, then try again." : "That didn't work. Try again.")
         }
+    }
+
+    /// What became private with a change no longer shows where it was seen before: small pictures, Activity, the Lock Screen.
+    private func hideNew(_ before: DocTree) {
+        guard tree.docs.contains(where: { $0.lock != nil || LibraryStore.isSafe($0.folder) }) else { return }
+        let new = tree.docs.filter { doc in !doc.isFolder && tree.isPrivate(doc) && before[doc.id].map(before.isPrivate) == false }
+        guard !new.isEmpty else { return }
+        Thumbnails.forget()
+        AppState.shared.hide(new.map(\.name))
+    }
+
+    /// Whether [file] is that of a private document; nil if it isn't one of My files.
+    func secrecy(of file: URL) -> Bool? {
+        tree[file.deletingLastPathComponent().lastPathComponent].flatMap { doc in self.file(of: doc).standardizedFileURL == file.standardizedFileURL ? tree.isPrivate(doc) : nil }
     }
 
     /// The same for a change nothing waits for: a problem shows as an alert.

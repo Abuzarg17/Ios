@@ -57,8 +57,8 @@ enum ScreenRoom {
         return true
     }
 
-    /// Nothing is open over the tabs, or over the print screen.
-    static var isFree: Bool { layers <= (printing ? 1 : 0) }
+    /// Nothing is open over the tabs, or over the print screen, and nothing asks for a PIN.
+    static var isFree: Bool { layers <= (printing ? 1 : 0) && !PinDesk.shared.isShowing && !Locks.shared.isAppLocked }
 
     private static var layers: Int {
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first

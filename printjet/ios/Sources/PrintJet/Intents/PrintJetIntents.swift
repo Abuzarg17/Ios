@@ -59,7 +59,7 @@ struct PrintTestPageIntent: AppIntent {
     func perform() async throws -> some IntentResult {
         try makeRoom()
         choose(printer)
-        AppState.shared.openTestPage()
+        Locks.shared.whenOpen { AppState.shared.openTestPage() }
         return .result()
     }
 }
@@ -71,7 +71,7 @@ struct PrintPhotosIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AppState.shared.route = .photos
+        Locks.shared.whenOpen { AppState.shared.route = .photos }
         return .result()
     }
 }
@@ -83,7 +83,7 @@ struct MakePassportPhotoIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AppState.shared.route = .passport
+        Locks.shared.whenOpen { AppState.shared.route = .passport }
         return .result()
     }
 }
@@ -95,7 +95,7 @@ struct ScanDocumentIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AppState.shared.route = .scanDocument
+        Locks.shared.whenOpen { AppState.shared.route = .scanDocument }
         return .result()
     }
 }
@@ -135,7 +135,7 @@ struct PrintFileIntent: AppIntent {
         guard let doc else { throw IntentProblem("PrintJet can't open that file. It prints PDFs and pictures.") }
         try makeRoom()
         choose(printer)
-        AppState.shared.open(doc)
+        Locks.shared.whenOpen { AppState.shared.open(doc) }
         return .result()
     }
 }

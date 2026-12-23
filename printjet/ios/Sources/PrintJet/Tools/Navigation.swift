@@ -18,11 +18,22 @@ enum Route: Hashable {
     case doc(String)
     case folder(String)
     case bin
+    /// The bin of the Safe.
+    case safeBin(String)
     case passportPhoto
     /// Search in My files, from Home's search field.
     case search
     /// Paper saved, and whether a document's paper is still needed (Eco/).
     case eco, paperTip
+
+    /// What is private in it stays open as long as this screen is.
+    var shows: [String] {
+        switch self {
+        case .doc(let id), .folder(let id), .safeBin(let id): [id]
+        case .tool(let start): start.files.compactMap { $0.doc?.id }
+        default: []
+        }
+    }
 
     static let docScan = Route.tool(ToolStart(tool: .docScan))
     static let printerScan = Route.tool(ToolStart(tool: .scan))
@@ -31,11 +42,19 @@ enum Route: Hashable {
 /// The screens open on one tab, the last on top.
 @MainActor
 final class Navigator: ObservableObject {
-    @Published var path: [Route]
+    @Published var path: [Route] { didSet { onChange() } }
+    /// For PINs that nothing on the screen needs any more (Lock/Locks.swift).
+    var onChange: () -> Void = {}
 
     init(_ path: [Route] = []) { self.path = path }
 
-    func open(_ route: Route) { path.append(route) }
+    /// Asks for the PIN first where there is one: for a folder its own, for a tool also those of what it is given.
+    func open(_ route: Route) {
+        let docs = route.shows.compactMap { Library.shared[$0] }
+        var isTool = false
+        if case .tool = route { isTool = true }
+        Locks.shared.ask(docs, inside: isTool) { self.path.append(route) }
+    }
 
     func open(_ tool: Tool, _ files: [ToolFile] = [], part: Shortcut? = nil) { open(.tool(ToolStart(tool: tool, part: part, files: files))) }
 
@@ -84,6 +103,7 @@ private struct RouteScreen: View {
         case .doc(let id): DocView(id: id)
         case .folder(let id): FilesView(folder: id)
         case .bin: BinView()
+        case .safeBin(let safe): BinView(root: safe)
         case .passportPhoto: PassportView()
         case .search: FilesSearchView()
         case .eco: EcoView()

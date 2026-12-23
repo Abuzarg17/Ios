@@ -35,7 +35,11 @@ final class WebText: ObservableObject {
     /// Text longer than this skips the editor and goes straight to the preview.
     private static let editorLimit = 100_000
 
-    func show(_ composer: Composer, state: AppState) {
+    /// The text on the screen is that of a private document: it isn't kept for the next time.
+    private var isSecret = false
+
+    func show(_ composer: Composer, state: AppState, secret: Bool = false) {
+        isSecret = secret
         if case .text(let text) = composer, !text.isEmpty { textDraft = text }
         guard state.document != nil else {
             self.composer = composer
@@ -57,6 +61,7 @@ final class WebText: ObservableObject {
     }
 
     fileprivate func sheetGone(state: AppState) {
+        if isSecret { (textDraft, isSecret) = ("", false) }
         guard let doc = ready else { return }
         ready = nil
         state.open(doc)
@@ -69,7 +74,10 @@ final class WebText: ObservableObject {
      `printjet://text?text=…` link (Shortcuts, other apps), a .txt file, or any other file (PDFs and
      pictures, as before).
      */
-    func handle(_ url: URL, state: AppState) {
+    /// [secret]: whether it is a private document's; where nothing is said, My files know their own.
+    func handle(_ url: URL, state: AppState, secret: Bool? = nil) {
+        let secret = secret ?? (url.isFileURL ? Library.shared.secrecy(of: url) : nil)
+        state.nextIsPrivate = secret
         switch url.scheme?.lowercased() {
         case "http", "https":
             show(.web(url.absoluteString), state: state)
@@ -86,7 +94,7 @@ final class WebText: ObservableObject {
                 // .docx and the like: converted to PDF on the phone (Word/).
                 WordImport.shared.open(url, state: state)
             } else if url.isFileURL, Self.isPlainText(url) {
-                openTextFile(url, state: state)
+                openTextFile(url, state: state, secret: secret == true)
             } else if let doc = PrintDocument.file(at: url) {
                 state.open(doc)
             } else if url.isFileURL, WordImport.looksLikeWord(url) {
@@ -105,7 +113,7 @@ final class WebText: ObservableObject {
         return type.conforms(to: .plainText)
     }
 
-    private func openTextFile(_ url: URL, state: AppState) {
+    private func openTextFile(_ url: URL, state: AppState, secret: Bool) {
         Task {
             let text = await Task.detached(priority: .userInitiated) { Self.readText(url) }.value
             guard let text else {
@@ -113,7 +121,7 @@ final class WebText: ObservableObject {
                 return
             }
             if text.count <= Self.editorLimit {
-                show(.text(text), state: state)
+                show(.text(text), state: state, secret: secret)
                 return
             }
             // Too long to edit comfortably: lay it out with the usual settings.

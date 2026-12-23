@@ -76,8 +76,9 @@ enum WordBundle {
 @MainActor
 final class WordToPdf: NSObject, WKNavigationDelegate {
 
-    static let loadTimeout: Duration = .seconds(30)
-    static let layoutTimeout: Duration = .seconds(25)
+    /// In seconds.
+    static let loadTimeout = 30
+    static let layoutTimeout = 25
     /// More pages than this are left out, so a runaway document can't fill the phone's memory.
     static let maxPages = 500
 
@@ -133,7 +134,7 @@ final class WordToPdf: NSObject, WKNavigationDelegate {
         webView = web
 
         let timer = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.loadTimeout)
+            try? await waitAwake(Self.loadTimeout)
             guard !Task.isCancelled, let self, self.webView === web else { return }
             self.resume(.failure(WordError("The document took too long to lay out.")))
         }
@@ -152,10 +153,9 @@ final class WordToPdf: NSObject, WKNavigationDelegate {
         // Tab stops, once the fonts and pictures are in. (The script's last value is true: an
         // undefined result trips up the async evaluateJavaScript on some iOS versions.)
         _ = try? await web.evaluateJavaScript(layoutJs + "\n;true;")
-        let clock = ContinuousClock()
-        let until = clock.now.advanced(by: Self.layoutTimeout)
         var state = ""
-        while clock.now < until {
+        // Counted in turns, not by a clock, which goes on while iOS has stopped the app.
+        for _ in 0..<Self.layoutTimeout * 10 {
             if cancelled { throw CancellationError() }
             state = (try? await web.evaluateJavaScript("typeof window.__pjLayout === 'string' ? window.__pjLayout : ''")) as? String ?? ""
             if !state.isEmpty && state != "running" { break }
@@ -166,7 +166,7 @@ final class WordToPdf: NSObject, WKNavigationDelegate {
         let diagnostics = "layout \(state.isEmpty ? "none" : state); \(measured); thickened \(thickened)"
 
         if cancelled { throw CancellationError() }
-        let (pages, laidOut) = try write(web, doc: doc, images: images, to: pdf)
+        let (pages, laidOut) = try await write(web, doc: doc, images: images, to: pdf)
         var notes = doc.notes
         if laidOut > pages { notes.append("Only the first \(pages) of \(laidOut) pages were converted.") }
         return WordResult(page: doc.page, title: doc.title, notes: notes, hasPageNumbers: doc.hasPageNumbers,
@@ -258,7 +258,7 @@ final class WordToPdf: NSObject, WKNavigationDelegate {
 
     /// WebKit's print layout on the document's paper, with headers and footers, written to [url].
     /// Returns the pages written and the pages WebKit laid out (more than [maxPages] are left out).
-    private func write(_ web: WKWebView, doc: WordHtml, images: [String: UIImage], to url: URL) throws -> (Int, Int) {
+    private func write(_ web: WKWebView, doc: WordHtml, images: [String: UIImage], to url: URL) async throws -> (Int, Int) {
         let renderer = WordPageRenderer(page: doc.page, furniture: doc.furniture, images: images)
         let formatter = web.viewPrintFormatter()
         formatter.perPageContentInsets = .zero
@@ -270,20 +270,12 @@ final class WordToPdf: NSObject, WKNavigationDelegate {
         renderer.total = laidOut
         WordBundle.registerFonts(renderer.fontAliases)
 
-        let format = UIGraphicsPDFRendererFormat()
         var info: [String: Any] = [kCGPDFContextCreator as String: "PrintJet"]
         if let title = doc.title { info[kCGPDFContextTitle as String] = title }
-        format.documentInfo = info
         try? FileManager.default.removeItem(at: url)
         do {
-            try UIGraphicsPDFRenderer(bounds: renderer.paperRect, format: format).writePDF(to: url) { ctx in
-                renderer.prepare(forDrawingPages: NSRange(location: 0, length: count))
-                for i in 0..<count {
-                    ctx.beginPage()
-                    renderer.drawPage(at: i, in: ctx.pdfContextBounds)
-                }
-            }
-        } catch {
+            try await FormatterPDF.write(renderer, pages: count, about: info, to: url) { if self.cancelled { throw CancellationError() } }
+        } catch let stop as CancellationError { throw stop } catch {
             throw WordError("The document couldn't be turned into a PDF: \(error.localizedDescription)")
         }
         let head = (try? FileHandle(forReadingFrom: url)).flatMap { h in defer { try? h.close() }; return try? h.read(upToCount: 4) }

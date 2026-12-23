@@ -42,6 +42,7 @@ struct DocView: View {
                     Button { asking = .rename(doc) } label: { Label("Rename", systemImage: "pencil") }
                     Button { asking = .move([doc], copy: false) } label: { Label("Move", systemImage: "folder") }
                     Button { asking = .move([doc], copy: true) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                    LockButton(doc: doc)
                     ReminderButton(doc: doc, asking: $asking)
                     if Tool.receipt.isHere, ReceiptPages.has(library.store.side(of: doc)) { Button { nav.open(.receipt, [ToolFile(doc)]) } label: { Label("Receipt data", systemImage: Tool.receipt.symbol) } }
                     DocsToolsMenu(docs: [doc])

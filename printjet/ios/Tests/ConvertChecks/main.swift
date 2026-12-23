@@ -349,7 +349,36 @@ same("nor as wide", known.words[6].right < 340, true)
 same("read before means not exact", known.exact, false)
 same("the table stays one", ConvertLayout.plain(known).contains("Apples\t12\nPears\ttyped"), true)
 
+// A scan with a stamp on it has a little text of its own.
+func said(_ n: Int, _ text: String = "word") -> ConvertWords { ConvertWords(words: (0..<n).map { ConvertWord(text: text, left: Double($0), right: 1, middle: 1, size: 10) }, exact: true) }
+same("letters are counted, not signs", said(3, "a-1 é…").count, 9)
+same("a stamp is little", [said(5).isLittle, said(49).isLittle, said(50).isLittle], [true, true, false])
+same("what was read counts if it says clearly more", said(5).or(said(40)).count, 160)
+same("a few more letters are only misread", said(40).or(said(45)).count, 160)
+same("nor does it count if nothing was read", said(5).or(said(0)).count, 20)
+
 fonts()
+
+// MARK: - What gets lost
+
+same("a TIFF of a fax", ConvertPages.among([1728, 2200, 1728]), [0, 1, 2])
+same("one with a small copy to be shown in lists", ConvertPages.among([4000, 160]), [0])
+same("one that can't be read", ConvertPages.among([0, 0]), [])
+same("no page is missing", ConvertPages.missing([]), [])
+same("one", ConvertPages.missing([6]), ["Page 7 couldn't be read and is missing."])
+same("three", ConvertPages.missing([1, 6, 8]), ["Pages 2, 7 and 9 couldn't be read and are missing."])
+same("many", ConvertPages.missing(Array(0..<30)), ["30 pages couldn't be read and are missing."])
+
+func lacks(_ rtf: String) -> [String] { ConvertRtf.lacks(Data("{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Helvetica;}}\(rtf)\\par}".utf8)) }
+same("an RTF of words", lacks("\\f0\\fs24 Some \\'e4 words \\\\pict \\{ \\}"), [])
+same("a picture", lacks("Before {\\*\\shppict{\\pict\\pngblip 89504e47}} after"), ["Its pictures aren't in the PDF."])
+same("one in bytes, with brackets among them", lacks("{\\pict\\wmetafile8\\bin6 {{\\\\{}{\\header }\\trowd"), ["Its pictures aren't in the PDF.", "Its tables are there as plain text."])
+same("the dots of a list", lacks("{\\*\\listpicture{\\pict\\pngblip 89}} One"), [])
+same("an empty head", lacks("{\\header \\pard\\plain\\par }Text"), [])
+same("a head", lacks("{\\headerl \\pard Our shop\\par}Text"), ["Its headers and footers aren't in the PDF."])
+same("a page number", lacks("{\\footer\\qc\\chpgn}Text"), ["Its headers and footers aren't in the PDF."])
+same("all of it", lacks("{\\header {\\pict 00}}{\\pict 00}\\trowd\\cellx100 a\\cell\\row"), ["Its pictures, headers and footers aren't in the PDF.", "Its tables are there as plain text."])
+same("one that breaks off", [lacks("{\\header"), ConvertRtf.lacks(Data()), ConvertRtf.lacks(Data("\\".utf8)), ConvertRtf.lacks(Data("{\\bin99".utf8))], [[], [], [], []])
 
 // MARK: - What can become what
 
@@ -479,6 +508,10 @@ try await ConvertXlsx.write(ConvertSheets.of(texts: [[["Our prices"], ["Tea", "1
 let book = out.appendingPathComponent("book.xlsx"), sheets = ConvertBook.sheets(book)
 same("a workbook's sheets, without the hidden one", sheets.count, 2)
 for (i, sheet) in sheets.enumerated() { try ConvertBook.copy(book, as: sheet, to: out.appendingPathComponent("book\(i + 1).xlsx")) }
+let strange = out.appendingPathComponent("strange.xlsx")
+same("a workbook that calls its main part something else", ConvertBook.sheets(strange).count, 2)
+try ConvertBook.copy(strange, as: ConvertBook.sheets(strange)[1], to: work.appendingPathComponent("one.xlsx"))
+same("its copy has only that sheet", ConvertBook.sheets(work.appendingPathComponent("one.xlsx")).count, 1)
 same("nothing else has sheets", ConvertBook.sheets(out.appendingPathComponent("report.docx")).count, 0)
 
 // Two pictures: one white pixel is enough for a JPEG that programs open.

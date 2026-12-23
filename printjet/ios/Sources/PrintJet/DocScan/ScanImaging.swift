@@ -47,8 +47,8 @@ enum ScanImaging {
         }
     }
 
-    /// Decodes a stored page at most [maxPixels] on the long edge, without decoding it at full size first.
-    static func load(_ url: URL, maxPixels: Int) -> CGImage? {
+    /// Decodes a stored page at most [maxPixels] on the long edge, without decoding it at full size first. [page]: of a file with several.
+    static func load(_ url: URL, maxPixels: Int, page: Int = 0) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -56,7 +56,7 @@ enum ScanImaging {
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixels,
         ]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        return CGImageSourceCreateThumbnailAtIndex(source, page, options as CFDictionary)
     }
 
     // MARK: - A picture of another tool

@@ -31,6 +31,10 @@ enum DemoFiles {
             try Markdown.docx("# Letter to the school\n\nDear Ms Miller,\n\nour daughter can't come on **Friday**, as she has an appointment at the doctor's.\n\nKind regards").write(to: letter)
             try store.add([NewDoc(letter, take: true)])
             try store.add([pdf("Electricity, October", [("Electricity bill", ["October 2026", "Used: 214 kWh", "To pay: 61.40"])]), pdf("Water, third quarter", [("Water bill", ["July to September 2026", "Used: 31 m³", "To pay: 88.15"])])], to: bills.id)
+            if DemoMode.screen == "files-safe" || DemoMode.screen?.hasPrefix("lock-") == true {
+                try store.add([pdf("Passport copy", [("Passport", ["A sample, not a real one."])]), pdf("Will", [("Will", ["A sample, not a real one."])])], to: LibraryStore.safe)
+                try store.addFolder("Doctor", lock: ItemLock(pin: Pins.keep("1234"), face: false))
+            }
             if let first = agreement.first { try store.update(first.id) { $0.starred = true; $0.reminder = DocReminder(at: Date().addingTimeInterval(864_000), text: "Give notice") } }
             if let plan = store.tree.docs.first(where: { $0.name == "Garden plan" }) { try store.update(plan.id) { $0.reminder = DocReminder(at: Date().addingTimeInterval(-3600)) } }
         } catch { NSLog("PrintJet: sample files: %@", error.localizedDescription) }

@@ -45,6 +45,9 @@ final class DeletedFiles: ObservableObject {
         }
     }
 
+    /// Closes the notice about documents whose place was closed, such as the Safe.
+    func forget(_ which: (String) -> Bool) { if gone?.ids.contains(where: which) == true { gone = nil } }
+
     func undo() {
         guard let gone else { return }
         self.gone = nil

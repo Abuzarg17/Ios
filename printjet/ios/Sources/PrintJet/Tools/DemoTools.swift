@@ -6,7 +6,7 @@ import SwiftUI
  */
 @MainActor
 enum DemoTools {
-    nonisolated static func inFiles(_ screen: String) -> Bool { screen.hasPrefix("files") || screen.hasPrefix("doc-") }
+    nonisolated static func inFiles(_ screen: String) -> Bool { screen.hasPrefix("files") || screen.hasPrefix("lock-") || screen.hasPrefix("doc-") }
 
     /// The first screens of an app without documents stay as they are.
     static var withFiles: Bool { DemoMode.screen != "home-new" }
@@ -44,6 +44,7 @@ enum DemoTools {
         case "doc-pdf", "doc-reminder", "doc-reminder-refused", "doc-date": file("Rental agreement").map { [.doc($0.id)] } ?? []
         case "doc-word": file("Letter to the school").map { [.doc($0.id)] } ?? []
         case "doc-picture": file("Market").map { [.doc($0.id)] } ?? []
+        case "files-safe": [.folder(LibraryStore.safe)]
         case "files-folder": file("Bills").map { [.folder($0.id)] } ?? []
         default: []
         }

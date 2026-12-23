@@ -48,7 +48,7 @@ struct FilesView: View {
         }
         .background(Color.page)
         .searchable(text: $words, prompt: folder == nil ? "Search your documents" : "Search this folder")
-        .navigationTitle(choosing ? (count == 0 ? "Select" : "\(count) selected") : folder == nil ? "My files" : library[folder]?.name ?? "Folder")
+        .navigationTitle(choosing ? (count == 0 ? "Select" : "\(count) selected") : folder == nil ? "My files" : LibraryStore.isSafe(folder) ? "Safe" : library[folder]?.name ?? "Folder")
         .navigationBarTitleDisplayMode(folder == nil ? .large : .inline)
         .toolbar { bar(rows) }
         .bottomBarIf(choosing) { choiceBar }
@@ -57,7 +57,7 @@ struct FilesView: View {
         .picksFiles($source, kinds: Set(DocKind.allCases), many: true) { add($0) }
         .sheet(isPresented: $helping) { FilesFromAppsHelp().themedPresentation() }
         // A folder that was deleted elsewhere closes.
-        .onChange(of: folder != nil && library[folder] == nil) { _, gone in if gone { nav.path.removeAll { $0 == .folder(folder ?? "") } } }
+        .onChange(of: folder != nil && !LibraryStore.isSafe(folder) && library[folder] == nil) { _, gone in if gone { nav.path.removeAll { $0 == .folder(folder ?? "") } } }
     }
 
     // MARK: - The list
@@ -77,7 +77,7 @@ struct FilesView: View {
                         }
                     }
                     nothing(rows)
-                    if words.isEmpty && filters.isEmpty { binRow }
+                    if words.isEmpty && filters.isEmpty { safeRow; binRow } else { lockedNote }
                 }
                 .padding(16)
             }
@@ -89,7 +89,7 @@ struct FilesView: View {
                     ForEach(rows) { row($0) }.onMove(perform: order == .custom && filters.isEmpty && words.isEmpty && !choosing ? { move(rows, $0, $1) } : nil)
                     nothing(rows)
                 }
-                if words.isEmpty && filters.isEmpty { Section { binRow } }
+                if words.isEmpty && filters.isEmpty { Section { safeRow; binRow } } else { lockedNote.listRowBackground(Color.clear).listRowSeparator(.hidden) }
             }
             .listStyle(.insetGrouped)
             .listSectionSpacing(12)
@@ -174,10 +174,22 @@ struct FilesView: View {
     }
 
     @ViewBuilder
+    private var safeRow: some View { if folder == nil, !choosing { SafeRow() } }
+
+    /// Under what was found or filtered: what may be missing there.
+    @ViewBuilder
+    private var lockedNote: some View {
+        if library.tree.open(folder).contains(where: { $0.isFolder && $0.lock != nil }) {
+            Text("What is in locked folders isn't shown here.").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+        }
+    }
+
+    @ViewBuilder
     private var binRow: some View {
-        let binned = library.tree.bin(of: nil).count
-        if folder == nil, binned > 0, !choosing {
-            Button { nav.open(.bin) } label: {
+        // The Safe has a bin of its own.
+        let safe = folder.flatMap { LibraryStore.isSafe($0) ? $0 : nil }, binned = library.tree.bin(of: safe).count
+        if folder == nil || safe != nil, binned > 0, !choosing {
+            Button { nav.open(safe.map { .safeBin($0) } ?? .bin) } label: {
                 HStack(spacing: 14) {
                     IconBadge(symbol: "trash", size: 36, tint: .secondary)
                     VStack(alignment: .leading, spacing: 2) {
@@ -203,7 +215,7 @@ struct FilesView: View {
                 }
             }
             .padding(.top, 60)
-            binRow.padding(16)
+            VStack(spacing: 16) { safeRow; binRow }.padding(16)
         }
         .frame(maxWidth: .infinity)
     }
@@ -308,12 +320,17 @@ struct FilesView: View {
         // Not into itself.
         if target.isFolder, tree.around(target).contains(where: { around in docs.contains { $0.id == around.id } }) { return false }
         if !target.isFolder, docs.contains(where: \.isFolder) { return false }
+        Locks.shared.ask(docs) { put(docs, on: target) }
+        endChoosing()
+        return true
+    }
+
+    private func put(_ docs: [Doc], on target: Doc) {
+        let tree = library.tree
         library.attempt { store in
             let to = try target.isFolder ? target.id : store.addFolder(DocNames.numbered("Folder") { tree.isTaken($0, ext: "", isFolder: true, folder: target.folder) }, to: target.folder).id
             try store.move((target.isFolder ? [] : [target.id]) + docs.map(\.id), to: to)
         }
-        endChoosing()
-        return library.problem == nil
     }
 
     private func add(_ files: [ToolFile]) { FileImports.shared.start(files, to: folder) }
@@ -362,13 +379,15 @@ extension View {
 
 /// What was deleted, until the bin is emptied.
 struct BinView: View {
+    /// The Safe whose bin it is; nil for that of My files.
+    var root: String?
     @ObservedObject private var library = Library.shared
     @Environment(\.dismiss) private var dismiss
     @State private var emptying = false
     @State private var deleting: Doc?
 
     var body: some View {
-        let docs = library.tree.bin(of: nil)
+        let docs = library.tree.bin(of: root)
         List {
             Section {
                 ForEach(docs) { doc in

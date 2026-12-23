@@ -174,7 +174,7 @@ extension Reminders: UNUserNotificationCenterDelegate {
                 StartScreen.isTaken = true
                 // Its own message about the same file isn't needed any more.
                 if Conversions.shared.now?.result?.doc.id == id { Conversions.shared.seen() }
-                Reminders.shared.opens = id
+                Locks.shared.whenOpen { Reminders.shared.opens = id }
             }
         }
         completionHandler()

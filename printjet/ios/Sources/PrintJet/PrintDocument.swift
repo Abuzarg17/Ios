@@ -18,6 +18,8 @@ final class PrintDocument {
     }
 
     private(set) var title: String
+    /// Whether it is a private document of My files, whose name isn't told to anybody; nil if nothing is known.
+    var isPrivate: Bool?
     private(set) var pages: [Page]
     /// Keeps the PDF documents that own the CGPDFPages alive.
     private var owners: [PDFDocument]
@@ -116,6 +118,7 @@ final class PrintDocument {
     func append(_ other: PrintDocument) {
         pages += other.pages
         owners += other.owners
+        if other.isPrivate == true { isPrivate = true }
         if !title.hasSuffix("+ more") { title += " + more" }
         changed()
     }

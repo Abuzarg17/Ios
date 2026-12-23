@@ -63,6 +63,9 @@ enum ToolChecks {
         ("a page twice, turned, cropped and on other paper", arranged),
         ("a drawing lands right on turned pages", drawings),
         ("coloured paper behind a page", paper),
+        ("Pages shows a page as its PDF has it", shownAsWritten),
+        ("numbers and footer are known again after a password", numbered),
+        ("what a copy of a PDF can't keep is known", traits),
         ("signatures and comments are printed", printing),
         ("filled-in fields are printed", fields),
         ("only what a page shows is printed", cropped),
@@ -263,12 +266,7 @@ enum ToolChecks {
             let text = "BT /F 20 Tf 40 200 Td (Some \(word) words) Tj ET"
             return ["<< /Type /Page /Parent 2 0 R /Contents \(5 + 2 * i) 0 R >>", "<< /Length \(text.count) >>\nstream\n\(text)\nendstream"]
         }
-        var out = "%PDF-1.4\n", rows = ""
-        for (i, object) in (["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 3 /Kids [4 0 R 6 0 R 8 0 R] /MediaBox [0 0 300 300] /Resources << /Font << /F 3 0 R >> >> >>", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"] + pages).enumerated() {
-            rows += String(format: "%010d 00000 n \n", out.count + (i == 6 ? 3 : 0))
-            out += "\(i + 1) 0 obj\n\(object)\nendobj\n"
-        }
-        try Data("\(out)xref\n0 10\n0000000000 65535 f \n\(rows)trailer\n<< /Size 10 /Root 1 0 R >>\nstartxref\n\(out.count)\n%%EOF\n".utf8).write(to: file)
+        try write(["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 3 /Kids [4 0 R 6 0 R 8 0 R] /MediaBox [0 0 300 300] /Resources << /Font << /F 3 0 R >> >> >>", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"] + pages, to: file, wrong: 7)
         do {
             _ = try PdfRaw(file)
             throw Wrong(what: "nothing noticed")
@@ -277,6 +275,32 @@ enum ToolChecks {
         try PdfFile.write(PdfBinder.join([PdfFile.raw(doc)]), to: new)
         let kept = try PdfFile.open(new), shown = (0..<doc.pageCount).map { words(doc, $0) }, now = (0..<kept.pageCount).map { words(kept, $0) }
         try need(now == shown && now.first == "alpha" && now.last == "charlie", "shown: \(shown), kept: \(now)")
+    }
+
+    /// A PDF of these objects, the first one its root. [wrong]: one whose place its table has wrong.
+    private static func write(_ objects: [String], to file: URL, wrong: Int? = nil) throws {
+        var out = "%PDF-1.4\n", rows = ""
+        for (i, object) in objects.enumerated() {
+            rows += String(format: "%010d 00000 n \n", out.count + (i + 1 == wrong ? 3 : 0))
+            out += "\(i + 1) 0 obj\n\(object)\nendobj\n"
+        }
+        let size = objects.count + 1
+        try Data("\(out)xref\n0 \(size)\n0000000000 65535 f \n\(rows)trailer\n<< /Size \(size) /Root 1 0 R >>\nstartxref\n\(out.count)\n%%EOF\n".utf8).write(to: file)
+    }
+
+    /// Signed, and with a file attached. A copy keeps that file, unless PDFKit has to write a damaged PDF anew.
+    private static func traits() async throws {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /SigFlags 3 >> /Names << /EmbeddedFiles << /Names [(a.txt) 6 0 R] >> >> >>",
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 300 300] >>", "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Name) /Rect [0 0 9 9] /P 3 0 R /V 5 0 R >>", "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /Contents <00> /ByteRange [0 1 2 3] >>",
+            "<< /Type /Filespec /F (a.txt) /EF << /F 7 0 R >> >>", "<< /Type /EmbeddedFile /Length 5 >>\nstream\nhello\nendstream",
+        ]
+        let whole = fresh(), broken = fresh()
+        try write(objects, to: whole)
+        try write(objects, to: broken, wrong: 7)
+        let plain = try await PdfFile.traits(PdfFile.open(sample())), first = try await PdfFile.traits(PdfFile.open(whole)), second = try await PdfFile.traits(PdfFile.open(broken))
+        try need(plain == PdfTraits() && first == PdfTraits(isSigned: true) && second == PdfTraits(isSigned: true, losesFiles: true), "ordinary: \(plain), signed: \(first), damaged: \(second)")
     }
 
     private static func unfinished() async throws {
@@ -356,6 +380,54 @@ enum ToolChecks {
         try PdfFile.write(again, to: bare)
         let white = try Look(image(PdfFile.open(bare))).at(0.5, 0.5)
         try need(near(white, [255, 255, 255]), "stays \(white)")
+    }
+
+    /// The document as Pages has it once it is open.
+    private static func edit(_ from: PDFDocument, in folder: URL) throws -> PagesEdit {
+        let (base, found) = try PagesSources.open(from, unmark: false, in: folder)
+        return PagesEdit(base: base, pages: found.pages.enumerated().map { i, size in PagesPage(id: i, part: PagesPart(file: base, index: i, width: size.width, height: size.height), back: found.backs[i]) }, numbers: found.numbers, footer: found.footer)
+    }
+
+    /// A page cut, turned, on its own and on other paper, with a footer: the picture in the grid beside the finished PDF.
+    private static func shownAsWritten() async throws {
+        var edit = try Self.edit(PdfFile.open(sample(1)), in: ToolFolder.new()), footer = PagesFooter(), wrong: [String] = []
+        (footer.text, footer.colour) = ("A footer", Argb(0xFFE00000))
+        edit.footer = footer
+        // Its text begins near the left upper corner, so that a page turned or cut wrongly shows.
+        edit.pages[0].crop = PagesCrop(corners: Corners(CGRect(x: 40, y: 30, width: 400, height: 250)))
+        for (turn, size) in [(0, nil), (90, nil), (180, nil), (270, nil), (90, PagesSize.a5)] as [(Int, PagesSize?)] {
+            (edit.pages[0].turn, edit.pages[0].size, edit.pages[0].fit) = (turn, size, true)
+            let page = edit.pages[0], file = fresh()
+            try PdfFile.write(PagesFile.make(edit, .phone), to: file)
+            guard let picture = await PagesPictures().of(page, 600), let written = try image(PdfFile.open(file)) else { throw Wrong(what: "turned \(turn): no picture") }
+            let seen = UIGraphicsImageRenderer(size: picture.size).image { out in
+                picture.draw(at: .zero)
+                PagesLine.draw(PagesSetter.phone.on(0, of: 1, page.shown, nil, footer).lines, in: out.cgContext, scale: picture.size.width / page.shown.width)
+            }
+            let ours = try Look(seen, 400, 400), theirs = try Look(written, 400, 400)
+            for (what, colour) in [("text", { max($0, $1, $2) < 130 }), ("footer", red)] as [(String, (Int, Int, Int) -> Bool)] {
+                let a = ours.edges(colour), b = theirs.edges(colour)
+                let same = a.flatMap { a in b.map { b in [a.minX - b.minX, a.maxX - b.maxX, a.minY - b.minY, a.maxY - b.maxY].allSatisfy { abs($0) < 0.015 } } } ?? false
+                if !same { wrong.append("turned \(turn), \(size?.title ?? "own size"), \(what): shown at \(a.map { "\($0)" } ?? "nowhere"), in the PDF at \(b.map { "\($0)" } ?? "nowhere")") }
+            }
+            if abs(picture.size.width / picture.size.height - written.size.width / written.size.height) > 0.01 { wrong.append("turned \(turn): \(picture.size) and \(written.size)") }
+        }
+        try need(wrong.isEmpty, wrong.joined(separator: "; "))
+    }
+
+    /// PDFKit writes PDFs with a password, and copies the pages of one to open it. If the note on them were lost, new numbers would lie over the old ones.
+    private static func numbered() throws {
+        let folder = ToolFolder.new(), plain = fresh(), locked = fresh()
+        var edit = try Self.edit(PdfFile.open(sample(2)), in: folder), footer = PagesFooter()
+        footer.text = "Größe 漢字"
+        (edit.numbers, edit.footer, edit.pages[1].back) = (PagesNumbers(), footer, .plain(Argb(0xFFFFEECC)))
+        try PdfFile.write(PagesFile.make(edit, .phone), to: plain)
+        try PdfFile.write(PdfFile.open(plain), to: locked, password: "abc")
+        let again = try Self.edit(PdfFile.open(locked, password: "abc"), in: folder)
+        try need(again.numbers?.note == edit.numbers?.note && again.footer?.note == edit.footer?.note && again.pages.map(\.back) == edit.pages.map(\.back),
+                 "numbers \(again.numbers != nil), footer \(again.footer?.text ?? "none"), paper \(again.pages.map { $0.back != nil })")
+        let left = try PdfFile.open(again.base).page(at: 0)?.string ?? ""
+        try need(!left.contains("Größe"), "the old footer stays: \(left)")
     }
 
     // MARK: - Printing

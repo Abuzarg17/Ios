@@ -22,17 +22,27 @@ enum ConvertReader {
 
     static func isPicture(_ file: URL) -> Bool { DocKind.of(file.pathExtension) == .picture }
 
+    /// Which of the pictures in a file are pages: a TIFF from a scanner or a fax can have several.
+    static func pictures(_ file: URL) -> [Int] {
+        guard ["tif", "tiff"].contains(file.pathExtension.lowercased()), let source = CGImageSourceCreateWithURL(file as CFURL, nil), case let count = CGImageSourceGetCount(source), count > 1 else { return [0] }
+        let pages = ConvertPages.among((0..<count).map { i in
+            let about = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any]
+            return [kCGImagePropertyPixelWidth, kCGImagePropertyPixelHeight].compactMap { (about?[$0] as? NSNumber)?.intValue }.max() ?? 0
+        })
+        return pages.isEmpty ? [0] : pages
+    }
+
     // MARK: - As pictures
 
     /// Hands on one page after the other, with its place and how many there are; [only] these of each file. Away from the main thread.
     static func pages(_ files: [URL], only: Range<Int>? = nil, _ take: (_ page: ConvertPage, _ index: Int, _ of: Int) throws -> Void) throws {
-        let docs = try files.map { try isPicture($0) ? nil : PdfFile.open($0) }
-        let count = docs.reduce(0) { $0 + ($1?.pageCount ?? 1) }
+        let docs = try files.map { try isPicture($0) ? nil : PdfFile.open($0) }, pictures = zip(files, docs).map { $1 == nil ? Self.pictures($0) : [] }
+        let count = zip(docs, pictures).reduce(0) { $0 + ($1.0?.pageCount ?? $1.1.count) }
         var n = 0
-        for (file, doc) in zip(files, docs) {
-            for i in only ?? 0..<(doc?.pageCount ?? 1) {
+        for (f, file) in files.enumerated() {
+            for i in only ?? 0..<(docs[f]?.pageCount ?? pictures[f].count) {
                 try Task.checkCancellation()
-                try autoreleasepool { try take(try doc.map { try page($0, i) } ?? picture(file), n, count) }
+                try autoreleasepool { try take(try docs[f].map { try page($0, i) } ?? picture(file, pictures[f][i]), n, count) }
                 n += 1
             }
         }
@@ -49,19 +59,19 @@ enum ConvertReader {
         }
     }
 
-    private static func picture(_ file: URL) throws -> ConvertPage {
-        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil), let about = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+    private static func picture(_ file: URL, _ i: Int) throws -> ConvertPage {
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil), let about = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any],
               let w = (about[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue, let h = (about[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue, w > 0, h > 0 else { throw unreadable }
         // 5 to 8 stand for a picture that lies on its side.
         let lies = ((about[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1) > 4
         return ConvertPage(width: (lies ? h : w) * ConvertScale.picture, height: (lies ? w : h) * ConvertScale.picture, isPicture: true) { scale in
-            try picture(file, edge: min(max(w, h), max(w, h) * ConvertScale.picture * scale))
+            try picture(file, edge: min(max(w, h), max(w, h) * ConvertScale.picture * scale), page: i)
         }
     }
 
-    /// Upright, on white, its long side no longer than [edge].
-    static func picture(_ file: URL, edge: Double) throws -> CGImage {
-        guard let image = ScanImaging.load(file, maxPixels: max(1, Int(edge))), let white = onWhite(image) else { throw unreadable }
+    /// Upright, on white, its long side no longer than [edge]. [page]: one of [pictures].
+    static func picture(_ file: URL, edge: Double, page: Int = 0) throws -> CGImage {
+        guard let image = ScanImaging.load(file, maxPixels: max(1, Int(edge)), page: page), let white = onWhite(image) else { throw unreadable }
         return white
     }
 
@@ -104,46 +114,56 @@ enum ConvertReader {
     // MARK: - As words
 
     /**
-     The words of every page. A PDF gives its own; pages without any and pictures are read on the
-     iPhone. [kept] is the text of each file's pages as Get text has it, perhaps corrected: in scans and
-     pictures that counts, and they aren't read again. A page that can't be read stays empty, unless it
-     is all of them.
+     The words of every page. A PDF gives its own; pages without any and pictures are read on the iPhone,
+     and so are those with only a few, which can be a stamp on a scan: what says more counts. [kept] is
+     the text of each file's pages as Get text has it, perhaps corrected: it saves the reading. [missing]
+     are the pages that couldn't be read, counted from 0; if that is all of them it throws.
      */
-    static func words(_ files: [URL], kept: [[TextPage?]?] = [], progress: @escaping (Double) -> Void) async throws -> [ConvertWords] {
-        var docs: [PDFDocument?] = [], fonts: [ConvertFonts?] = []
+    static func words(_ files: [URL], kept: [[TextPage?]?] = [], progress: @escaping (Double) -> Void) async throws -> (pages: [ConvertWords], missing: [Int]) {
+        var docs: [(doc: PDFDocument?, fonts: ConvertFonts?, pictures: [Int])] = []
         for file in files {
-            let (doc, own) = try await aside { () -> (PDFDocument?, ConvertFonts?) in
-                guard !isPicture(file), case let doc = try PdfFile.open(file) else { return (nil, nil) }
-                return (doc, ConvertFonts(try? PdfRaw(file), pages: doc.pageCount, measure: EditLettering.wide))
-            }
-            docs.append(doc)
-            fonts.append(own)
+            docs.append(try await aside { () -> (doc: PDFDocument?, fonts: ConvertFonts?, pictures: [Int]) in
+                if isPicture(file) { return (nil, nil, pictures(file)) }
+                let doc = try PdfFile.open(file)
+                return (doc, ConvertFonts(try? PdfRaw(file), pages: doc.pageCount, measure: EditLettering.wide), [])
+            })
         }
-        let count = docs.reduce(0) { $0 + ($1?.pageCount ?? 1) }
-        var out: [ConvertWords] = [], problem: (any Error)?
-        for (f, (file, doc)) in zip(files, docs).enumerated() {
-            let fonts = fonts[f]
-            for i in 0..<(doc?.pageCount ?? 1) {
-                let known = kept.indices.contains(f) && kept[f]?.count == doc?.pageCount ?? 1 ? kept[f]?[i] : nil
+        let count = docs.reduce(0) { $0 + ($1.doc?.pageCount ?? $1.pictures.count) }
+        var out: [ConvertWords] = [], missing: [Int] = [], problem: (any Error)?
+        for (f, file) in files.enumerated() {
+            let (doc, fonts, pictures) = docs[f], pages = doc?.pageCount ?? pictures.count, known = kept.indices.contains(f) && kept[f]?.count == pages ? kept[f] : nil
+            for i in 0..<pages {
                 progress(Double(out.count) / Double(count))
                 do {
                     let (own, image) = try await aside { () -> (ConvertWords?, CGImage?) in
                         try Task.checkCancellation()
-                        let page = try doc.map { try Self.page($0, i) } ?? Self.picture(file), own = try doc?.page(at: i).flatMap { ConvertPdfWords.of($0, try fonts?.page(i)) }
-                        if let known, own?.exact != true { return (ConvertWords(known, on: page), nil) }
-                        if let own { return (own, nil) }
-                        return (nil, try page.draw(DocText.edge / max(page.width, page.height, 1)))
+                        let page = try doc.map { try Self.page($0, i) } ?? Self.picture(file, pictures[i])
+                        var own: ConvertWords?
+                        if let shown = doc?.page(at: i) { own = ConvertPdfWords.of(shown, try fonts?.page(i)) }
+                        if let own, own.exact, !own.isLittle { return (own, nil) }
+                        if let known = known?[i].map({ ConvertWords($0, on: page) }) { return (own.map { $0.exact ? $0.or(known) : known } ?? known, nil) }
+                        if let own, !own.isLittle { return (own, nil) }
+                        return (own, try page.draw(DocText.edge / max(page.width, page.height, 1)))
                     }
-                    if let own { out.append(own) } else if let image { out.append(try await read(image)) }
+                    if let image {
+                        do {
+                            let seen = try await read(image)
+                            out.append(own?.or(seen) ?? seen)
+                        } catch {
+                            guard let own, !(error is CancellationError) else { throw error }
+                            out.append(own)
+                        }
+                    } else if let own { out.append(own) }
                 } catch let stop as CancellationError { throw stop } catch {
                     problem = problem ?? error
+                    missing.append(out.count)
                     out.append(ConvertWords(words: [], exact: false))
-                    if out.count == count, out.allSatisfy(\.words.isEmpty) { throw problem ?? error }
                 }
             }
         }
+        if let problem, missing.count == out.count { throw problem }
         progress(1)
-        return out
+        return (out, missing)
     }
 
     private static func read(_ image: CGImage) async throws -> ConvertWords {

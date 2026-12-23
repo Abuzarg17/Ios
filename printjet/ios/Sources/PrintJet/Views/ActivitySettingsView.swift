@@ -92,6 +92,7 @@ struct SettingsView: View {
                     }
                 }
                 FileSettings()
+                LockSettings()
                 CameraSettings()
                 SignatureSettings()
                 TextBackgroundSection()

@@ -17,9 +17,9 @@ enum Converter {
         let made: (files: [URL], notes: [String]) = switch to {
         case .pdf: try await one.pdf()
         case .jpg: try await one.jpg()
-        case .word: (files: [try await one.word(ai)], notes: [])
-        case .excel: (files: [try await one.excel(ai)], notes: [])
-        case .text: (files: [try await one.text()], notes: [])
+        case .word: try await one.word(ai)
+        case .excel: try await one.excel(ai)
+        case .text: try await one.text()
         case .slides: (files: [try await one.slides()], notes: [])
         }
         try Task.checkCancellation()
@@ -71,10 +71,15 @@ private struct ConvertWork {
 
     /// On paper of the usual size. What shows through in the picture is white there.
     private func picture(_ from: URL, to: URL) throws {
-        let paper = work.appendingPathComponent("picture-\(UUID().uuidString).jpg")
-        try ConvertReader.write(try ConvertReader.picture(from, edge: Double(ScanImaging.storedPixels)), to: paper, quality: 0.95)
-        try PdfFile.write(pictures: [paper], to: to)
-        try? FileManager.default.removeItem(at: paper)
+        var pages: [URL] = []
+        defer { for page in pages { try? FileManager.default.removeItem(at: page) } }
+        for i in ConvertReader.pictures(from) {
+            try Task.checkCancellation()
+            let page = work.appendingPathComponent("picture-\(UUID().uuidString).jpg")
+            pages.append(page)
+            try autoreleasepool { try ConvertReader.write(try ConvertReader.picture(from, edge: Double(ScanImaging.storedPixels), page: i), to: page, quality: 0.95) }
+        }
+        try PdfFile.write(pictures: pages, to: to)
     }
 
     func jpg() async throws -> (files: [URL], notes: [String]) {
@@ -121,32 +126,45 @@ private struct ConvertWork {
         return to
     }
 
-    func word(_ ai: Bool) async throws -> URL {
-        let pages: [[MarkBlock]]
+    func word(_ ai: Bool) async throws -> (files: [URL], notes: [String]) {
+        var pages: [[MarkBlock]], missing: [Int] = []
         if ai { pages = try await ConvertAI.word(files, in: work, progress: progress) } else {
-            let words = try await ConvertReader.words(files, kept: kept, progress: progress), sizes = ConvertLayout.sizes(words)
-            pages = words.map { ConvertLayout.blocks($0, sizes) }
+            let read = try await ConvertReader.words(files, kept: kept, progress: progress), sizes = ConvertLayout.sizes(read.pages)
+            missing = read.missing
+            pages = try read.pages.map {
+                try Task.checkCancellation()
+                return ConvertLayout.blocks($0, sizes)
+            }
         }
         if pages.allSatisfy(\.isEmpty) { throw Self.wordless }
         let to = file(.word)
         try await ConvertDocx.write(pages, to: to, paper: ConvertReader.paper(files[0]))
-        return to
+        return ([to], ConvertPages.missing(missing))
     }
 
-    func excel(_ ai: Bool) async throws -> URL {
-        let sheets = ai ? ConvertSheets.of(texts: try await ConvertAI.sheets(files, in: work, progress: progress)) : ConvertSheets.of(try await ConvertReader.words(files, kept: kept, progress: progress))
+    func excel(_ ai: Bool) async throws -> (files: [URL], notes: [String]) {
+        var sheets: [[[ConvertCell]]], missing: [Int] = []
+        if ai { sheets = ConvertSheets.of(texts: try await ConvertAI.sheets(files, in: work, progress: progress)) } else {
+            let read = try await ConvertReader.words(files, kept: kept, progress: progress)
+            missing = read.missing
+            sheets = ConvertSheets.of(read.pages)
+        }
         if sheets.allSatisfy({ $0.allSatisfy { $0.allSatisfy(\.text.isEmpty) } }) { throw Self.wordless }
         let to = file(.excel)
         try await ConvertXlsx.write(sheets, to: to)
-        return to
+        return ([to], ConvertPages.missing(missing))
     }
 
     /// The pages parted by an empty line.
-    func text() async throws -> URL {
-        let pages = try await ConvertReader.words(files, kept: kept, progress: progress).map { ConvertLayout.plain($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    func text() async throws -> (files: [URL], notes: [String]) {
+        let read = try await ConvertReader.words(files, kept: kept, progress: progress)
+        let pages = try read.pages.map {
+            try Task.checkCancellation()
+            return ConvertLayout.plain($0).trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty }
         if pages.isEmpty { throw Self.wordless }
         let to = file(.text)
         try Data((pages.joined(separator: "\n\n") + "\n").utf8).write(to: to)
-        return to
+        return ([to], ConvertPages.missing(read.missing))
     }
 }

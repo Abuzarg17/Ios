@@ -206,7 +206,7 @@ enum Shortcut: String, CaseIterable, Identifiable, Codable {
         case .toWord: "Text to edit in Word"
         case .toPdf: "From pictures and Office files"
         case .toSlides: "Slides for PowerPoint"
-        case .toJpg: "A picture of each page"
+        case .toJpg: "A picture of each page, together in a ZIP"
         case .summarise: "The main points of a text"
         case .finishWriting: "Carry on a text you started"
         case .makeShorter: "The same in fewer words"

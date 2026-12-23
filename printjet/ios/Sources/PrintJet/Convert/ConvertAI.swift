@@ -62,15 +62,13 @@ enum ConvertAI {
         }
 
         func of(_ files: [URL]) throws -> [Question] {
-            let docs = try files.map { try ConvertReader.isPicture($0) ? nil : PdfFile.open($0) }
-            all = docs.reduce(0) { $0 + ($1?.pageCount ?? 1) }
+            let docs = try files.map { try ConvertReader.isPicture($0) ? nil : PdfFile.open($0) }, pictures = zip(files, docs).map { $1 == nil ? ConvertReader.pictures($0) : [] }
+            all = zip(docs, pictures).reduce(0) { $0 + ($1.0?.pageCount ?? $1.1.count) }
             guard all <= most else { throw LibraryError("The AI takes up to \(most) pages at once. Split the file first, or convert without it.") }
-            for (file, doc) in zip(files, docs) {
+            for (f, file) in files.enumerated() {
                 try Task.checkCancellation()
-                guard let doc else {
-                    try add(try AIPictures.of(file, in: dir).attachment)
-                    continue
-                }
+                for i in pictures[f] { try add(try AIPictures.of(try ConvertReader.picture(file, edge: 2576, page: i), in: dir).attachment) }
+                guard let doc = docs[f] else { continue }
                 // One that can't be taken apart goes as pictures.
                 let raw = try? PdfFile.raw(doc)
                 for from in stride(from: 0, to: doc.pageCount, by: atOnce) { try add(from..<min(from + atOnce, doc.pageCount), of: raw, file) }

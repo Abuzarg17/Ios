@@ -286,6 +286,43 @@ do {
     same("one", again.docs.count, 1)
 }
 
+// PINs taken away: every document is there and can be opened.
+do {
+    let at = dir(), out = Outside(), l = LibraryStore(dir: at, shelter: out.shelter)
+    let locked = try l.addFolder("Locked", lock: ItemLock(pin: "a", face: false))
+    _ = try l.add([NewDoc(try made("In it.txt", "1"))], to: locked.id)
+    let sub = try l.addFolder("Sub", to: LibraryStore.safe)
+    _ = try l.add([NewDoc(try made("Deep.txt", "2"))], to: sub.id)
+    let gone = try l.add([NewDoc(try made("Binned.txt", "3"))], to: LibraryStore.safe)[0]
+    try l.bin([gone.id])
+    let same1 = try l.add([NewDoc(try made("Same.txt", "4"))], to: LibraryStore.decoy)[0]
+    _ = try l.add([NewDoc(try made("Same.txt", "5"))], to: LibraryStore.decoyOfDecoy)
+    try l.update(same1.id) { $0.lock = ItemLock(pin: "b", face: true) }
+    let before = texts(l)
+    // Only the false one's.
+    let copy = dir()
+    try fm.copyItem(at: at, to: copy)
+    let half = LibraryStore(dir: copy, shelter: out.shelter)
+    try half.openUp([LibraryStore.decoy, LibraryStore.decoyOfDecoy], locks: false)
+    same("two ordinary folders", half.tree.children(nil).map(\.name), ["Locked", "Safe", "Safe (1)"])
+    check("a document's own PIN stays", half.tree[same1.id]?.lock?.pin == "b" && half.tree[sub.id]?.folder == LibraryStore.safe)
+    // All of them.
+    try l.openUp(SafePin.allCases.map(\.folder), locks: true)
+    check("no PIN, no Safe", l.docs.allSatisfy { $0.lock == nil && !l.tree.isInSafe($0) } && out.names.intersection(l.docs.map(\.id)).isEmpty)
+    same("nothing lost", texts(l), before)
+    same("the binned one is in the bin", l.tree.bin(of: nil).map(\.id), [gone.id])
+    try l.restore([gone.id])
+    check("and comes out of it", !l.tree.isBinned(l.tree[gone.id]!))
+    same("after a new start", texts(LibraryStore(dir: at, shelter: out.shelter)), before)
+
+    // The PINs are gone without anybody's doing: what only a false one opened is in the Safe.
+    let lost = LibraryStore(dir: dir(), shelter: out.shelter)
+    for (i, safe) in SafePin.allCases.enumerated() { _ = try lost.add([NewDoc(try made("Same.txt", "\(i)"))], to: safe.folder) }
+    try lost.joinSafes()
+    same("all in one", Set(lost.tree.children(LibraryStore.safe).map(\.name)), ["Same", "Same (1)", "Same (2)"])
+    same("with their texts", texts(lost), ["0", "1", "2"])
+}
+
 // Documents made from private ones stay where they are private.
 do {
     let l = LibraryStore(dir: dir())

@@ -447,7 +447,7 @@ enum ConvertLayout {
     static func text(_ words: [ConvertWord]) -> String { runs(words).words }
 
     /// A soft hyphen at the end of a line is seen as a hyphen.
-    private static func hyphened(_ s: String) -> String { s.last == "\u{AD}" ? s.dropLast() + "-" : s }
+    static func hyphened(_ s: String) -> String { s.last == "\u{AD}" ? s.dropLast() + "-" : s }
 
     private static func joined(_ runs: [MarkRun]) -> [MarkRun] {
         var out: [MarkRun] = []
@@ -519,6 +519,9 @@ enum ConvertLayout {
         let w = way(u)
         return w == .right || w == .arabic
     }
+
+    /// Whether any of it is Arabic, Hebrew or the like.
+    static func hasRtl(_ s: String) -> Bool { s.unicodeScalars.contains(where: isRtlLetter) }
 
     /// Mostly Arabic, Hebrew and the like.
     static func isRtl(_ s: String) -> Bool {

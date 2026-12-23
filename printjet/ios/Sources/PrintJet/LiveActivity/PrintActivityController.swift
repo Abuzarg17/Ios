@@ -75,6 +75,14 @@ enum PrintActivityController {
         enqueue { for old in all { await old.end(nil, dismissalPolicy: .immediate) } }
     }
 
+    /// Removes those whose title is [private]; it can't be changed while one shows. A side 2 that waits is still offered in PrintJet.
+    static func end(where private: (String) -> Bool) {
+        let some = Activity<PrintActivityAttributes>.activities.filter { `private`($0.attributes.title) }
+        guard !some.isEmpty else { return }
+        if let activity, some.contains(where: { $0.id == activity.id }) { self.activity = nil }
+        enqueue { for old in some { await old.end(nil, dismissalPolicy: .immediate) } }
+    }
+
     /// The job was abandoned: removes the activity at once.
     static func endNow() {
         guard let activity else { return }

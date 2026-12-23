@@ -16,3 +16,6 @@ final class BackgroundTime {
         id = .invalid
     }
 }
+
+/// Waits for [seconds] in which PrintJet really runs, for a time limit: a clock goes on while iOS has stopped the app.
+func waitAwake(_ seconds: Int) async throws { for _ in 0..<seconds { try await Task.sleep(for: .seconds(1)) } }
