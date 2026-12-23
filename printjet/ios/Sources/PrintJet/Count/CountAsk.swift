@@ -236,7 +236,8 @@ struct CountSearch: Sendable {
             if let problem = await state.problem { throw problem }
             reply = try await ask(piece.seen, last)
         } catch {
-            await state.leave(error)
+            // One that was only stopped doesn't know why.
+            await state.leave(Task.isCancelled ? nil : error)
             throw error
         }
         await state.leave()
@@ -257,7 +258,10 @@ struct CountSearch: Sendable {
                 return [CountFound(boxes: boxes.filter { !piece.cuts($0, photo: photo, near: near) && piece.owns($0) }, margin: piece.margin, near: CountAsk.sameAtSeam * pixel)]
             }
         }
-        if last { throw Self.tooMany }
+        if last {
+            await state.failed(Self.tooMany)
+            throw Self.tooMany
+        }
         var before = 1
         while true {
             let parts = CountAsk.pieces(piece.own, photo: photo, least: await state.least)
@@ -293,8 +297,11 @@ private actor CountProgress {
         if free > 0 { free -= 1 } else { await withCheckedContinuation { waiting.append($0) } }
     }
 
+    /// Before the others are stopped, so that they don't give another reason.
+    func failed(_ problem: Error?) { self.problem = self.problem ?? problem }
+
     func leave(_ problem: Error? = nil) {
-        self.problem = self.problem ?? problem
+        failed(problem)
         if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() }
     }
 

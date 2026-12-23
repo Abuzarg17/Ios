@@ -4,11 +4,15 @@ import SwiftUI
 
 /**
  `-PJScreen tool-checks`: what only an iPhone can run of the tools, tried on made-up documents. The
- rest is checked by Tests/run-*.sh. What failed stands first.
+ rest is checked by Tests/run-*.sh. What failed stands first. `tool-checks-rest` goes on where that was
+ closed: on a slow computer the picture is taken before the last ones are done.
  */
 struct ToolChecksScreen: View {
+    private let goesOn: Bool
     @State private var lines: [ToolChecks.Line] = []
     @State private var done = false
+
+    init(goesOn: Bool = false) { self.goesOn = goesOn }
 
     var body: some View {
         let failed = lines.filter { $0.problem != nil }
@@ -25,7 +29,7 @@ struct ToolChecksScreen: View {
             .padding(16)
         }
         .task {
-            await ToolChecks.run { lines.append($0) }
+            await ToolChecks.run(goesOn) { lines.append($0) }
             done = true
         }
     }
@@ -49,11 +53,22 @@ enum ToolChecks {
 
     private static func need(_ right: Bool, _ otherwise: @autoclosure () -> String) throws { if !right { throw Wrong(what: otherwise()) } }
 
-    static func run(_ tell: (Line) -> Void) async {
+    /// The names of those that have passed, for the next start.
+    private static let passed = "toolChecksPassed"
+
+    static func run(_ goesOn: Bool, _ tell: (Line) -> Void) async {
+        let known = UserDefaults.standard
+        if !goesOn { known.removeObject(forKey: passed) }
         for (name, check) in checks + SignatureChecks.all + SpeakTrials.all + RemindTrials.all {
+            let before = known.stringArray(forKey: passed) ?? []
+            if before.contains(name) {
+                tell(Line(name: name))
+                continue
+            }
             var problem: String?
             note = nil
             do { try await check() } catch let wrong as Wrong { problem = wrong.what } catch { problem = "\(error)" }
+            if problem == nil { known.set(before + [name], forKey: passed) }
             tell(Line(name: name, problem: problem, note: note))
             await Task.yield()
         }

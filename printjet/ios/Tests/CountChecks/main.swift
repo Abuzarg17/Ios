@@ -73,6 +73,9 @@ final class Seer: @unchecked Sendable {
     let things: [CGRect], off: Double, broken: Int?, manyAlways: Bool
     private let lock = NSLock()
     private(set) var asked = 0, now = 0, most = 0, parts: [String] = []
+    /// Of the first quarter's pieces one fails, one is stopped at once, and the others take a while to stop.
+    var stopsSlowly = false
+    private var quarter = 0
 
     init(_ things: [CGRect], off: Double = 0, broken: Int? = nil, manyAlways: Bool = false) { (self.things, self.off, self.broken, self.manyAlways) = (things, off, broken, manyAlways) }
 
@@ -82,6 +85,14 @@ final class Seer: @unchecked Sendable {
         var n = 0
         change { asked += 1; now += 1; most = max(most, now); n = asked }
         defer { change { now -= 1 } }
+        if stopsSlowly, seen.width < 3999 {
+            let first = seen.midX < 2000 && seen.midY < 1500
+            if !last { try await Task.sleep(nanoseconds: first ? 2_000_000 : 40_000_000) } else if first {
+                var k = 0
+                change { quarter += 1; k = quarter }
+                if k > 2 { await withCheckedContinuation { go in DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { go.resume() } } } else { try await Task.sleep(nanoseconds: k == 1 ? 150_000_000 : 5_000_000_000) }
+            } else { try await Task.sleep(nanoseconds: 5_000_000_000) }
+        }
         // While the ninth fails, the three before it are still being answered, and all others wait for their turn.
         try await Task.sleep(nanoseconds: broken == 9 && 6...8 ~= n ? 300_000_000 : 2_000_000)
         if n == broken { throw LibraryError("No connection.") }
@@ -138,6 +149,10 @@ part("rest") {
 
         let busy = Seer(grid(14, 11, 150, 150), manyAlways: true)
         do { _ = try await busy.count(photo); later("too many everywhere", false) } catch { later("too many everywhere: \(error)", (error as? LibraryError)?.errorDescription == CountSearch.tooMany.errorDescription) }
+        // A piece that was only stopped doesn't say why.
+        let slowly = Seer(grid(14, 11, 150, 150), manyAlways: true)
+        slowly.stopsSlowly = true
+        do { _ = try await slowly.count(photo); later("too many, and the others stop slowly", false) } catch { later("too many, and the others stop slowly: \(error)", (error as? LibraryError)?.errorDescription == CountSearch.tooMany.errorDescription) }
         let broken = Seer(grid(36, 25, 80, 80), broken: 7)
         do { _ = try await broken.count(photo); later("a piece that fails", false) } catch { later("a piece that fails: \(error)", (error as? LibraryError)?.errorDescription == "No connection.") }
         later("and the others are stopped: \(broken.asked) of 21", broken.asked < 21)
