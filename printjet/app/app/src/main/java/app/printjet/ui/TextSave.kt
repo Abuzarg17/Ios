@@ -110,9 +110,11 @@ fun ConvertedScreen(model: TextModel, converted: Converted, host: ToolHost, busy
     var saved by rememberSaveable { mutableStateOf(false) }
     val output = rememberOutput(
         host, model::say, { listOf(model.fileName(TextFormat.PAGES)) }, work.files, AutoFolder.CONVERTED, side = { model.side },
-        place = work.from.takeIf { model.doc() != null }, secret = work.typed, onSaved = { saved = true }
+        place = work.from, version = work.version, secret = work.typed, onSaved = { saved = true }
     ) { model.makeConverted() }
     val doing = busy ?: if (output.working) "Saving" else null
+    val lost = listOfNotNull(if (work.typed) NO_PASSWORD else null, model.lost(converted = true)).joinToString(" ").ifEmpty { null }
+    var replacing by remember { mutableStateOf(false) }
     fun back() { if (doing != null) model.stop() else if (saved) model.dropConverted() else leaving = true }
     BackHandler { back() }
 
@@ -136,7 +138,7 @@ fun ConvertedScreen(model: TextModel, converted: Converted, host: ToolHost, busy
         }
         if (work.pages > 1) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { PageSwitch(page, work.pages) { page = it } }
         ToolFooter(doing?.let { "$it…" } ?: "Typed text", if (work.typed) NO_PASSWORD else "The handwriting is replaced") {
-            SaveButton(output, doing == null, lost = if (work.typed) NO_PASSWORD else null)
+            SaveButton(output, doing == null, lost = lost)
         }
     }
 
@@ -146,13 +148,14 @@ fun ConvertedScreen(model: TextModel, converted: Converted, host: ToolHost, busy
         text = {
             Column {
                 Text("They are lost otherwise. The text itself stays." + if (work.typed) " $NO_PASSWORD" else "")
-                output.replaces?.let { TextButton(onClick = { leaving = false; output.replace() }) { Text("Replace “${it.name}”") } }
+                output.replaces?.let { TextButton(onClick = { leaving = false; if (lost != null && !output.isStale) replacing = true else output.replace() }) { Text("Replace “${it.name}”") } }
                 TextButton(onClick = { leaving = false; output.keep() }) { Text("Save as a new file") }
                 TextButton(onClick = { leaving = false; model.dropConverted() }) { Text("Discard") }
             }
         },
         confirmButton = { TextButton(onClick = { leaving = false }) { Text("Cancel") } }
     )
+    if (replacing && lost != null) Question("Replace the document?", lost, "Replace", { replacing = false }) { replacing = false; output.replace() }
 }
 
 /** "2 of 5" between two arrows. */

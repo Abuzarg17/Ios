@@ -604,7 +604,7 @@ class DocModel(app: Application) : AndroidViewModel(app) {
             try {
                 check(there && now(doc).changed == stamp) { "This document has been changed since, so the pages can't be brought back." }
                 val side = File(old, "side").takeIf { it.isDirectory }
-                checkNotNull(library.replace(doc.id, File(old, "old.pdf"), side)) { "This document is gone." }
+                checkNotNull(library.replace(doc.id, File(old, "old.pdf"), side, null, version = stamp)) { "This document is gone." }
                 showAgain(doc)
             } finally {
                 withContext(NonCancellable + Dispatchers.IO) { clearFolder(old) }
@@ -620,7 +620,7 @@ class DocModel(app: Application) : AndroidViewModel(app) {
         val found = PageFile.read(from)
         check(found.parts.size == s.total) { "This document has been changed meanwhile. Try again." }
         PageFile.write(getApplication(), PagesEdit(from, left.map { EditPage(it.toLong(), found.parts[it], back = found.backs[it]) }, found.numbering, found.footer, found.mark), out)
-        checkNotNull(library.replace(s.doc.id, out, beside(s, left), left)) { "This document is gone." }
+        checkNotNull(library.replace(s.doc.id, out, beside(s, left), left, emptySet(), s.doc.changed)) { "This document is gone." }
     }
 
     /**
@@ -645,7 +645,7 @@ class DocModel(app: Application) : AndroidViewModel(app) {
                     // Receipts on the pages that come, behind the document's own.
                     val own = List(if (self) s.total else now.pages) { it }
                     val side = s.file("read").also { ReceiptData.follow(library.side(s.doc), it, own.map { null } + which) }
-                    checkNotNull(library.replace(now.id, whole, side, own)) { "“${to.doc.name}” is gone." }
+                    checkNotNull(library.replace(now.id, whole, side, own, emptySet(), now.changed)) { "“${to.doc.name}” is gone." }
                 }
             }
         }
@@ -668,15 +668,15 @@ class DocModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Into the bin, or for good if there is none. */
-    fun remove(doc: Doc, then: () -> Unit) = work("Deleting", doc) {
-        remove(doc)
+    fun remove(doc: Doc, then: () -> Unit) = work("Deleting", doc) { s ->
+        remove(s.doc)
         left(doc, then)
     }
 
     private suspend fun remove(doc: Doc) {
         // Without its file there is nothing that the bin could give back.
         val bin = FilePrefs.bin(getApplication()) && withContext(Dispatchers.IO) { library.fileOf(now(doc)).isFile }
-        if (bin) library.bin(listOf(doc.id)) else library.delete(listOf(doc.id))
+        check(library.removeUnchanged(listOf(doc), bin).isEmpty()) { "This document has been changed meanwhile. Try again." }
     }
 
     private companion object {

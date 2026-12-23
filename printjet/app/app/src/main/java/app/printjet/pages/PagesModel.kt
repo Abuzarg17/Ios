@@ -136,8 +136,20 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
     /** The document that was made of pictures because none was open. */
     private var fresh: Uri? = null
 
-    /** The document in My files that is open here, if it is one. */
-    fun own(): Doc? = library.docAt(files.value.firstOrNull()?.from)?.takeUnless(library.tree::isBinned)
+    /** The document in My files that is open here, if it is one, and still as it was opened: another tool may have changed it since. */
+    fun own(): Doc? = place()?.takeIf { it.changed == version }
+
+    /** The same, whatever has become of it: new documents go beside it. */
+    private fun place(): Doc? = library.docAt(files.value.firstOrNull()?.from)?.takeUnless(library.tree::isBinned)
+
+    /** Another tool has changed the document since it was opened here: nothing may be taken out of that one, nor may it go. */
+    private fun isNewer() = place() != null && own() == null
+
+    private fun newer() = "“${place()?.name}” was changed after you opened it here. Open it again first."
+
+    /** Which state of the document is open here (Doc.changed); moving pages out of it makes it another. */
+    val version: Long? get() = written ?: files.value.firstOrNull()?.version
+    private var written: Long? = null
 
     /** All documents that pages come from; what is made of them is as private as the most private one. */
     private fun sources() = library.sourcesOf(files.value.mapNotNull { it.from })
@@ -189,6 +201,7 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
         _unprotects.value = null
         scanWas = null
         rewritten = false
+        written = null
         frames.value = emptyMap()
         viewModelScope.launch { pictures.forget() }
     }
@@ -537,8 +550,8 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
 
     /** The documents of My files that pages of [edit] come from, each with which of its pages they are. */
     private fun origins(edit: PagesEdit): List<Pair<Doc, List<Int?>>> = files.value.mapIndexedNotNull { i, f ->
-        // One that has lost pages since they were added has them at other places now.
-        library.docAt(f.from)?.takeIf { i == 0 || it.pages == 0 || it.pages >= f.pages }
+        // One that got a new file since it was opened may have its pages at other places now.
+        library.docAt(f.from)?.takeIf { it.changed == if (i == 0) version else f.version }
             ?.let { it to if (i == 0) order(edit) else edit.pages.map { p -> p.part.index.takeIf { p.part.file == f.file } } }
     }
 
@@ -590,6 +603,7 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
      */
     fun send(ids: Set<Long>, to: PageTarget, move: Boolean, sure: Boolean = false, left: () -> Unit) {
         val own = own()
+        if (move && isNewer()) return say(newer())
         if (to is PageTarget.Document && to.doc.id == own?.id) {
             if (move) return say("The pages are in this document already.")
             _edit.value?.pages?.filter { it.id in ids }?.let { p -> added(p.map { it.copy(id = ++lastId) }) }
@@ -615,12 +629,14 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
             when (to) {
                 is PageTarget.Folder -> {
                     part(edit, ids, out)
-                    follow(sent, library.add(out, folder = to.id) { d -> d.copy(lock = own?.lock ?: sources().firstNotNullOfOrNull { it.lock }) })
+                    follow(sent, library.add(out, folder = to.id) { d -> d.copy(lock = place()?.lock ?: sources().firstNotNullOfOrNull { it.lock }) })
                 }
                 is PageTarget.Document -> {
+                    // As it is now, not as it was in the list.
+                    val target = checkNotNull(library.tree[to.doc.id]) { "“${to.doc.name}” is gone." }
                     val copy = newFile()
                     try {
-                        PdfTools.unlock(library.fileOf(to.doc), copy)
+                        PdfTools.unlock(library.fileOf(target), copy)
                     } catch (_: LockedPdfException) {
                         error("“${to.doc.name}” has a password. Pages can't be added to it.")
                     }
@@ -628,7 +644,7 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
                     var id = 0L
                     val there = found.parts.mapIndexed { i, p -> EditPage(--id, p, back = found.backs[i]) }
                     PageFile.write(getApplication(), PagesEdit(copy, there + sent.pages, found.numbering, found.footer, found.mark, found.mixed), out)
-                    follow(sent, checkNotNull(library.replace(to.doc.id, out, null, there.indices.toList())) { "“${to.doc.name}” is gone." }, there.size)
+                    follow(sent, checkNotNull(library.replace(target.id, out, null, there.indices.toList(), emptySet(), target.changed)) { "“${to.doc.name}” is gone." }, there.size)
                     copy.delete()
                 }
             }
@@ -704,7 +720,7 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
             if (password != null) PdfTools.protect(plain, locked, password)
             val out = if (password != null) locked else plain
             if (doc.scanned && scanWas == null) scanWas = File(dir, "scan").also { File(library.side(doc), Library.SCAN).copyRecursively(it, overwrite = true) }
-            checkNotNull(library.replace(doc.id, out, sideFor(edit), order(edit))) { "This document is gone." }
+            written = checkNotNull(library.replace(doc.id, out, sideFor(edit), order(edit), edit.anew, doc.changed)) { "This document is gone." }.changed
             rewritten = true
         } finally {
             plain.delete()
@@ -712,10 +728,11 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
         }
     }
 
-    /** Into the bin, or away for good if there is none. */
-    private suspend fun remove(doc: Doc) = if (FilePrefs.bin(getApplication())) library.bin(listOf(doc.id)) else library.delete(listOf(doc.id))
+    /** Into the bin, or away for good if there is none; not if there is a newer version by now. */
+    private suspend fun remove(doc: Doc) = check(library.removeUnchanged(listOf(doc), FilePrefs.bin(getApplication())).isEmpty()) { newer() }
 
     fun deleteDocument(then: () -> Unit) {
+        if (isNewer()) return say(newer())
         val doc = own() ?: return
         work("Deleting") {
             remove(doc)
@@ -729,12 +746,13 @@ class PagesModel(app: Application) : PdfModel(app, "pages") {
      */
     fun split(groups: List<Set<Long>>, remove: Boolean, then: (Int) -> Unit) {
         val own = own()
+        if (remove && isNewer()) return say(newer())
         work("Splitting the document") {
             val edit = checkNotNull(_edit.value)
             val here = currentCoroutineContext()
             val out = groups.map { newFile() }
             if (groups.size == 1) part(edit, groups[0], out[0]) else PageFile.parts(getApplication(), edit, groups, out) { here.ensureActive() }
-            library.addAll(out.mapIndexed { i, f -> NewDoc(f, nameFor(groups[i]), take = true) }, own?.folder, sources())
+            library.addAll(out.mapIndexed { i, f -> NewDoc(f, nameFor(groups[i]), take = true) }, place()?.folder, sources())
                 .forEachIndexed { i, d -> follow(edit.only(groups[i]), d) }
             if (remove && own != null) after("${if (out.size == 1) "The new document is" else "The new documents are"} in My files, but “${own.name}” couldn't be deleted. The phone may be full.") { remove(own) }
             withContext(Dispatchers.Main) {

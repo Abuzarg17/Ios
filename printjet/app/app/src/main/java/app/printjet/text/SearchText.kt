@@ -3,6 +3,7 @@ package app.printjet.text
 import android.icu.lang.UCharacter
 import app.printjet.pdftools.DrawingState
 import app.printjet.pdftools.PdfStamp
+import app.printjet.pdftools.dropSignatures
 import app.printjet.scan.PdfWriter
 import com.tom_roush.pdfbox.contentstream.PDContentStream
 import com.tom_roush.pdfbox.contentstream.operator.Operator
@@ -34,12 +35,14 @@ object SearchText {
 
     /**
      * Copies [from] to [out] with the text of [pages], by page number from 0. Unseen text that a
-     * page had goes; text that can be seen stays as it is.
+     * page had goes; text that can be seen stays as it is. Changed, it can't carry a digital
+     * signature any more.
      */
     fun write(from: File, out: File, pages: Map<Int, TextPage>, step: () -> Unit = {}) {
         try {
             PDDocument.load(from, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 write(doc, pages, step)
+                doc.dropSignatures()
                 doc.save(out)
             }
         } catch (e: Throwable) {

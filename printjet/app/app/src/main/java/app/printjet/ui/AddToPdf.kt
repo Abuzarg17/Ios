@@ -46,6 +46,8 @@ internal fun AddPagesDialog(docs: List<Doc>, to: Doc, copy: Boolean, onAdd: () -
  * until then.
  */
 internal suspend fun FilesModel.addPages(docs: List<Doc>, to: Doc, move: Boolean) {
+    // As they were when their pages were taken.
+    val taken = mutableMapOf<String, Doc>()
     withContext(Dispatchers.IO) {
         PdfTools.init(getApplication())
         // What PrintJet was closed over goes too.
@@ -55,6 +57,7 @@ internal suspend fun FilesModel.addPages(docs: List<Doc>, to: Doc, move: Boolean
             fun read(doc: Doc, name: String): Pair<File, PageFile.Found> {
                 ensureActive()
                 val now = checkNotNull(library.tree[doc.id]) { "“${doc.name}” is gone." }
+                taken[now.id] = now
                 val file = File(dir, "$name.pdf")
                 try {
                     PdfTools.unlock(library.fileOf(now), file)
@@ -71,10 +74,10 @@ internal suspend fun FilesModel.addPages(docs: List<Doc>, to: Doc, move: Boolean
             PageFile.write(getApplication(), PagesEdit(base, pages, there.numbering, there.footer, there.mark), out)
             ensureActive()
             val lock = docs.firstNotNullOfOrNull { library.tree[it.id]?.lock }
-            val new = checkNotNull(library.replace(to.id, out, null, there.parts.indices.toList()) { it.copy(lock = it.lock ?: lock) }) { "“${to.name}” is gone." }
+            val new = checkNotNull(library.replace(to.id, out, null, there.parts.indices.toList(), emptySet(), taken.getValue(to.id).changed) { it.copy(lock = it.lock ?: lock) }) { "“${to.name}” is gone." }
             var at = there.parts.size
             for ((doc, found) in docs.zip(more)) {
-                ReceiptData.follow(library, doc, new, List(at) { null } + found.parts.indices)
+                ReceiptData.follow(library, taken.getValue(doc.id), new, List(at) { null } + found.parts.indices)
                 at += found.parts.size
             }
         } finally {

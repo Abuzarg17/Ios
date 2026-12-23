@@ -200,7 +200,7 @@ object ManualDuplex {
         context.getSystemService(NotificationManager::class.java)?.cancel(JobNotifications.ID_RESULT)
         val message = "Printed the first side only."
         PrintStore(context).addHistory(
-            HistoryEntry(p.title, p.sheets, p.printerName, System.currentTimeMillis(), ok = true, message = message)
+            HistoryEntry(p.title, p.sheets, p.printerName, System.currentTimeMillis(), ok = true, message = message, from = p.from)
         )
         PrintJobs.finishTurnOver(p.jobId, PrintResult.Success(message))
         // Demo jobs send nothing, so the widgets never show them.
@@ -225,7 +225,7 @@ object ManualDuplex {
             )
             message = report.message(StopPart.TURN_OVER, p.sheets)
             PrintStore(context).addHistory(
-                HistoryEntry(p.title, p.sheets, p.printerName, System.currentTimeMillis(), ok = false, message = message)
+                HistoryEntry(p.title, p.sheets, p.printerName, System.currentTimeMillis(), ok = false, message = message, from = p.from)
             )
             // Demo jobs send nothing, so the widgets never show them.
             if (!p.demo) PrinterWidgets.onJob(context, JobState(jobId, p.title, p.printerName, JobStage.Done(PrintResult.Cancelled(message)), from = p.from))

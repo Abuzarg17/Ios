@@ -138,7 +138,7 @@ class MarkupModel(app: Application) : PdfModel(app, "markup") {
     }
 
     override fun forgot() {
-        marks = Marks(); saved = marks
+        marks = Marks(); saved = marks; had = emptySet()
         past = emptyList(); next = emptyList(); before = null
         page = 0; sizes = emptyList()
         rest()
@@ -160,7 +160,7 @@ class MarkupModel(app: Application) : PdfModel(app, "markup") {
     /** A document from My files comes back with its objects, on the PDF without them. */
     override suspend fun loaded(file: PdfFile): PdfFile {
         val kept = withContext(Dispatchers.IO) {
-            library.docAt(file.from)?.let(library::side)?.takeIf(::isKept)?.let { File(it, KEPT) }?.let { side ->
+            library.docAt(file.from)?.takeIf { it.changed == file.version }?.let(library::side)?.takeIf(::isKept)?.let { File(it, KEPT) }?.let { side ->
                 runCatching { restored(side, file) }.onFailure { Log.w("PrintJet", "objects not read", it) }.getOrNull()
             }
         }
@@ -172,6 +172,7 @@ class MarkupModel(app: Application) : PdfModel(app, "markup") {
                 .mapIndexed { n, size -> size ?: runCatching { PdfStamp.sizeOf(now.file, n).let { (w, h) -> Size(w, h) } }.getOrDefault(A4) }
         }
         kept?.let { marks = Marks(it.second); saved = marks }
+        had = marks.items.map { it.page }.toSet()
         page = PageInView.take(file.from).coerceIn(0, maxOf(0, now.pages - 1))
         when (starting) {
             Shortcut.ADD_TEXT -> choose(MarkTool.TEXT)
@@ -799,6 +800,12 @@ class MarkupModel(app: Application) : PdfModel(app, "markup") {
 
     /** Which of the document's pages each of the new ones is: the data of a receipt on a page where something was covered would still say it. Null: they are all the same. */
     fun kept(): List<Int?>? = files.value.singleOrNull()?.let { file -> written.covered.takeIf { it.isNotEmpty() }?.let { gone -> List(file.pages) { n -> n.takeIf { it !in gone } } } }
+
+    /** The pages with something on them when the document was opened. */
+    private var had: Set<Int> = emptySet()
+
+    /** The pages of what was written last that say something else than the document's: there is something on them, or there was. */
+    fun anew(): Set<Int> = had + written.items.map { it.page } + written.gone.filterValues { it.isNotEmpty() }.keys
 
     /** What goes when the document is replaced, besides what can be seen; null if nothing does. */
     fun lost(scanned: Boolean): String? = files.value.singleOrNull()?.let { file ->

@@ -13,10 +13,12 @@ import app.printjet.JobNotifications
 import app.printjet.JobOptions
 import app.printjet.JobStage
 import app.printjet.JobState
+import app.printjet.HistoryEntry
 import app.printjet.ManualDuplex
 import app.printjet.PendingBacks
 import app.printjet.PrintDocument
 import app.printjet.PrintResult
+import app.printjet.PrintStore
 import app.printjet.files.ItemLock
 import app.printjet.files.Library
 import app.printjet.widget.PrinterWidgets
@@ -144,6 +146,21 @@ class PrivateNamesTest {
         assertEquals("locked since it was opened", "Locked document", name("Contract German") { from = listOf(contract) })
         assertEquals("nothing known but the name", "Locked document", name("Contract, page 3") {})
         assertEquals("Contract", name("Contract") { from = listOf(add("Bill")) })
+    }
+
+    @Test
+    fun activityLosesTheNameTooAlsoOneTheDocumentHadBefore() {
+        val (contract, bill) = add("Contract") to add("Bill")
+        val store = PrintStore(app)
+        store.clearHistory()
+        fun entry(title: String, vararg from: String) = store.addHistory(HistoryEntry(title, 1, "Office", 1, true, "", from.toList()))
+        // From an older PrintJet; of a document that got another name since; of others.
+        entry("Will"); entry("Contract", contract.id); entry("Bill", bill.id); entry("Will", bill.id)
+        runBlocking { library.update(contract.id) { it.copy(name = "Will") } }
+        assertEquals(contract.id, HistoryEntry.fromJson(store.history()[2].toJson()).from.single())
+        lock(contract.id)
+        until { store.history().map { it.title } == listOf("Will", "Bill", "Locked document", "Locked document") }
+        store.clearHistory()
     }
 
     @Test

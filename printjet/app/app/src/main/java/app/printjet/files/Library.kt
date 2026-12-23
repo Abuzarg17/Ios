@@ -2,8 +2,12 @@ package app.printjet.files
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
+import app.printjet.ai.DocDates
+import app.printjet.lock.Locks
 import app.printjet.pdftools.PdfPictures
 import app.printjet.receipt.ReceiptData
+import app.printjet.text.DocText
 import app.printjet.remind.Reminders
 import java.io.File
 import java.util.UUID
@@ -41,6 +45,13 @@ class Library internal constructor(internal val dir: File, private val changed: 
     private val lock = Mutex()
     private val index = File(dir, "index.json")
 
+    /** The same once more: a damaged list has the PINs of all documents in it, and which are in the Safe. */
+    private val second = File(dir, "index.second.json")
+
+    /** How many documents no list knows any more; they are in the Safe now, as nobody can tell which were private. */
+    internal var strays = 0
+        private set
+
     /** The ids of the folders made by [folderFor]; they stay known after the user deletes them. */
     private val autos = mutableMapOf<String, String>()
     private val _docs = MutableStateFlow(load())
@@ -57,7 +68,7 @@ class Library internal constructor(internal val dir: File, private val changed: 
      * What PrintJet keeps beside a document's file: a scan's pages ([SCAN]), the text read
      * (text/DocText.kt), a receipt's data. Copied with the document; it goes when something else
      * replaces the file, as it wouldn't fit any more. Only the data of receipts stays with its
-     * pages ([replace]). It may not exist yet.
+     * pages, and what was read of those that still say the same ([replace]). It may not exist yet.
      */
     fun side(doc: Doc): File = File(File(dir, doc.id), SIDE)
 
@@ -188,15 +199,22 @@ class Library internal constructor(internal val dir: File, private val changed: 
      * but for what [set] changes. [side] becomes its side folder; without it the old one goes.
      * Null if the document is gone.
      */
-    suspend fun replace(id: String, file: File, side: File? = null, set: (Doc) -> Doc = { it }): Doc? = replace(id, file, side, null, set)
+    suspend fun replace(id: String, file: File, side: File? = null, set: (Doc) -> Doc = { it }): Doc? = replace(id, file, side, null, set = set)
 
     /**
      * The same after pages came, went or moved: [pages] says for each of the new ones which of the
      * old ones it is, null for one from elsewhere. The data of receipts goes with them. If it isn't
      * said they are taken for the same, as long as there are as many.
+     *
+     * [anew]: those of the new pages that say something else now, or stand another way. The text already
+     * read of the others stays, and dates found in it as long as every page is there. Null: nothing of that does.
+     *
+     * [version]: the state of the document that [file] was made of (Doc.changed). If there is a newer one by now
+     * nothing happens, and a sentence for the user is thrown. Null: it isn't asked.
      */
-    suspend fun replace(id: String, file: File, side: File?, pages: List<Int?>?, set: (Doc) -> Doc = { it }): Doc? = change { docs ->
+    suspend fun replace(id: String, file: File, side: File?, pages: List<Int?>?, anew: Set<Int>? = null, version: Long? = null, set: (Doc) -> Doc = { it }): Doc? = change { docs ->
         val old = docs.firstOrNull { it.id == id && !it.isFolder } ?: return@change docs to null
+        check(version == null || version == old.changed) { CHANGED }
         check(file.extension.equals(old.extension, ignoreCase = true)) { "This is another type of file." }
         val part = part(id)
         val count = pagesIn(file)
@@ -205,9 +223,15 @@ class Library internal constructor(internal val dir: File, private val changed: 
         keep(part) {
             file.copyTo(File(part, "file"))
             side?.takeIf { it.isDirectory }?.copyRecursively(File(part, SIDE))
-            if (pages != null || ReceiptData.isSame(old.pages, count)) ReceiptData.follow(side(old), File(part, SIDE), pages)
+            if (pages != null || ReceiptData.isSame(old.pages, count)) {
+                ReceiptData.follow(side(old), File(part, SIDE), pages)
+                if (anew != null) {
+                    DocText.follow(side(old), File(part, SIDE), count, pages, anew)
+                    if (pages == null || pages.containsAll((0 until old.pages).toList())) DocDates.follow(side(old), File(part, SIDE))
+                }
+            }
         }
-        val new = set(old.copy(size = file.length(), pages = count, changed = System.currentTimeMillis(), scanned = side.hasScan()))
+        val new = set(old.copy(size = file.length(), pages = count, changed = maxOf(System.currentTimeMillis(), old.changed + 1), scanned = side.hasScan()))
         check(File(part, "file").renameTo(fileOf(old))) { "The file couldn't be replaced." }
         side(old).deleteRecursively()
         File(part, SIDE).renameTo(side(old))
@@ -302,9 +326,21 @@ class Library internal constructor(internal val dir: File, private val changed: 
     }
 
     /** Into the bin: they can be brought back until they are deleted. */
-    suspend fun bin(ids: Collection<String>) = change { docs ->
+    suspend fun bin(ids: Collection<String>) = change { docs -> binned(docs, ids) to Unit }
+
+    private fun binned(docs: List<Doc>, ids: Collection<String>): List<Doc> {
         val now = System.currentTimeMillis()
-        docs.map { if (it.id in ids) it.copy(binned = now) else it } to Unit
+        return docs.map { if (it.id in ids) it.copy(binned = now) else it }
+    }
+
+    /**
+     * Documents whose pages are somewhere else now go: into the bin, or away for good without one. Only those that are
+     * still as they were ([Doc.changed]); of a newer version nobody has the pages. Returns the ones that stay for this.
+     */
+    suspend fun removeUnchanged(all: Collection<Doc>, toBin: Boolean): List<Doc> = change { docs ->
+        val (stay, go) = all.mapNotNull { d -> docs.firstOrNull { it.id == d.id }?.let { it to (it.changed != d.changed) } }.partition { it.second }
+        val ids = go.map { it.first.id }
+        (if (toBin) binned(docs, ids) else deleted(docs, ids)) to stay.map { it.first }
     }
 
     /**
@@ -326,11 +362,13 @@ class Library internal constructor(internal val dir: File, private val changed: 
     }
 
     /** Deletes documents, and folders with all they hold, for good. */
-    suspend fun delete(ids: Collection<String>) = change { docs ->
+    suspend fun delete(ids: Collection<String>) = change { docs -> deleted(docs, ids) to Unit }
+
+    private fun deleted(docs: List<Doc>, ids: Collection<String>): List<Doc> {
         val gone = ids.toMutableSet()
         while (gone.addAll(docs.filter { it.folder in gone }.map { it.id })) { /* the folders within */ }
         gone.forEach { File(dir, it).deleteRecursively() }
-        docs.filterNot { it.id in gone } to Unit
+        return docs.filterNot { it.id in gone }
     }
 
     /**
@@ -342,10 +380,15 @@ class Library internal constructor(internal val dir: File, private val changed: 
             dir.mkdirs()
             val before = _docs.value
             val steps = Steps()
+            var saved = false
             val (docs, result) = try {
-                steps.by(before).also { (docs, _) -> if (docs != before) save(docs) }
+                steps.by(before).also { (docs, _) ->
+                    if (docs != before) { save(docs); saved = true }
+                    steps.finish()
+                }
             } catch (e: Throwable) {
                 steps.takeBack()
+                if (saved) runCatching { save(before) }
                 throw e
             }
             _docs.value = docs
@@ -357,6 +400,8 @@ class Library internal constructor(internal val dir: File, private val changed: 
     /** What one change does to files, and the way back: the last step first. */
     private inner class Steps {
         private val back = ArrayDeque<() -> Unit>()
+
+        private val made = mutableListOf<Doc>()
 
         fun orElse(by: () -> Unit) = back.addFirst(by)
 
@@ -375,7 +420,14 @@ class Library internal constructor(internal val dir: File, private val changed: 
             keep(part(doc.id), write)
         }
 
-        fun ready(doc: Doc) = check(part(doc.id).renameTo(File(dir, doc.id))) { "The file couldn't be kept." }
+        /** All of it is written. */
+        fun ready(doc: Doc) { made += doc }
+
+        /**
+         * Once the list is saved: should Android close PrintJet now, each new document has its folder
+         * and its PIN, and [load] does the rest. One that no list knows would turn up in the open.
+         */
+        fun finish() = made.forEach { check(part(it.id).renameTo(File(dir, it.id))) { "The file couldn't be kept." } }
     }
 
     /** A document's folder while it is written. */
@@ -412,34 +464,80 @@ class Library internal constructor(internal val dir: File, private val changed: 
 
     private fun nextPlace(folder: String?, docs: List<Doc>): Int = (docs.filter { it.folder == folder }.maxOfOrNull { it.place } ?: -1) + 1
 
-    /** The index, without files that are gone, and with files that it doesn't know (it was damaged, or never written). */
+    private class Saved(val docs: List<Doc>, val autos: Map<String, String>)
+
+    /** Null if there is none, or it is damaged. */
+    private fun read(list: File): Saved? = runCatching {
+        val saved = JSONObject(list.readText())
+        val a = saved.getJSONArray("docs")
+        Saved((0 until a.length()).map { Doc.of(a.getJSONObject(it)) }, saved.optJSONObject("autos")?.let { o -> o.keys().asSequence().associateWith(o::getString) }.orEmpty())
+    }.getOrNull()
+
+    /** The file in a document's folder, whatever it is called now. */
+    private fun only(folder: File): File? = folder.listFiles()?.singleOrNull { it.isFile }
+
+    /**
+     * The list, without files that are gone, and with documents that it doesn't know: both lists
+     * were damaged, or an older PrintJet was closed before it wrote one. Whether those were private
+     * nobody can tell, so they go to the Safe unless nothing else here is private.
+     */
     private fun load(): List<Doc> {
-        // PrintJet was closed while these were written.
-        dir.listFiles { f -> f.isDirectory && f.extension == "part" }?.forEach { it.deleteRecursively() }
-        val known = runCatching {
-            val saved = JSONObject(index.readText())
-            saved.optJSONObject("autos")?.let { o -> o.keys().forEach { autos[it] = o.getString(it) } }
-            val a = saved.getJSONArray("docs")
-            (0 until a.length()).map { Doc.of(a.getJSONObject(it)) }
-        }.getOrDefault(emptyList()).filter { it.isFolder || fileOf(it).isFile }
+        val saved = read(index) ?: read(second)
+        val listed = saved?.docs.orEmpty().map { it.id }.toSet()
+        // PrintJet was closed while these were written; one that is in the list was complete.
+        dir.listFiles { f -> f.isDirectory && f.extension == "part" }?.forEach { part ->
+            val home = File(dir, part.nameWithoutExtension)
+            if (home.name !in listed || home.exists() || !part.renameTo(home)) part.deleteRecursively()
+        }
+        autos += saved?.autos.orEmpty()
+        val known = saved?.docs.orEmpty().mapNotNull { doc ->
+            if (doc.isFolder || fileOf(doc).isFile) doc
+            // Closed after the file got another name, but before the list did: it keeps its PIN and its folder.
+            else only(File(dir, doc.id))?.let { doc.copy(name = it.nameWithoutExtension, extension = it.extension) }
+        }
         val ids = known.map { it.id }.toSet()
+        val hides = saved == null || DocTree(known).let { tree -> known.any(tree::isPrivate) }
         val found = dir.listFiles { f -> f.isDirectory && f.name !in ids }.orEmpty().sortedBy { it.lastModified() }.mapNotNull { folder ->
-            folder.listFiles()?.singleOrNull { it.isFile }?.let { f ->
-                Doc(folder.name, f.nameWithoutExtension, f.extension, f.length(), pagesIn(f), f.lastModified(), scanned = File(folder, SIDE).hasScan())
+            only(folder)?.let { f ->
+                Doc(
+                    folder.name, f.nameWithoutExtension, f.extension, f.length(), pagesIn(f), f.lastModified(),
+                    folder = if (hides) SAFE else null, scanned = File(folder, SIDE).hasScan()
+                )
             }
         }
-        return (known + found).map { if (it.folder == null || isSafe(it.folder) || it.folder in ids) it else it.copy(folder = null) }
+        val docs = (known + found).map { if (it.folder == null || isSafe(it.folder) || it.folder in ids) it else it.copy(folder = null) }
+        if (hides && found.isNotEmpty()) {
+            strays = found.size
+            // A damaged list is kept: there may be something left to read in it.
+            if (saved == null) index.renameTo(File(dir, "index.damaged.json"))
+            runCatching { save(docs) }.onFailure { Log.w("PrintJet", "list of files not saved", it) }
+        }
+        return docs
     }
 
+    /** It has been told ([strays]). */
+    internal fun toldOfStrays() { strays = 0 }
+
     private fun save(docs: List<Doc>) {
-        val part = File(dir, "index.json.part")
         val text = JSONObject().put("docs", JSONArray(docs.map { it.toJson() })).put("autos", JSONObject(autos.toMap())).toString()
-        check(runCatching { part.writeText(text) }.isSuccess && part.renameTo(index)) { "The list of files couldn't be saved. The phone may be full." }
+        check(write(text, index)) { "The list of files couldn't be saved. The phone may be full." }
+        // Rather none than an old one, which shows what has become private since.
+        if (!write(text, second)) second.delete()
     }
+
+    /** All of it or nothing, also if the phone goes off meanwhile. */
+    private fun write(text: String, list: File): Boolean = runCatching {
+        val part = File(dir, "${list.name}.part")
+        part.outputStream().use { it.write(text.toByteArray()); it.fd.sync() }
+        part.renameTo(list)
+    }.getOrDefault(false)
 
     companion object {
         /** A document's [side] folder. */
         private const val SIDE = "side"
+
+        /** Another tool has put a newer version there since. */
+        const val CHANGED = "This document was changed or is gone. Save it as a new one."
 
         /** In the side folder: the pages of a scan, as a PageStore. */
         const val SCAN = "scan"
@@ -484,6 +582,7 @@ class Library internal constructor(internal val dir: File, private val changed: 
             return one?.takeIf { it.dir == dir } ?: synchronized(this) {
                 one?.takeIf { it.dir == dir } ?: Library(dir) { before, after -> Reminders.changed(app, before, after) }.also {
                     one = it
+                    if (it.strays > 0) Locks.of(app).seal()
                     // Android forgets alarms when PrintJet is stopped in the phone's settings.
                     Reminders.changed(app, emptyList(), it.docs.value)
                 }

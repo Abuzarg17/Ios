@@ -27,6 +27,7 @@ import com.tom_roush.pdfbox.pdmodel.common.PDStream
 import com.tom_roush.pdfbox.pdmodel.common.filespecification.PDComplexFileSpecification
 import com.tom_roush.pdfbox.pdmodel.common.filespecification.PDEmbeddedFile
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
 import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotation
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationFileAttachment
@@ -168,6 +169,32 @@ class LeftoversTest {
             assertEquals("the link still leads there", 0, ((link.action as PDActionGoTo).destination as PDPageDestination).retrievePageNumber())
         }
         assertEquals("Second page", text(out).trim())
+    }
+
+    @Test
+    fun drawingsOfACoveredPageLeaveTheListsInsideOtherDrawings() {
+        val from = pdf(2) { d ->
+            fun drawing(says: String, lists: Map<String, PDFormXObject> = emptyMap(), then: String = "") = PDFormXObject(d).also { f ->
+                f.bBox = PDRectangle(400f, 500f)
+                f.resources = PDResources().also { r -> lists.forEach { (n, x) -> r.put(name(n), x) } }
+                PDPageContentStream(d, f, f.stream.createOutputStream()).use {
+                    it.beginText(); it.setFont(PDType1Font.HELVETICA, 14f); it.newLineAtOffset(50f, if (says == "Logo") 300f else 400f); it.showText(says); it.endText()
+                }
+                if (then.isNotEmpty()) f.stream.toByteArray().let { old -> f.stream.createOutputStream().use { it.write(old); it.write(then.toByteArray()) } }
+            }
+            val inner = drawing("SECRETINNER")
+            val logo = drawing("Logo")
+            val first = drawing("SECRETOUTER", mapOf("X1" to inner), "/X1 Do\n")
+            val second = drawing("Second page", mapOf("X1" to inner, "X2" to logo), "/X2 Do\n")
+            for ((n, own) in listOf(first, second).withIndex()) {
+                d.getPage(n).resources = PDResources().also { it.put(name("P"), own); it.put(name("L"), logo) }
+                d.getPage(n).setContents(stream(d, if (n == 0) "/P Do /L Do" else "/P Do"))
+            }
+        }
+        assertTrue("SECRETINNER" in everything(from))
+        val out = write(from, Marks(listOf(Item(1, 0, 100f, 96f, 200f, 40f, Blur))))
+        assertFalse("SECRET" in everything(out))
+        assertEquals(listOf("Second page", "Logo"), text(out).lines().map { it.trim() }.filter { it.isNotEmpty() })
     }
 
     // Under an object.
@@ -331,5 +358,17 @@ class LeftoversTest {
     fun whatGoesIsSaidInOneText() {
         assertNull(PdfTraits.lost(signed = false))
         assertEquals("Its digital signature is lost. The files attached to it are left out. Save as a new file to keep both.", PdfTraits.lost(signed = true, files = true))
+    }
+
+    /** For PDFs of a real browser: PRINTJET_PDFS=<folder> prints what is found in them, and takes the first line out of each. */
+    @Test
+    fun filesOfTheMachine() {
+        for (f in File(System.getenv("PRINTJET_PDFS") ?: return).listFiles { f -> f.extension == "pdf" }!!.sorted()) {
+            val all = look(f) { PageContent.find(it, 0) }.filter { it.text != null }
+            println("${f.name}: ${all.map { it.text }}")
+            val first = all.first()
+            val out = write(f, Marks(gone = mapOf(0 to first.places)))
+            println("  without: ${text(out).lines().filter { it.isNotBlank() }} · still told: ${first.text!!.take(8) in everything(out)}")
+        }
     }
 }

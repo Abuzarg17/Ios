@@ -1,5 +1,6 @@
 package app.printjet
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Sheet sizes offered in the print screen. Points are 1/72 inch, portrait. */
@@ -227,11 +228,13 @@ data class HistoryEntry(
     val printer: String,
     val time: Long,
     val ok: Boolean,
-    val message: String
+    val message: String,
+    /** What of My files it was made from: one of them may become private later. */
+    val from: List<String> = emptyList()
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("title", title).put("pages", pages).put("printer", printer)
-        .put("time", time).put("ok", ok).put("message", message)
+        .put("time", time).put("ok", ok).put("message", message).put("from", JSONArray(from))
 
     companion object {
         fun fromJson(o: JSONObject) = HistoryEntry(
@@ -240,7 +243,8 @@ data class HistoryEntry(
             printer = o.optString("printer"),
             time = o.optLong("time"),
             ok = o.optBoolean("ok"),
-            message = o.optString("message")
+            message = o.optString("message"),
+            from = o.optJSONArray("from")?.let { a -> (0 until a.length()).map(a::getString) }.orEmpty()
         )
     }
 }

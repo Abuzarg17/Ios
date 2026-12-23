@@ -226,7 +226,7 @@ class LibraryTest {
         assertEquals(30, library.docs.value.map { it.name }.toSet().size)
         library.delete(all.take(29).map { it.id }.toSet())
         assertEquals(listOf(all.last().id), library.docs.value.map { it.id })
-        assertEquals(setOf(all.last().id, "index.json"), dir.list()!!.toSet())
+        assertEquals(setOf(all.last().id, "index.json", "index.second.json"), dir.list()!!.toSet())
         assertEquals(1, Library(dir).docs.value.size)
     }
 
@@ -237,11 +237,101 @@ class LibraryTest {
         val b = library.add(file("b.txt", "the text"))
         library.fileOf(a).delete()
         assertEquals(listOf(b), Library(dir).docs.value)
-        File(dir, "index.json").writeText("{")
+        damage()
         val found = Library(dir)
         val again = found.docs.value.single()
         assertEquals(listOf(b.id, "b", "txt"), listOf(again.id, again.name, again.extension))
         assertEquals("the text", found.fileOf(again).readText())
+    }
+
+    private fun damage(vararg lists: String = arrayOf("index.json", "index.second.json")) = lists.forEach { File(dir, it).writeText("{") }
+
+    @Test
+    fun aDamagedListIsReadFromTheSecondOne() = runBlocking {
+        val library = Library(dir)
+        val folder = library.addFolder("Private")
+        val doc = library.add(file("a.txt"), folder = folder.id)
+        val will = library.add(file("will.txt"), folder = Library.SAFE)
+        // The last change is what made it private: an older list would show it.
+        library.update(folder.id) { it.copy(lock = ItemLock("pin", false)) }
+        for (bad in listOf("{", "", "{\"docs\":[{}]}")) {
+            File(dir, "index.json").writeText(bad)
+            val again = Library(dir)
+            assertEquals(library.docs.value, again.docs.value)
+            assertTrue(again.tree.isPrivate(doc) && again.tree.isPrivate(will))
+            assertEquals("nothing to tell", 0, again.strays)
+        }
+        File(dir, "index.json").delete()
+        assertEquals("nor if it is gone", library.docs.value, Library(dir).docs.value)
+    }
+
+    @Test
+    fun withBothListsDamagedNothingShowsInTheOpen() = runBlocking {
+        val library = Library(dir)
+        library.add(file("a.txt")) { it.copy(lock = ItemLock("pin", false)) }
+        library.add(file("will.txt"), folder = Library.SAFE)
+        library.add(file("b.txt"))
+        damage()
+        val again = Library(dir)
+        assertEquals("every file is there", setOf("a", "will", "b"), again.docs.value.map { it.name }.toSet())
+        assertTrue("in the Safe", again.docs.value.all(again.tree::isInSafe))
+        assertEquals("and it is told", 3, again.strays)
+        assertEquals("{", File(dir, "index.damaged.json").readText())
+        val later = Library(dir)
+        assertEquals("the same after the next start", again.docs.value.toSet(), later.docs.value.toSet())
+        assertEquals("told once", 0, later.strays)
+    }
+
+    @Test
+    fun aDocumentThatNoListKnowsShowsOnlyWhereNothingIsPrivate() = runBlocking {
+        val library = Library(dir)
+        val b = library.add(file("b.txt"))
+        fun stray(name: String) = File(File(dir, name).apply { mkdirs() }, "$name.txt").writeText("text")
+        stray("one")
+        assertEquals("an older PrintJet was closed before it wrote the list", null, Library(dir).tree["one"]!!.folder)
+        library.update(b.id) { it.copy(lock = ItemLock("pin", false)) }
+        stray("two")
+        val again = Library(dir)
+        assertEquals(Library.SAFE, again.tree["two"]!!.folder)
+        assertEquals(null, again.tree[b.id]!!.folder)
+    }
+
+    @Test
+    fun closedWhileACopyOfAPrivateDocumentIsKeptItIsNeitherLostNorInTheOpen() = runBlocking {
+        val library = Library(dir)
+        val locked = library.add(file("a.txt")) { it.copy(lock = ItemLock("pin", false)) }
+        val inSafe = library.add(file("b.txt"), folder = Library.SAFE)
+        for (doc in listOf(locked, inSafe)) for (copies in listOf(true, false)) {
+            val new = if (copies) library.copy(listOf(doc.id), doc.folder).single() else library.add(file("new.txt"), from = listOf(doc))
+            // As it was before the last step.
+            assertTrue(File(dir, new.id).renameTo(File(dir, "${new.id}.part")))
+            val again = Library(dir)
+            assertTrue("private", again.tree.isPrivate(again.tree[new.id]!!))
+            assertEquals(if (copies) library.fileOf(doc).readText() else "new.txt", again.fileOf(again.tree[new.id]!!).readText())
+            assertFalse("nothing half-made", folders().any { it.endsWith(".part") })
+        }
+    }
+
+    @Test
+    fun theListIsWrittenBeforeANewDocumentGetsItsFolder() = runBlocking {
+        val library = Library(dir)
+        val locked = library.add(file("a.txt")) { it.copy(lock = ItemLock("pin", false)) }
+        File(dir, "index.json.part").mkdirs()
+        val seen = mutableSetOf<String>()
+        val done = java.util.concurrent.atomic.AtomicBoolean()
+        val watch = launch(Dispatchers.IO) { while (!done.get()) seen += folders() }
+        repeat(20) { assertTrue(runCatching { library.copy(listOf(locked.id), null) }.isFailure) }
+        done.set(true)
+        watch.join()
+        assertEquals("never one that no list knows", setOf(locked.id), seen.filterNot { it.endsWith(".part") }.toSet())
+    }
+
+    @Test
+    fun closedWhileALockedDocumentGetsAnotherNameItKeepsItsPin() = runBlocking {
+        val library = Library(dir)
+        val doc = library.add(file("a.txt")) { it.copy(lock = ItemLock("pin", false), starred = true) }
+        assertTrue(library.fileOf(doc).renameTo(File(library.fileOf(doc).parentFile, "Will.txt")))
+        assertEquals(listOf(doc.copy(name = "Will")), Library(dir).docs.value)
     }
 
     @Test

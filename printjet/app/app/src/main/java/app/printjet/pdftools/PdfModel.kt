@@ -9,6 +9,7 @@ import android.util.LruCache
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.printjet.ToolModel
+import app.printjet.files.Library
 import app.printjet.files.clearFolder
 import app.printjet.ui.Shortcut
 import java.io.File
@@ -27,11 +28,12 @@ import kotlinx.coroutines.withContext
 /**
  * A PDF the user picked: PrintJet's own copy, without its password. The original isn't touched.
  * [hadPassword] if it needed one: the new files won't. [from] is where it was picked. [traits]: what the one that was picked has besides its pages.
+ * [version]: which state of a document of My files it is (Doc.changed); null for one from elsewhere.
  */
-data class PdfFile(val name: String, val file: File, val pages: Int, val hadPassword: Boolean = false, val from: Uri? = null, val password: String? = null, val traits: PdfTraits = PdfTraits())
+data class PdfFile(val name: String, val file: File, val pages: Int, val hadPassword: Boolean = false, val from: Uri? = null, val password: String? = null, val traits: PdfTraits = PdfTraits(), val version: Long? = null)
 
 /** A picked PDF waiting for its password; [wrong] after one that didn't open it. */
-data class LockedPdf(val name: String, val file: File, val wrong: Boolean = false, val from: Uri? = null)
+data class LockedPdf(val name: String, val file: File, val wrong: Boolean = false, val from: Uri? = null, val version: Long? = null)
 
 /** A page to work on: its size as shown, in points, and its picture, or null if it can't be drawn. */
 class PagePicture(val bitmap: Bitmap?, val width: Float, val height: Float)
@@ -118,7 +120,8 @@ abstract class PdfModel(app: Application, folder: String) : AndroidViewModel(app
         startOpening {
             replacing = single
             for (uri in uris) {
-                val copy = LockedPdf(withContext(Dispatchers.IO) { nameOf(uri) }, newFile(), from = uri)
+                // Asked before it is copied: changed while that goes on, it counts as another one.
+                val copy = LockedPdf(withContext(Dispatchers.IO) { nameOf(uri) }, newFile(), from = uri, version = Library.of(getApplication()).docAt(uri)?.changed)
                 runCatching {
                     withContext(Dispatchers.IO) {
                         val input = getApplication<Application>().contentResolver.openInputStream(uri) ?: error("unreadable")
@@ -155,7 +158,7 @@ abstract class PdfModel(app: Application, folder: String) : AndroidViewModel(app
             from.file.delete()
             if (replacing) forget()
             replacing = false
-            val file = loaded(PdfFile(from.name, to, pages, password.isNotEmpty(), from.from, password.ifEmpty { null }, traits))
+            val file = loaded(PdfFile(from.name, to, pages, password.isNotEmpty(), from.from, password.ifEmpty { null }, traits, from.version))
             _files.value += file
             if (_locked.value?.file == from.file) _locked.value = waiting.removeFirstOrNull()
             runCatching { opened(file) }.onFailure {

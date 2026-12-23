@@ -7,6 +7,8 @@ import app.printjet.pdftools.AF
 import app.printjet.pdftools.DrawingState
 import app.printjet.pdftools.form
 import app.printjet.pdftools.isFile
+import app.printjet.scan.PdfWriter
+import com.tom_roush.pdfbox.contentstream.PDContentStream
 import com.tom_roush.pdfbox.contentstream.operator.Operator
 import com.tom_roush.pdfbox.cos.COSArray
 import com.tom_roush.pdfbox.cos.COSBase
@@ -182,7 +184,7 @@ internal object Redaction {
 
     /** What of a covered page and of the whole document stays: only what can't tell of it. */
     private val OF_PAGE = names("Type", "Parent", "MediaBox", "CropBox", "Rotate", "UserUnit", "Annots")
-    private val OF_ALL = names("Type", "Pages", "Outlines", "AcroForm", "OCProperties", "PageLabels", "Lang", "ViewerPreferences", "PageLayout", "PageMode", "OpenAction", "OutputIntents", "Version")
+    private val OF_ALL = names("Type", "Pages", "Outlines", "AcroForm", "OCProperties", "PageLabels", "Lang", "ViewerPreferences", "PageLayout", "PageMode", "OpenAction", "OutputIntents", "Version", PdfWriter.REAL_SIZE.drop(1).substringBefore(' '))
 
     private fun names(vararg of: String) = of.map(COSName::getPDFName).toSet()
 
@@ -245,22 +247,28 @@ internal object Redaction {
         }
     }
 
-    /** Some programs list the drawings of all pages on every page: those of the replaced pages go from the others' lists. */
+    /** Some programs list the drawings of all pages on every page: those of the replaced pages go from the others' lists, also from those inside their drawings, unless they are drawn there, too. */
     private fun dropUnused(doc: PDDocument, replaced: Set<Int>) {
-        fun list(page: PDPage) = page.resources?.cosObject?.getDictionaryObject(COSName.XOBJECT) as? COSDictionary
+        fun list(of: PDResources?) = of?.cosObject?.getDictionaryObject(COSName.XOBJECT) as? COSDictionary
         fun COSDictionary.drawings() = keySet().mapNotNull { getDictionaryObject(it) }
-        val theirs = identities(replaced.flatMap { list(doc.getPage(it))?.drawings().orEmpty() })
+        val theirs = identities(emptyList())
+        fun add(of: PDResources?) {
+            for (d in list(of)?.drawings().orEmpty()) if (theirs.add(d)) add(((d as? COSDictionary)?.getDictionaryObject(COSName.RESOURCES) as? COSDictionary)?.let(::PDResources))
+        }
+        replaced.forEach { add(doc.getPage(it).resources) }
         if (theirs.isEmpty()) return
-        for (n in 0 until doc.numberOfPages) {
-            if (n in replaced) continue
-            val page = doc.getPage(n)
-            val listed = list(page) ?: continue
-            if (listed.drawings().none { it in theirs }) continue
-            val used = PageContent.drawn(page, page.resources)
+        val seen = identities(emptyList())
+        /** What [of] lists without what only the replaced pages draw; null if it stays as it is. */
+        fun pruned(of: PDContentStream, resources: PDResources?): PDResources? {
+            val listed = list(resources) ?: return null
+            for (d in listed.drawings()) if (d is COSStream && d.getCOSName(COSName.SUBTYPE) == COSName.FORM && seen.add(d)) PDFormXObject(d).let { form -> pruned(form, form.resources)?.let { form.resources = it } }
+            if (listed.drawings().none { it in theirs }) return null
+            val used = PageContent.drawn(of, resources!!)
             val kept = COSDictionary(listed)
             for (name in listed.keySet()) if (name !in used && listed.getDictionaryObject(name) in theirs) kept.removeItem(name)
-            page.resources = PDResources(COSDictionary(page.resources.cosObject).also { it.setItem(COSName.XOBJECT, kept) })
+            return PDResources(COSDictionary(resources.cosObject).also { it.setItem(COSName.XOBJECT, kept) })
         }
+        doc.pages.forEachIndexed { n, page -> if (n !in replaced) pruned(page, page.resources)?.let { page.resources = it } }
     }
 
     /** Links and bookmarks can lead to a place by its name, which is often made of its heading: they get the place itself, and the names go. */

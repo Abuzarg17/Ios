@@ -35,6 +35,13 @@ object DocDates {
 
     private fun kept(library: Library, doc: Doc) = File(library.side(doc), "dates.json")
 
+    /** Takes those not offered yet along from one side folder to another, for a new file with the same pages. Blocking. */
+    internal fun follow(from: File, to: File) {
+        val old = File(from, "dates.json").takeIf { it.isFile } ?: return
+        to.mkdirs()
+        old.copyTo(File(to, "dates.json"), overwrite = true)
+    }
+
     internal fun isDone(library: Library, doc: Doc): Boolean = kept(library, doc).exists()
 
     /** Looks for dates in [text] and keeps them with [doc]. Blocking. */

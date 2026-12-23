@@ -7,6 +7,7 @@ import app.printjet.JobStage
 import app.printjet.ManualDuplex
 import app.printjet.PrintDocument
 import app.printjet.PrintJobs
+import app.printjet.PrintStore
 import app.printjet.files.DocTree
 import app.printjet.files.Library
 import app.printjet.widget.PrinterWidgets
@@ -44,8 +45,8 @@ private fun DocTree.isPrivateJob(title: String, from: List<String>): Boolean = t
     if (from.isEmpty()) publicTitle(title) != title else from.any { id -> this[id]?.let(::isPrivate) == true }
 
 /**
- * Takes the names of private documents out of what earlier jobs have left on the Home Screen and
- * among the notifications: whenever a document gets a PIN or goes into the Safe, and when a job
+ * Takes the names of private documents out of what earlier jobs have left in Activity, on the Home
+ * Screen and among the notifications: whenever a document gets a PIN or goes into the Safe, and when a job
  * ends. Never returns.
  */
 suspend fun hidePrivateNames(context: Context, library: Library): Unit = withContext(Dispatchers.IO) {
@@ -53,6 +54,7 @@ suspend fun hidePrivateNames(context: Context, library: Library): Unit = withCon
     combine(library.docs, ended) { docs, _ -> DocTree(docs) }.collectLatest { tree ->
         // The service tells about a job that has ended just after it has.
         delay(500)
+        PrintStore(context).hideNames { tree.isPrivateJob(it.title, it.from) }
         PrinterWidgets.forgetJob(context) { s ->
             val title = s.jobTitle
             // A line from an older PrintJet: only its words are known.

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Side 2 of a print that waits to be turned over: pages of a document that may be in the Safe, and its name.
+     My files, the Safe, PINs, drafts and scans are in noBackupFilesDir, which Android leaves out by itself. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="pending-backs/" />
+        <exclude domain="sharedpref" path="printjet-backs.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="pending-backs/" />
+        <exclude domain="sharedpref" path="printjet-backs.xml" />
+    </device-transfer>
+</data-extraction-rules>

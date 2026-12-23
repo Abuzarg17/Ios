@@ -69,6 +69,7 @@ import app.printjet.pdftools.PdfModel
 import app.printjet.pdftools.PdfTraits
 import app.printjet.receipt.ReceiptData
 import app.printjet.scan.ScanFiles
+import app.printjet.text.DocText
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -117,6 +118,8 @@ class Output internal constructor(
     val keep: () -> Unit,
     /** The document in My files that the tool started with, if the result can take its place. */
     val replaces: Doc?,
+    /** Another tool has changed that document since it was opened: [replace] only says so, and nothing needs to be asked first. */
+    val isStale: Boolean,
     val replace: () -> Unit,
     /** To a place chosen in the phone's own file picker. */
     val saveTo: () -> Unit,
@@ -125,7 +128,7 @@ class Output internal constructor(
     private val going: State<Boolean>
 ) {
     /** The same, but for what happens when it is to take a document's place: to ask something first. */
-    fun asking(replace: () -> Unit) = Output(run, keep, replaces, replace, saveTo, share, printFile, going)
+    fun asking(replace: () -> Unit) = Output(run, keep, replaces, isStale, replace, saveTo, share, printFile, going)
 
     /** The files are being made, kept or saved; nothing else starts until that is done. */
     val working: Boolean get() = going.value
@@ -148,6 +151,9 @@ class Output internal constructor(
  *
  * [canReplace] is false if the result is only a part of the document, whose place it can't take, or something else.
  * [pages]: which of that document's pages each of the new ones is, for a tool that can add, leave out or move some (Library.replace).
+ * [version]: which state of that document the tool has open (Doc.changed). Once another tool has changed it, Replace only says so.
+ * [anew]: for a result with the document's own pages, those that say something else now or stand another way. The text already
+ * read of the others goes along. Null: none does.
  * [secret]: a password was typed to open what it was made from, so the print screen keeps nothing of it for later.
  * [identity]: an ID card or a passport is in it, so nothing of a new scan is sent to the AI by itself (ScanInsights).
  * [before] stands before everything but printing: it may ask the user first, and goes on or doesn't; it is told whether
@@ -165,6 +171,8 @@ fun rememberOutput(
     canReplace: Boolean = true,
     place: Uri? = from.singleOrNull(),
     pages: () -> List<Int?>? = { null },
+    version: Long? = null,
+    anew: (() -> Set<Int>)? = null,
     secret: Boolean = false,
     identity: Boolean = false,
     before: (mine: Boolean, then: () -> Unit) -> Unit = { _, then -> then() },
@@ -182,12 +190,14 @@ fun rememberOutput(
     val sources = remember(docs, from) { library.sourcesOf(from) }
     val replaced = remember(docs, place) { library.docAt(place)?.takeUnless(library.tree::isBinned) }
     val source = replaced?.takeIf { canReplace && type.singleOrNull()?.equals(it.extension, ignoreCase = true) == true }
+    val isStale = source != null && version != null && version != source.changed
     val scope = rememberCoroutineScope()
     val latestNames by rememberUpdatedState(names)
     val latestMake by rememberUpdatedState(make)
     val latestSide by rememberUpdatedState(side)
     val latestMark by rememberUpdatedState(mark)
     val latestPages by rememberUpdatedState(pages)
+    val latestAnew by rememberUpdatedState(anew)
     val latestBefore by rememberUpdatedState(before)
     val latestOnKept by rememberUpdatedState(onKept)
     val latestSay by rememberUpdatedState(say)
@@ -257,7 +267,7 @@ fun rememberOutput(
         }
     }
 
-    return remember(run, saveOne, saveMany, source, first, sources, secret) {
+    return remember(run, saveOne, saveMany, source, isStale, first, sources, secret) {
         Output(
             run = run,
             keep = {
@@ -270,10 +280,16 @@ fun rememberOutput(
                             ?: if (near != null) near.folder else auto?.let { library.folderFor(it) }
                         val side = latestSide()
                         val order = latestPages()
-                        val kept = library.addAll(f.map { NewDoc(it, side = side) }, folder, sources, latestMark)
-                        // The document's pages once more, with the data of their receipts. A result with a
-                        // folder of its own is something new, unless the tool says which page is which.
-                        if (source != null && (auto == null || order != null)) ReceiptData.follow(library, source, kept.single(), order)
+                        // The document's pages once more, with the data of their receipts, what was read, and its signature. A
+                        // result with a folder of its own is something new, unless the tool says which page is which.
+                        val old = source?.takeIf { auto == null || order != null }
+                        val kept = library.addAll(f.map { NewDoc(it, side = side) }, folder, sources) { new -> latestMark(new).let { if (old?.signed == true) it.copy(signed = true) else it } }
+                        // What lies beside a newer version belongs to other pages.
+                        val same = old?.takeUnless { isStale }
+                        if (same != null) {
+                            ReceiptData.follow(library, same, kept.single(), order)
+                            latestAnew?.let { DocText.follow(library, same, kept.single(), order, it()) }
+                        }
                         latestOnKept(kept)
                         latestSaved()
                         if (auto == AutoFolder.SCANS && !latestIdentity) kept.forEach { ScanInsights.start(context, it) }
@@ -285,9 +301,11 @@ fun rememberOutput(
                 }
             },
             replaces = source,
+            isStale = isStale,
             replace = {
-                run { f ->
-                    val doc = checkNotNull(source?.let { library.replace(it.id, f.single(), latestSide(), latestPages(), latestMark) }) { "This document is gone. Save it as a new one." }
+                // Before any work is done for it.
+                if (isStale) latestSay(Library.CHANGED) else run { f ->
+                    val doc = checkNotNull(source?.let { library.replace(it.id, f.single(), latestSide(), latestPages(), latestAnew?.invoke(), it.changed, latestMark) }) { Library.CHANGED }
                     latestSaved()
                     toast(savedText(1))
                     latestHost.show(doc.id)
@@ -325,7 +343,7 @@ fun SaveButton(output: Output, enabled: Boolean, label: String = "Save", lost: S
                 DropdownMenuItem(
                     text = { Text("Replace “${doc.name}”", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp)) },
                     leadingIcon = { Icon(Icons.Outlined.Sync, contentDescription = null) },
-                    onClick = { open = false; if (lost != null) asking = true else output.replace() }
+                    onClick = { open = false; if (lost != null && !output.isStale) asking = true else output.replace() }
                 )
             }
             DropdownMenuItem(
@@ -408,6 +426,7 @@ fun PdfFrame(
     /** See rememberOutput. */
     mark: (Doc) -> Doc = { it },
     canReplace: Boolean = true,
+    anew: (() -> Set<Int>)? = null,
     /** Whether replacing a scan is to ask first, as its pages can't be changed as a scan after that. */
     asksForScan: Boolean = true,
     before: (mine: Boolean, then: () -> Unit) -> Unit = { _, then -> then() },
@@ -423,7 +442,7 @@ fun PdfFrame(
     val doing by model.busy.collectAsState()
     val message by model.message.collectAsState()
     val output = rememberOutput(
-        host, model::say, { names(files) }, files.mapNotNull { it.from }, mark = mark, canReplace = canReplace,
+        host, model::say, { names(files) }, files.mapNotNull { it.from }, mark = mark, canReplace = canReplace, version = files.singleOrNull()?.version, anew = anew,
         secret = files.any { it.hadPassword }, before = before, onKept = onKept, onSaved = onSaved, make = make
     )
     SideEffect { onWorking(output.working) }

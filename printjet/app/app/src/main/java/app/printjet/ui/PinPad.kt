@@ -36,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,6 +44,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -60,11 +62,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import app.printjet.lock.Locks
 import app.printjet.lock.Pins
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** What has been typed on a [PinPad]. */
 @Stable
@@ -82,7 +87,8 @@ internal class PinEntry {
 /**
  * Four dots and PrintJet's own number keys, below [title] and [note]. After the fourth digit
  * [check] gets the PIN; it answers what is wrong with it, or null, and then [onRight] is called.
- * [onFingerprint] adds a key for the phone's prompt. [below] stands under the keys.
+ * [onFingerprint] adds a key for the phone's prompt. [below] stands under the keys. Tries are
+ * counted under [key], and too many wrong ones bring a wait ([Locks.tried]).
  */
 @Composable
 internal fun PinPad(
@@ -92,6 +98,7 @@ internal fun PinPad(
     check: suspend (String) -> String?,
     onRight: (String) -> Unit,
     modifier: Modifier = Modifier,
+    key: String? = null,
     onFingerprint: (() -> Unit)? = null,
     keySize: Dp = 60.dp,
     below: @Composable ColumnScope.() -> Unit = {}
@@ -101,7 +108,17 @@ internal fun PinPad(
     val latestCheck by rememberUpdatedState(check)
     val latestRight by rememberUpdatedState(onRight)
     val shake = remember { Animatable(0f) }
+    val locks = remember { Locks.of(context) }
+    fun waits() = key?.let(locks::waits) ?: 0
+    var left by remember(key) { mutableLongStateOf(waits()) }
 
+    LaunchedEffect(key, entry.misses) {
+        left = waits()
+        while (left > 0) {
+            delay(minOf(left, 1000))
+            left = waits()
+        }
+    }
     LaunchedEffect(entry.misses) {
         if (entry.misses == 0) return@LaunchedEffect
         shake.animateTo(0f, keyframes {
@@ -111,7 +128,7 @@ internal fun PinPad(
     }
 
     fun type(digit: Char) {
-        if (entry.checking || entry.typed.length >= Pins.LENGTH) return
+        if (entry.checking || left > 0 || entry.typed.length >= Pins.LENGTH) return
         entry.typed += digit
         entry.problem = null
         if (entry.typed.length < Pins.LENGTH) return
@@ -121,7 +138,11 @@ internal fun PinPad(
                 val pin = entry.typed
                 // Time to see the last dot.
                 delay(200)
+                // Another window may have used up the tries.
+                left = waits()
+                if (left > 0) return@launch
                 val problem = latestCheck(pin)
+                if (key != null) withContext(NonCancellable) { locks.tried(key, right = problem == null) }
                 entry.typed = ""
                 entry.problem = problem
                 if (problem == null) latestRight(pin) else {
@@ -146,7 +167,7 @@ internal fun PinPad(
             Dots(entry.typed.length, Modifier.offset { IntOffset(shake.value.dp.toPx().roundToInt(), 0) })
             // Its line is there from the start, so the keys don't move when it is used.
             Text(
-                entry.problem.orEmpty(),
+                if (left > 0) "Too many wrong PINs. Try again in ${about(left)}." else entry.problem.orEmpty(),
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Assertive }
             )
@@ -156,7 +177,7 @@ internal fun PinPad(
     val keys: @Composable () -> Unit = { CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (row in listOf("123", "456", "789")) Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                for (d in row) DigitKey(d, keySize) { type(d) }
+                for (d in row) DigitKey(d, keySize, left == 0L) { type(d) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 Box(Modifier.size(keySize), contentAlignment = Alignment.Center) {
@@ -164,7 +185,7 @@ internal fun PinPad(
                         Icon(Icons.Outlined.Fingerprint, contentDescription = "Use fingerprint or face", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp))
                     }
                 }
-                DigitKey('0', keySize) { type('0') }
+                DigitKey('0', keySize, left == 0L) { type('0') }
                 Box(Modifier.size(keySize), contentAlignment = Alignment.Center) {
                     if (entry.typed.isNotEmpty()) IconButton(onClick = { if (!entry.checking) entry.typed = entry.typed.dropLast(1) }, modifier = Modifier.size(keySize)) {
                         Icon(Icons.AutoMirrored.Outlined.Backspace, contentDescription = "Delete the last digit")
@@ -207,10 +228,17 @@ private fun Dots(filled: Int, modifier: Modifier) {
 }
 
 @Composable
-private fun DigitKey(digit: Char, size: Dp, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest, modifier = Modifier.size(size).semantics { role = Role.Button }) {
+private fun DigitKey(digit: Char, size: Dp, enabled: Boolean, onClick: () -> Unit) {
+    Surface(onClick = onClick, enabled = enabled, shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest, modifier = Modifier.size(size).alpha(if (enabled) 1f else 0.4f).semantics { role = Role.Button }) {
         Box(contentAlignment = Alignment.Center) { Text("$digit", style = MaterialTheme.typography.headlineSmall, maxLines = 1) }
     }
+}
+
+/** [ms] in words that change seldom: TalkBack reads them out each time they do. */
+private fun about(ms: Long): String {
+    val seconds = (ms + 999) / 1000
+    val minutes = (seconds + 59) / 60
+    return if (seconds > 60) "$minutes minutes" else if (seconds > 50) "1 minute" else "${(seconds + 9) / 10 * 10} seconds"
 }
 
 private fun buzz(context: Context) {

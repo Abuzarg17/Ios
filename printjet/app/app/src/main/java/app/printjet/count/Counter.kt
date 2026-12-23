@@ -118,7 +118,8 @@ class Counter(private val dir: File) {
         /** What is in [tile], or null if something in it is so long that it has to be seen with more around it. */
         suspend fun all(tile: Tile, depth: Int): List<Found>? {
             val last = depth == DEPTH
-            when (val l = gate.withPermit { look(tile, last) }) {
+            // Told before the gate opens: the next piece would still ask.
+            when (val l = gate.withPermit { orStopTheOthers { look(tile, last) } }) {
                 is Look.Seen -> return listOf(l.found).also { progress.done() }
                 Look.TooNarrow -> return null.also { progress.done() }
                 Look.TooMany -> if (last) throw AiException("There are too many things in this photo to count at once. Photograph them in parts.")

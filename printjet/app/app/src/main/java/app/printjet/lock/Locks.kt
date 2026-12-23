@@ -1,6 +1,7 @@
 package app.printjet.lock
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.AtomicFile
 import android.util.Log
 import androidx.compose.runtime.getValue
@@ -12,6 +13,7 @@ import app.printjet.files.DocTree
 import app.printjet.files.FilesModel
 import app.printjet.files.Library
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,6 +21,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -39,8 +42,34 @@ data class LockState(
     val spare: String? = null,
     val safeVisible: Boolean = true,
     /** Whether the last new PIN, of the app, a document or a folder, allowed the fingerprint: the switch of the next one starts with it. */
-    val nextFingerprint: Boolean = true
-)
+    val nextFingerprint: Boolean = true,
+    /** Wrong PINs, by what they were for: a kept PIN, or one of the keys below. */
+    val tries: Map<String, PinTries> = emptyMap()
+) {
+    /**
+     * Notes a try. A right one ends the counting, but not for a Safe: with the false PIN in between
+     * one could look for the real one without ever waiting ([Locks.askedSafe]).
+     */
+    fun tried(key: String, right: Boolean, now: Long): LockState {
+        val still = tries.filterValues { !it.isOver(now) }
+        return copy(tries = when {
+            !right || key == NEW_SAFE -> still + (key to (still[key] ?: PinTries(0, now)).failed(now))
+            key != SAFE -> still - key
+            else -> still
+        })
+    }
+
+    companion object {
+        const val APP = "app"
+
+        /** Those of the Safe, and each new one for a Safe: there "already in use" tells that it is somebody's. */
+        const val SAFE = "safe"
+        const val NEW_SAFE = "safe-new"
+
+        /** In place of the Safe's PIN when nobody knows any more what it was: none is right, and only "Remove all PINs" opens it, with the phone's own lock. */
+        const val SEALED = "?"
+    }
+}
 
 /** Which of the Safe's PINs was typed. */
 enum class SafePin(val folder: String) { REAL(Library.SAFE), FALSE(Library.DECOY), SPARE(Library.DECOY_OF_DECOY) }
@@ -50,10 +79,11 @@ enum class SafePin(val folder: String) { REAL(Library.SAFE), FALSE(Library.DECOY
  * Android's backup leaves out, and what is open at the moment, which is forgotten when PrintJet
  * closes. The PIN of a document or folder is kept with it ([Doc.lock]).
  */
-class Locks internal constructor(internal val file: File) {
+class Locks internal constructor(internal val file: File, private val clock: () -> Long = SystemClock::elapsedRealtime) {
 
     private val disk = AtomicFile(file)
     private val writing = Mutex()
+    private var begunAgain = false
     private val _state = MutableStateFlow(load())
     val state: StateFlow<LockState> = _state
 
@@ -67,16 +97,47 @@ class Locks internal constructor(internal val file: File) {
         if (new.app == null) isAppLocked = false
     }
 
+    // ---- Wrong PINs ----
+
+    /** Milliseconds until the next try for [key]. */
+    fun waits(key: String): Long = _state.value.tries[key]?.left(clock()) ?: 0
+
+    /** Counted in any case, if only until PrintJet is closed: a full phone would allow guessing without a wait. */
+    suspend fun tried(key: String, right: Boolean) {
+        if (right && key != LockState.NEW_SAFE && key !in _state.value.tries) return
+        val now = clock()
+        try {
+            change { it.tried(key, right, now) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PrintJet", "wrong PINs not saved", e)
+            _state.update { it.tried(key, right, now) }
+        }
+    }
+
     // ---- The app PIN ----
 
     /** Nothing of PrintJet may show until the app PIN is entered. */
     var isAppLocked by mutableStateOf(_state.value.app != null)
         private set
 
+    init {
+        // Waits that began again because the phone was restarted: kept, or closing PrintJet would begin them once more.
+        if (begunAgain) scope.launch { runCatching { change { it } }.onFailure { Log.w("PrintJet", "PINs not saved", it) } }
+    }
+
     /** PrintJet has opened a screen of the phone (camera, files, share), which will cover it in a moment. */
     private var ownScreen = false
     private var behindOwnScreen = false
     private var leftAt: Long? = null
+
+    /** The PrintJet windows that aren't behind anything. */
+    private val inFront = mutableSetOf<Any>()
+
+    /** How often PrintJet was left: what was asked for before that has to be asked for again. */
+    var leaves = 0
+        private set
 
     fun unlockApp() {
         isAppLocked = false
@@ -101,13 +162,31 @@ class Locks internal constructor(internal val file: File) {
         ownScreen = false
     }
 
-    internal fun onStop(now: Long) {
-        if (behindOwnScreen && !isAppLocked) leftAt = now else lockApp()
+    internal fun onStop(now: Long, window: Any = this) {
+        inFront -= window
+        if (behindOwnScreen && !isAppLocked) leftAt = now else left()
     }
 
-    internal fun onStart(now: Long) {
-        if (leftAt?.let { now - it > OWN_SCREEN_MS } == true) lockApp()
+    internal fun onStart(now: Long, window: Any = this) {
+        if (leftAt?.let { now - it > OWN_SCREEN_MS } == true) left()
         leftAt = null
+        inFront += window
+    }
+
+    /** [window] is made anew, which isn't leaving, or it was left before. */
+    internal fun onGone(window: Any) {
+        inFront -= window
+    }
+
+    /**
+     * No PIN counts any more. What is open stays, but what a document or tool that stays would keep
+     * open, its folder and all else in there, would open without a PIN.
+     */
+    private fun left() {
+        lockApp()
+        if (inFront.isNotEmpty()) return
+        leaves++
+        _open.value = Open()
     }
 
     internal fun onResume() {
@@ -172,6 +251,20 @@ class Locks internal constructor(internal val file: File) {
         }
     }
 
+    /** The same for somebody who was asked for it. Only the real one ends the counting of wrong ones. */
+    suspend fun askedSafe(pin: String): SafePin? = safePin(pin).also { if (it == SafePin.REAL) forgetTries(LockState.SAFE) }
+
+    private suspend fun forgetTries(key: String) {
+        if (key in _state.value.tries) runCatching { change { it.copy(tries = it.tries - key) } }.onFailure { if (it is CancellationException) throw it }
+    }
+
+    /** What is in the Safe may be private, but nobody knows its PIN: see [LockState.SEALED]. */
+    internal fun seal() {
+        if (_state.value.safe != null) return
+        _state.update { it.copy(safe = LockState.SEALED) }
+        scope.launch { runCatching { change { it } }.onFailure { Log.w("PrintJet", "PINs not saved", it) } }
+    }
+
     /**
      * Takes the false PIN of the Safe that [from] opens away; what was behind it moves to an
      * ordinary folder.
@@ -191,7 +284,7 @@ class Locks internal constructor(internal val file: File) {
         empty(library, Library.DECOY)
         empty(library, Library.DECOY_OF_DECOY)
         library.docs.value.filter { it.lock != null }.forEach { d -> library.update(d.id) { it.copy(lock = null) } }
-        change { it.copy(safe = null, decoy = null, spare = null) }
+        change { it.copy(safe = null, decoy = null, spare = null, tries = it.tries.filterKeys { key -> key == LockState.APP }) }
     }
 
     /** What was binned from there comes along, still in the bin. */
@@ -208,15 +301,20 @@ class Locks internal constructor(internal val file: File) {
         if (!file.exists() && !File(file.path + ".bak").exists()) return@runCatching LockState()
         val o = JSONObject(String(disk.readFully()))
         fun pin(key: String) = if (o.isNull(key)) null else o.getString(key)
+        val now = clock()
+        val kept = o.optJSONObject("tries")?.let { t -> t.keys().asSequence().associateWith { k -> t.getJSONObject(k).let { PinTries(it.getInt("count"), it.getLong("since")) } } }.orEmpty()
+        val tries = kept.mapValues { it.value.begunAgain(now) }
+        begunAgain = tries != kept
         LockState(
             pin("app"), o.optBoolean("appFingerprint"), pin("safe"), pin("decoy"), pin("spare"),
-            o.optBoolean("safeVisible", true), o.optBoolean("nextFingerprint", true)
+            o.optBoolean("safeVisible", true), o.optBoolean("nextFingerprint", true), tries
         )
-    }.onFailure { Log.w("PrintJet", "PINs not read", it) }.getOrDefault(LockState())
+    }.onFailure { Log.w("PrintJet", "PINs not read", it) }.getOrDefault(LockState(safe = LockState.SEALED))
 
     private fun save(s: LockState) {
         val o = JSONObject().put("app", s.app).put("appFingerprint", s.appFingerprint).put("safe", s.safe).put("decoy", s.decoy)
             .put("spare", s.spare).put("safeVisible", s.safeVisible).put("nextFingerprint", s.nextFingerprint)
+            .put("tries", JSONObject(s.tries.mapValues { (_, t) -> JSONObject().put("count", t.count).put("since", t.since) }))
         file.parentFile?.mkdirs()
         val out = disk.startWrite()
         try {

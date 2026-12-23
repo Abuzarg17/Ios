@@ -137,7 +137,7 @@ class PrintJobService : Service() {
             PrintStore(this).addHistory(
                 HistoryEntry(
                     title = p.title, pages = p.pages, printer = p.printerName, time = System.currentTimeMillis(),
-                    ok = result is PrintResult.Success, message = result.message
+                    ok = result is PrintResult.Success, message = result.message, from = p.from
                 )
             )
             val kept = result is PrintResult.Failure && !lost && sent !is PrintResult.Success
@@ -263,7 +263,8 @@ class PrintJobService : Service() {
                     printer = request.printer.displayName,
                     time = System.currentTimeMillis(),
                     ok = result is PrintResult.Success,
-                    message = result.message
+                    message = result.message,
+                    from = request.doc.from.map { it.id }
                 )
             )
             nm.notify(JobNotifications.ID_RESULT, JobNotifications.result(this, job, result))

@@ -266,6 +266,30 @@ object DocText {
         runCatching { write(File(side, KEPT), JSONObject().put("pages", JSONArray(pages))) }
     }
 
+    /**
+     * Takes what was read along from one side folder to another, for a new file of [count] pages. [pages]
+     * says which of the old ones each is, null for one from elsewhere; if it isn't said they are the same.
+     * Those in [anew] say something else now, or stand another way: they are read again. Blocking.
+     */
+    internal fun follow(from: File, to: File, count: Int, pages: List<Int?>?, anew: Set<Int>) {
+        val old = runCatching { JSONObject(File(from, KEPT).readText()) }.getOrNull() ?: return
+        val which = List(count) { i -> (if (pages == null) i else pages.getOrNull(i))?.takeIf { i !in anew } }
+        val layout = old.optJSONArray("layout")?.let { a -> runCatching { TextPage.list(a) }.getOrNull() }
+        if (layout != null) {
+            val new = which.map { it?.let(layout::getOrNull) }
+            if (new.any { it != null }) keepIn(to, new)
+            return
+        }
+        // Without places there is no telling that a page is missing: all or nothing.
+        val texts = old.optJSONArray("pages") ?: return
+        if (count > 0 && which.all { it != null && it < texts.length() }) keep(to, which.map { texts.getString(it!!) })
+    }
+
+    /** The same for a new document [to] made of [from]; nothing if there is a newer version of that by now. */
+    internal suspend fun follow(library: Library, from: Doc, to: Doc, pages: List<Int?>?, anew: Set<Int>) {
+        if (library.tree[from.id]?.changed == from.changed && (pages != null || from.pages == to.pages)) library.beside(to) { follow(library.side(from), it, to.pages, pages, anew) }
+    }
+
     private fun json(pages: List<TextPage?>) = JSONObject().put("layout", TextPage.json(pages)).apply {
         if (pages.none { it == null }) put("pages", JSONArray(pages.map { it!!.text }))
     }

@@ -149,17 +149,17 @@ class ScanInsights(context: Context, params: WorkerParameters) : CoroutineWorker
             listOf(
                 "passport", "passeport", "reisepass", "pasaporte", "passaporto", "passaporte", "paspoort",
                 "(identi(ty|fication)|(national|resident)\\s*id)\\s*card", "emirates\\s*id", "personalausweis", "identit(\u00E4|ae)tskarte", "identiteitskaart", "carte\\s*(nationale\\s*)?d.{1,2}identit",
-                "carta\\s*d.{1,2}identit", "carteira\\s*de\\s*identidade", "cart.o\\s*de\\s*cidad", "(documento|carn(e|\u00E9))\\s*(nacional\\s*)?de\\s*identidad", "aadhaar",
+                "carta\\s*d.{1,2}identit", "carteira\\s*de\\s*identidade", "cart.o\\s*de\\s*cidad", "(documento|carn(e|\u00E9)|c(e|\u00E9)dula|tarjeta)\\s*(nacional\\s*)?de\\s*(identidad|ciudadan)", "aadhaar",
                 "driv(ing|er)(.?s)?\\s*licen[cs]e", "f(\u00FC|ue)hrerschein", "permis\\s*de\\s*conduire", "patente\\s*di\\s*guida", "(permiso|licencia)\\s*de\\s*conduc", "rijbewijs",
-                "carta\\s*de\\s*condu", "carteira\\s*nacional\\s*de\\s*habilita", "residen(ce|t)\\s*permit", "permanent\\s*resident", "aufenthaltstitel", "titre\\s*de\\s*s(e|\u00E9)jour", "permesso\\s*di\\s*soggiorno", "permiso\\s*de\\s*residencia", "verblijfstitel"
+                "carta\\s*de\\s*condu", "carteira\\s*nacional\\s*de\\s*habilita", "residen(ce|t)\\s*permit", "permanent\\s*resident", "aufenthaltstitel", "titre\\s*de\\s*s(e|\u00E9)jour", "carte\\s*de\\s*(s(e|\u00E9)jour|r(e|\u00E9)sident)", "permesso\\s*di\\s*soggiorno", "(permiso|tarjeta)\\s*de\\s*residencia", "verblijfstitel", "verblijfsvergunning"
             ).joinToString("|", "\\b(", ")"),
             RegexOption.IGNORE_CASE
         )
 
         /** In the other scripts that the phone reads: a line with little else. These words have no gaps around them that would tell a title from a sentence. */
         private val OTHER_TITLES = Regex(
-            ".{0,12}(\u62A4\u7167|\u8B77\u7167|\u8EAB\u4EFD\u8BC1|\u8EAB\u4EFD\u8B49|\u516C\u6C11\u8EAB\u4EFD\u53F7\u7801|\u9A7E\u9A76\u8BC1|\u99D5\u99DB\u57F7\u7167|\u65C5\u5238|\u904B\u8EE2\u514D\u8A31\u8A3C|\u5728\u7559\u30AB\u30FC\u30C9|" +
-                "\uC5EC\uAD8C|\uC8FC\uBBFC\uB4F1\uB85D\uC99D|\uC6B4\uC804\uBA74\uD5C8\uC99D|\u092A\u093E\u0938\u092A\u094B\u0930\u094D\u091F|\u0906\u0927\u093E\u0930).{0,20}"
+            ".{0,12}(\u62A4\u7167|\u8B77\u7167|\u8EAB\u4EFD\u8BC1|\u8EAB\u4EFD\u8B49|\u516C\u6C11\u8EAB\u4EFD\u53F7\u7801|\u9A7E\u9A76\u8BC1|\u99D5\u99DB\u57F7\u7167|\u65C5\u5238|\u904B\u8EE2\u514D\u8A31\u8A3C|\u5728\u7559\u30AB\u30FC\u30C9|\u500B\u4EBA\u756A\u53F7\u30AB\u30FC\u30C9|\u901A\u884C\u8BC1|\u901A\u884C\u8B49|" +
+                "\uC5EC\uAD8C|\uC8FC\uBBFC\uB4F1\uB85D\uC99D|\uC6B4\uC804\uBA74\uD5C8\uC99D|\uC678\uAD6D\uC778\uB4F1\uB85D\uC99D|\u092A\u093E\u0938\u092A\u094B\u0930\u094D\u091F|\u0906\u0927\u093E\u0930|\u092A\u0939\u091A\u093E\u0928 \u092A\u0924\u094D\u0930|\u0921\u094D\u0930\u093E\u0907\u0935\u093F\u0902\u0917 \u0932\u093E\u0907\u0938\u0947\u0902\u0938).{0,20}"
         )
     }
 }

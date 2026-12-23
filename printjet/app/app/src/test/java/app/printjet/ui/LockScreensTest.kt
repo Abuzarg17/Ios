@@ -215,6 +215,30 @@ class LockScreensTest {
     }
 
     @Test
+    fun fiveWrongPinsBringAWaitThatClosingPrintJetDoesNotEnd() {
+        setApp("1357")
+        runBlocking { locks.change { it.copy(tries = emptyMap()) } }
+        show { AppLock { Text("My files") } }
+        rule.runOnIdle { locks.onStop(0) }
+        rule.until { shows("Enter your PIN") }
+        repeat(4) { miss("000$it") }
+        val wait = "Too many wrong PINs. Try again in 30 seconds."
+        miss("0004", wait)
+        rule.shot("app-lock-wait")
+        for (d in "1357") rule.onNodeWithText("$d").performClick()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
+        rule.waitForIdle()
+        assertTrue("not even the right one", empty() && locks.isAppLocked)
+        assertTrue("written down", Locks(locks.file).waits(LockState.APP) > 0)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(31))
+        rule.mainClock.advanceTimeBy(31_000)
+        rule.until { !shows(wait) && locks.waits(LockState.APP) == 0L }
+        type("1357")
+        rule.until { !locks.isAppLocked }
+        rule.until { locks.state.value.tries.isEmpty() }
+    }
+
+    @Test
     fun aLockedStartMakesNothingBeforeThePin() {
         setApp("1357")
         locks.onStop(0)
@@ -379,6 +403,76 @@ class LockScreensTest {
         locks.forgetUnused()
         ask(other)
         rule.until { shows("Other") }
+    }
+
+    @Test
+    fun wrongPinsOfADocumentAreCountedForItAlone() {
+        val (letter, other) = doc("Letter", "1111") to doc("Other", "2222")
+        show { unlock = rememberUnlock() }
+        ask(letter)
+        repeat(4) { miss("000$it") }
+        dialogTap("Cancel")
+        ask(letter)
+        miss("0004", "Too many wrong PINs. Try again in 30 seconds.")
+        dialogTap("Cancel")
+        ask(letter)
+        rule.until { shows("Too many wrong PINs. Try again in 30 seconds.") }
+        rule.onNodeWithText("Forgot it? Remove all PINs").assertExists()
+        dialogTap("Cancel")
+        ask(other)
+        type("2222")
+        rule.until { done.size == 1 }
+    }
+
+    @Test
+    fun leftInTheMiddleOfSeveralPinsTheyAreAskedAgain() {
+        val docs = arrayOf(doc("Letter", "1111"), doc("Other", "2222"))
+        show { AppLock { unlock = rememberUnlock() } }
+        ask(*docs)
+        type("1111")
+        rule.until { shows("Other") }
+        leave()
+        type("2222")
+        rule.until { shows("Letter") }
+        assertEquals("the first one was entered before", emptyList<String>(), done)
+        type("1111")
+        rule.until { done.size == 1 }
+    }
+
+    @Test
+    fun afterLeavingAnOpenDocumentStaysButItsFolderAsksAgain() {
+        val room = room()
+        val letter = library.docs.value.single { it.name == "Letter" }
+        val files = FilesModel(app)
+        show { AppLock { ForgetPins(files) { false }; unlock = rememberUnlock() } }
+        rule.runOnIdle { locks.opened(listOf(room.lock!!.pin)); files.show(letter.id) }
+        later()
+        assertTrue("open", locks.open.value.pins.isNotEmpty())
+        leave()
+        assertEquals("it stays", letter.id, files.shown.value)
+        ask(room)
+        rule.until { shows("Room") }
+        assertEquals(emptyList<String>(), done)
+    }
+
+    @Test
+    fun aDamagedListIsToldOnceAndSaysTheWayToTheSafe() {
+        val dir = File(app.cacheDir, "damaged").apply { deleteRecursively(); mkdirs() }
+        for (n in listOf("a", "b")) File(File(dir, n).apply { mkdirs() }, "$n.txt").writeText("text")
+        val found = Library(dir)
+        locks.seal()
+        var shown by mutableStateOf(true)
+        show { if (shown) StraysNote(found) }
+        rule.until { shows("Look in the Safe") }
+        assertTrue(rule.onAllNodes(hasText("2 have lost their folder and PIN", substring = true)).fetchSemanticsNodes().size == 1)
+        assertTrue(rule.onAllNodes(hasText("Remove all PINs", substring = true)).fetchSemanticsNodes().size == 1)
+        rule.shot("strays")
+        dialogTap("OK")
+        rule.until { !shows("Look in the Safe") }
+        rule.runOnIdle { shown = false }
+        rule.runOnIdle { shown = true }
+        rule.waitForIdle()
+        assertFalse("told once", shows("Look in the Safe"))
     }
 
     @Test

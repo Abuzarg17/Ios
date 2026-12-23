@@ -301,7 +301,7 @@ class PdfToolsModel(app: Application) : PdfModel(app, "pdftools") {
                 PdfTask.SPLIT -> split.value.groups(f.pages)
                 else -> return
             }
-            library.docAt(f.from)?.let { doc -> pages.forEachIndexed { i, p -> ReceiptData.follow(library, doc, made[i], p) } }
+            library.docAt(f.from)?.takeIf { it.changed == f.version }?.let { doc -> pages.forEachIndexed { i, p -> ReceiptData.follow(library, doc, made[i], p) } }
             at += f.pages
         }
     }

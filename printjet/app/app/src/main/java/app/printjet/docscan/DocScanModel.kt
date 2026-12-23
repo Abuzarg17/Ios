@@ -354,6 +354,7 @@ class DocScanModel(app: Application, private val saved: SavedStateHandle = Saved
     /** The document goes, as its only page was deleted: into the bin, or for good if there is none. */
     fun deleteDocument(then: () -> Unit) {
         val doc = _editing.value ?: return
+        if (library.tree[doc.id].let { it != null && it.changed != doc.changed }) return say("“${doc.name}” was changed after you opened it here. Open it again first.")
         _busy.value = "Deleting"
         viewModelScope.launch {
             if (FilePrefs.bin(getApplication())) library.bin(listOf(doc.id)) else library.delete(listOf(doc.id))

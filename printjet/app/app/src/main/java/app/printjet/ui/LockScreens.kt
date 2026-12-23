@@ -84,6 +84,7 @@ import app.printjet.files.ItemLock
 import app.printjet.files.Kind
 import app.printjet.files.Library
 import app.printjet.lock.Biometrics
+import app.printjet.lock.LockState
 import app.printjet.lock.Locks
 import app.printjet.lock.Pins
 import app.printjet.lock.Safe
@@ -127,18 +128,19 @@ fun AppLock(content: @Composable () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     DisposableEffect(lifecycle, locks) {
+        val window = Any()
         val watch = LifecycleEventObserver { _, event ->
             // Turning the phone isn't leaving.
             if (activity?.isChangingConfigurations != true) when (event) {
-                Lifecycle.Event.ON_START -> locks.onStart(SystemClock.elapsedRealtime())
+                Lifecycle.Event.ON_START -> locks.onStart(SystemClock.elapsedRealtime(), window)
                 Lifecycle.Event.ON_RESUME -> locks.onResume()
                 Lifecycle.Event.ON_PAUSE -> locks.onPause()
-                Lifecycle.Event.ON_STOP -> locks.onStop(SystemClock.elapsedRealtime())
+                Lifecycle.Event.ON_STOP -> locks.onStop(SystemClock.elapsedRealtime(), window)
                 else -> {}
             }
         }
         lifecycle.addObserver(watch)
-        onDispose { lifecycle.removeObserver(watch) }
+        onDispose { lifecycle.removeObserver(watch); locks.onGone(window) }
     }
 
     // No screenshots, and nothing to read among the recent apps.
@@ -167,7 +169,10 @@ fun AppLock(content: @Composable () -> Unit) {
 private fun AppLockScreen(locks: Locks, activity: Activity?) {
     val state by locks.state.collectAsState()
     val entry = remember { PinEntry() }
-    val fingerprint = rememberFingerprint("Open PrintJet", state.appFingerprint, forApp = true, onRight = locks::unlockApp)
+    val fingerprint = rememberFingerprint("Open PrintJet", state.appFingerprint, forApp = true) {
+        locks.unlockApp()
+        locks.scope.launch { locks.tried(LockState.APP, right = true) }
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var raised by remember { mutableIntStateOf(0) }
 
@@ -211,6 +216,7 @@ private fun AppLockScreen(locks: Locks, activity: Activity?) {
                     check = { pin -> WRONG.takeUnless { Pins.matches(pin, state.app) } },
                     onRight = { locks.unlockApp() },
                     modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+                    key = LockState.APP,
                     onFingerprint = fingerprint.ask,
                     keySize = 72.dp
                 )
@@ -327,12 +333,13 @@ private fun PinDialog(onCancel: () -> Unit, content: @Composable () -> Unit) {
 
 /**
  * Asks for a PIN until it is right or the user cancels. With [forgot], there is the way out for
- * a forgotten one: all PINs go, once the phone's own lock is passed.
+ * a forgotten one: all PINs go, once the phone's own lock is passed. Tries are counted under [key].
  */
 @Composable
 private fun AskPin(
     title: String,
     note: String,
+    key: String,
     onCancel: () -> Unit,
     isRight: suspend (String) -> Boolean,
     fingerprint: Boolean = false,
@@ -340,11 +347,15 @@ private fun AskPin(
     onRight: (byFingerprint: Boolean) -> Unit
 ) {
     val entry = remember { PinEntry() }
+    val locks = Locks.of(LocalContext.current)
     var removing by rememberSaveable { mutableStateOf(false) }
     if (removing) return RemovePins { removed -> removing = false; if (removed) onCancel() }
-    val finger = rememberFingerprint(title, fingerprint) { onRight(true) }
+    val finger = rememberFingerprint(title, fingerprint) {
+        locks.scope.launch { locks.tried(key, right = true) }
+        onRight(true)
+    }
     PinDialog(onCancel) {
-        PinPad(title, note, entry, check = { if (isRight(it)) null else WRONG }, onRight = { onRight(false) }, onFingerprint = finger.ask) {
+        PinPad(title, note, entry, check = { if (isRight(it)) null else WRONG }, onRight = { onRight(false) }, key = key, onFingerprint = finger.ask) {
             Spacer(Modifier.height(8.dp))
             if (forgot) TextButton(onClick = { removing = true }) { Text("Forgot it? Remove all PINs", color = MaterialTheme.colorScheme.error) }
             TextButton(onClick = onCancel) { Text("Cancel") }
@@ -354,7 +365,7 @@ private fun AskPin(
 
 /**
  * Has a new PIN typed twice. [problem] can refuse one. [fingerprint] is what its switch starts
- * with; without it there is no switch.
+ * with; without it there is no switch. [key]: what the first one is counted under, if a refused one tells something.
  */
 @Composable
 private fun NewPin(
@@ -362,6 +373,7 @@ private fun NewPin(
     note: String,
     onCancel: () -> Unit,
     fingerprint: Boolean? = null,
+    key: String? = null,
     problem: suspend (String) -> String? = { null },
     onMade: (pin: String, fingerprint: Boolean) -> Unit
 ) {
@@ -374,7 +386,8 @@ private fun NewPin(
             note = null,
             entry = entry,
             check = { pin -> if (first == null) problem(pin) else if (pin == first) null else "Not the same PIN. Try again." },
-            onRight = { pin -> if (first == null) first = pin else onMade(pin, finger) }
+            onRight = { pin -> if (first == null) first = pin else onMade(pin, finger) },
+            key = key.takeIf { first == null }
         ) {
             if (fingerprint != null) FingerprintSwitch(finger) { finger = it }
             // Under the keys: in large text it would push them off the screen.
@@ -481,42 +494,53 @@ private fun needs(tree: DocTree, docs: List<Doc>, locks: Locks, inside: Boolean)
     }
 }.distinctBy { it.safe ?: it.lock?.pin }.filterNot { if (it.lock != null) it.lock.pin in locks.open.value.pins else it.safe == locks.open.value.safe }
 
+/** What is asked for: [needs], for [docs], to go on with [then]. [leaves]: how often PrintJet had been left when it began. */
+private class Asked(val docs: List<Doc>, val inside: Boolean, val needs: List<Need>, val leaves: Int, val then: () -> Unit)
+
 /** [Unlock], with its dialogs. */
 @Composable
 fun rememberUnlock(): Unlock {
     val context = LocalContext.current
     val locks = remember { Locks.of(context) }
-    var job by remember { mutableStateOf<Pair<List<Need>, () -> Unit>?>(null) }
+    var job by remember { mutableStateOf<Asked?>(null) }
     var at by remember { mutableIntStateOf(0) }
-    val unlock = remember(locks) {
-        fun ask(docs: List<Doc>, inside: Boolean, then: () -> Unit) {
-            val needs = needs(Library.of(context).tree, docs, locks, inside)
-            if (needs.isEmpty()) then() else {
-                at = 0
-                job = needs to then
-            }
+    fun ask(docs: List<Doc>, inside: Boolean, then: () -> Unit) {
+        val needs = needs(Library.of(context).tree, docs, locks, inside)
+        if (needs.isEmpty()) then() else {
+            at = 0
+            job = Asked(docs, inside, needs, locks.leaves, then)
         }
+    }
+    val unlock = remember(locks) {
         Unlock(open = { docs, then -> ask(docs, false, then) }, ask = { docs, then -> ask(docs, true, then) })
     }
-    job?.let { (needs, then) ->
+    job?.let { asked ->
+        val needs = asked.needs
         var finger by remember(needs) { mutableStateOf(false) }
         val need = needs[at]
         fun next(byFingerprint: Boolean) {
+            if (locks.leaves != asked.leaves) {
+                // PrintJet was left meanwhile: what was entered or open before that has to be entered again.
+                job = null
+                locks.opened(listOfNotNull(need.lock?.pin), need.safe)
+                return ask(asked.docs, asked.inside, asked.then)
+            }
             finger = finger || byFingerprint
             // One look or touch opens all that allow it.
             val left = (at + 1..needs.lastIndex).firstOrNull { !(finger && needs[it].lock?.fingerprint == true) }
             if (left != null) at = left else {
                 job = null
                 locks.opened(needs.mapNotNull { it.lock?.pin }, needs.firstNotNullOfOrNull { it.safe })
-                then()
+                asked.then()
             }
         }
-        key(at) {
+        key(asked, at) {
             AskPin(
                 need.name,
                 (if (need.lock != null) "Enter its PIN." else "Enter the PIN of the Safe.") + if (needs.size > 1) " ${at + 1} of ${needs.size}" else "",
+                key = need.lock?.pin ?: LockState.SAFE,
                 onCancel = { job = null },
-                isRight = { pin -> if (need.lock != null) Pins.matches(pin, need.lock.pin) else locks.safePin(pin)?.folder == need.safe },
+                isRight = { pin -> if (need.lock != null) Pins.matches(pin, need.lock.pin) else locks.askedSafe(pin)?.folder == need.safe },
                 fingerprint = need.lock?.fingerprint == true,
                 onRight = ::next
             )
@@ -566,6 +590,30 @@ fun ForgetPins(files: FilesModel, isWorking: () -> Boolean) {
     }
 }
 
+/** Says once that documents are in the Safe because the list of My files was damaged ([Library.strays]). */
+@Composable
+fun StraysNote(library: Library) {
+    val locks = Locks.of(LocalContext.current)
+    var count by remember(library) { mutableIntStateOf(library.strays) }
+    if (count == 0) return
+    fun close() {
+        library.toldOfStrays()
+        count = 0
+    }
+    AlertDialog(
+        onDismissRequest = ::close,
+        title = { Text("Look in the Safe") },
+        text = {
+            Text(
+                "PrintJet's list of your files was damaged. No file is lost, but ${if (count == 1) "one has" else "$count have"} lost " +
+                    "${if (count == 1) "its" else "their"} folder and PIN. So that nothing private shows, ${if (count == 1) "it is" else "they are"} in the Safe now." +
+                    if (locks.state.value.safe == LockState.SEALED) " To get there, go to Settings, PIN, and tap “Remove all PINs”. Your phone's own lock is asked first." else ""
+            )
+        },
+        confirmButton = { TextButton(onClick = ::close) { Text("OK") } }
+    )
+}
+
 /**
  * For a list to choose from. What is unlocked while it is on the screen stays so: the user goes
  * into locked folders and the Safe there, and would be asked for that PIN again at each document.
@@ -613,7 +661,7 @@ fun LockDialog(doc: Doc, onDone: () -> Unit) {
         onDone()
     }
     if (lock != null) AskPin(
-        doc.name, "Enter its PIN to remove it.", onDone, { Pins.matches(it, lock.pin) }, lock.fingerprint
+        doc.name, "Enter its PIN to remove it.", lock.pin, onDone, { Pins.matches(it, lock.pin) }, lock.fingerprint
     ) { set { null } }
     else NewPin(
         "Create a PIN",
@@ -678,7 +726,7 @@ private fun SafeDialogs(step: SafeStep?, go: (SafeStep?) -> Unit) {
     @Composable
     fun ask(title: String, note: String, next: (SafePin) -> Unit) {
         var which by remember { mutableStateOf<SafePin?>(null) }
-        AskPin(title, note, close, isRight = { pin -> locks.safePin(pin).also { which = it } != null }) { which?.let(next) }
+        AskPin(title, note, LockState.SAFE, close, isRight = { pin -> locks.askedSafe(pin).also { which = it } != null }) { which?.let(next) }
     }
     when (step) {
         null -> {}
@@ -707,7 +755,7 @@ private fun SafeDialogs(step: SafeStep?, go: (SafeStep?) -> Unit) {
             dismissButton = { TextButton(onClick = { close(); step.then() }) { Text("Not now") } }
         )
         is SafeStep.NewFalse -> NewPin(
-            "Create a false PIN", "It must be different from the PIN of your Safe.", { close(); step.then() }, problem = { pin -> TAKEN.takeIf { locks.safePin(pin) != null } }
+            "Create a false PIN", "It must be different from the PIN of your Safe.", { close(); step.then() }, key = LockState.NEW_SAFE, problem = { pin -> TAKEN.takeIf { locks.safePin(pin) != null } }
         ) { pin, _ ->
             close()
             save {
@@ -739,7 +787,7 @@ private fun SafeDialogs(step: SafeStep?, go: (SafeStep?) -> Unit) {
             dismissButton = { TextButton(onClick = close) { Text("Keep it") } }
         )
         SafeStep.Change -> ask("Change the Safe's PIN", "Enter the PIN you have now.") { go(SafeStep.ChangeTo(it)) }
-        is SafeStep.ChangeTo -> NewPin("Create a new PIN", "For the Safe.", close, problem = { pin -> TAKEN.takeIf { locks.safePin(pin) != null } }) { pin, _ ->
+        is SafeStep.ChangeTo -> NewPin("Create a new PIN", "For the Safe.", close, key = LockState.NEW_SAFE, problem = { pin -> TAKEN.takeIf { locks.safePin(pin) != null } }) { pin, _ ->
             close()
             save {
                 val kept = Pins.keep(pin)
@@ -826,9 +874,9 @@ fun LockSettings() {
     if (appPin) {
         val kept = remember { state.app }
         val close = { appPin = false }
-        if (kept != null) AskPin("Turn off the app PIN", "Enter it once more.", close, { Pins.matches(it, kept) }, state.appFingerprint, forgot = false) {
+        if (kept != null) AskPin("Turn off the app PIN", "Enter it once more.", LockState.APP, close, { Pins.matches(it, kept) }, state.appFingerprint, forgot = false) {
             close()
-            locks.save(context) { locks.change { it.copy(app = null, appFingerprint = false) } }
+            locks.save(context) { locks.change { it.copy(app = null, appFingerprint = false, tries = it.tries - LockState.APP) } }
         } else NewPin(
             "Create a PIN",
             "Remember it well. If you forget it, PrintJet has to be installed again, and My files are lost.",

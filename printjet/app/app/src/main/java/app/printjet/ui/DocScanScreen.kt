@@ -164,6 +164,7 @@ fun DocScanScreen(doc: DocScanModel, host: ToolHost, onScanMore: () -> Unit, onA
         identity = pages.any(doc.papers::isIdentity),
         side = doc::side,
         pages = doc::order,
+        version = editing?.changed,
         mark = doc::asPrivate,
         onSaved = doc::kept,
         make = { listOf(doc.buildPdf(searchable = true)) }

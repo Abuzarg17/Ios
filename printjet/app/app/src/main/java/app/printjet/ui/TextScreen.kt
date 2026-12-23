@@ -200,12 +200,9 @@ private fun Editor(model: TextModel, work: TextWork, page: Int, onPage: (Int) ->
     val now = pages.getOrNull(n)
     val some = pages.any { !it?.text.isNullOrBlank() }
 
-    // Another tool may have changed the document since: then its place isn't this text's any more.
-    val docs by remember { Library.of(context) }.docs.collectAsState()
-    val place = remember(docs, work) { work.from.takeIf { model.doc() != null } }
     val output = rememberOutput(
         host, model::say, names = { listOf(model.fileName(format)) }, from = work.files, auto = AutoFolder.CONVERTED, side = { model.side },
-        canReplace = format == TextFormat.PAGES, place = place, secret = work.typed, onSaved = model::saved
+        mark = { if (format == TextFormat.PAGES && model.doc()?.signed == true) it.copy(signed = true) else it }, canReplace = format == TextFormat.PAGES, place = work.from, version = work.version, secret = work.typed, onSaved = model::saved
     ) { model.make(format) }
     val busy = doing ?: if (output.working) "Saving" else null
     val free = busy == null
@@ -276,8 +273,8 @@ private fun Editor(model: TextModel, work: TextWork, page: Int, onPage: (Int) ->
         }
     }
 
-    if (saving) TextSaveSheet(work, format, output, model.fixed(), { chosen = it }, onReplace = { if (work.typed) replacing = true else output.replace() }) { saving = false }
-    if (replacing) Question("Replace the document?", "$NO_PASSWORD Anyone who gets the file can open it.", "Replace", "Cancel", { replacing = false }) { replacing = false; output.replace() }
+    if (saving) TextSaveSheet(work, format, output, model.fixed(), { chosen = it }, onReplace = { if (!output.isStale && (work.typed || model.lost() != null)) replacing = true else output.replace() }) { saving = false }
+    if (replacing) Question("Replace the document?", listOfNotNull(if (work.typed) "$NO_PASSWORD Anyone who gets the file can open it." else null, model.lost()).joinToString(" "), "Replace", "Cancel", { replacing = false }) { replacing = false; output.replace() }
     if (looking) TextDetails(names.orEmpty() + details, busy, message ?: if (names?.isEmpty() == true) "No names were found." else null, if (Claude.available && names == null) model::findNames else null) { looking = false; model.say(null) }
 }
 

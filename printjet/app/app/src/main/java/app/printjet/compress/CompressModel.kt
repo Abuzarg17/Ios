@@ -128,7 +128,8 @@ class CompressModel(app: Application) : PdfModel(app, COPIES) {
             var folder: File? = null
             try {
                 before?.cancelAndJoin()
-                val doc = docOf(file)
+                // What lies beside a newer version belongs to other pages.
+                val doc = docOf(file)?.takeIf { it.changed == file.version }
                 drop()
                 val to = File(File(getApplication<Application>().cacheDir, MADE), "$RUN-${System.nanoTime()}").also { folder = it }
                 val out = File(to, "${Library.clean(file.name)}.pdf")

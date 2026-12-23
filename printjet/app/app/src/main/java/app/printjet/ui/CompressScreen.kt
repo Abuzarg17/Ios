@@ -55,6 +55,7 @@ import app.printjet.compress.ToCompress
 import app.printjet.compress.sizeText
 import app.printjet.files.Kind
 import app.printjet.pdftools.PdfFile
+import app.printjet.pdftools.PdfTraits
 import app.printjet.zip.ZipWork
 import java.util.Date
 import kotlin.math.roundToInt
@@ -73,8 +74,7 @@ fun CompressScreen(model: CompressModel, host: ToolHost) {
     val facts by produceState<ToCompress?>(null, file) { value = null; value = file?.let { model.look(it) } }
     val output = rememberOutput(
         host, model::say, { listOf("${file?.name}.pdf") }, listOfNotNull(file?.from), side = { model.side },
-        mark = { new -> file?.let(model::docOf)?.let { new.copy(signed = it.signed) } ?: new },
-        secret = file?.hadPassword == true, onSaved = model::given, make = model::shared
+        version = file?.version, secret = file?.hadPassword == true, onSaved = model::given, make = model::shared
     )
     SideEffect { model.saving = { output.working } }
     val choose = rememberFilePicker(setOf(Kind.PDF)) { model.add(it, single = true) }
@@ -123,7 +123,7 @@ fun CompressScreen(model: CompressModel, host: ToolHost) {
                 if (done == null) Button(onClick = model::compress, enabled = ready) { Text("Compress") }
                 else {
                     OutlinedButton(onClick = output::print, enabled = free) { Icon(Icons.Outlined.Print, contentDescription = "Print", modifier = Modifier.size(18.dp)) }
-                    SaveButton(output, enabled = free)
+                    SaveButton(output, enabled = free, lost = PdfTraits.lost(signed = facts?.signed == true))
                 }
             }
         }

@@ -517,8 +517,11 @@ class ZipScreenTest {
             val waiting = !main.isIdle
             (library.docs.value.size == 4).also { if (!it && waiting) main.runOneTask() }
         }
-        rule.waitUntil(15_000) { !main.isIdle }
-        main.runOneTask()
+        // If adding was over at once, the work went on in the same turn and has heard of it: there may be no turn left to wait for.
+        if (model.work.value?.canStop == true) {
+            rule.waitUntil(15_000) { !main.isIdle || model.work.value?.canStop != true }
+            if (model.work.value?.canStop == true) main.runOneTask()
+        }
         rule.runOnUiThread { model.cancel() }
         rule.until { model.work.value == null }
         assertNotNull("the folder is there, so the screen is told of it", model.done.value)

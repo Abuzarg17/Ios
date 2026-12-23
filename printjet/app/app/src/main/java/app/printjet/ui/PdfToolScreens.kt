@@ -212,7 +212,9 @@ fun PdfToolScreen(task: PdfTask, model: PdfToolsModel, host: ToolHost) {
         // The others say it in a line of their own, where there is room for it.
         unlocks = task == PdfTask.SIGN || task == PdfTask.WATERMARK,
         canPrint = task != PdfTask.PROTECT && made == 1,
-        mark = { if (task == PdfTask.SIGN) it.copy(signed = true) else it },
+        mark = { if (task == PdfTask.SIGN || task == PdfTask.MERGE && originals.docs.any { d -> d.signed }) it.copy(signed = true) else it },
+        // With a password, the text would lie open beside it.
+        anew = if (task == PdfTask.SIGN || task == PdfTask.WATERMARK) ({ emptySet() }) else null,
         // Some of its pages can't take a document's place: the others would be lost.
         canReplace = task != PdfTask.SPLIT,
         // Protect says it of a scan in a line of its own.
@@ -319,7 +321,9 @@ private fun rememberOriginals(files: List<PdfFile>, model: PdfToolsModel): Origi
         docs, leave, bin,
         setLeave = { on -> if (on) unlock.ask(docs) { model.leaving.value = locked } else model.leaving.value = null },
         onKept = { kept ->
-            val go = docs.map { it.id } - kept.map { it.id }.toSet()
+            val new = kept.map { it.id }.toSet()
+            // As they were when their pages were taken.
+            val go = docs.filter { it.id !in new }.map { d -> d.copy(changed = files.first { library.docAt(it.from)?.id == d.id }.version ?: d.changed) }
             // Pages that are in no new file would be lost with the original.
             if (leave && model.heldAll && go.isNotEmpty()) {
                 val sure = bin || CompletableDeferred<Boolean>().let { answer ->
@@ -330,12 +334,12 @@ private fun rememberOriginals(files: List<PdfFile>, model: PdfToolsModel): Origi
                         asking = null
                     }
                 }
-                val said = runCatching {
-                    if (sure) if (bin) library.bin(go) else library.delete(go)
-                }.exceptionOrNull()
+                val done = runCatching { if (sure) library.removeUnchanged(go, bin) else emptyList() }
+                val said = done.exceptionOrNull()
                 if (said is CancellationException) throw said
                 // The new file is safe, so this is no reason to stop.
                 if (said != null) Toast.makeText(context, "The originals couldn't be removed. They are still in My files.", Toast.LENGTH_LONG).show()
+                done.getOrNull()?.firstOrNull()?.let { Toast.makeText(context, "“${it.name}” was changed after you opened it here, so it stays in My files.", Toast.LENGTH_LONG).show() }
             }
         }
     )

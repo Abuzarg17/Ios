@@ -1,6 +1,7 @@
 package app.printjet
 
 import android.app.Application
+import app.printjet.lock.LOCKED_DOCUMENT
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -100,10 +101,25 @@ class PrintStore(context: Context) {
         get() = prefs.getBoolean("notifications_asked", false)
         set(value) = prefs.edit().putBoolean("notifications_asked", value).apply()
 
-    fun addHistory(entry: HistoryEntry): List<HistoryEntry> {
-        val list = (listOf(entry) + history()).take(20)
-        prefs.edit().putString("history", JSONArray(list.map { it.toJson() }).toString()).apply()
-        return list
+    fun addHistory(entry: HistoryEntry): List<HistoryEntry> = synchronized(changed) {
+        (listOf(entry) + history()).take(20).also(::keep)
+    }
+
+    /** Takes the names away that [isPrivate] says may not be told any more. */
+    fun hideNames(isPrivate: (HistoryEntry) -> Boolean) = synchronized(changed) {
+        val old = history()
+        val new = old.map { if (isPrivate(it)) it.copy(title = LOCKED_DOCUMENT) else it }
+        if (new != old) {
+            keep(new)
+            changed.value++
+        }
+    }
+
+    private fun keep(list: List<HistoryEntry>) = prefs.edit().putString("history", JSONArray(list.map { it.toJson() }).toString()).apply()
+
+    companion object {
+        /** Counts how often [hideNames] changed something, for the lists on the screen. */
+        val changed = MutableStateFlow(0)
     }
 }
 
@@ -305,6 +321,7 @@ class AppModel(app: Application, private val saved: SavedStateHandle = SavedStat
                 }
             }
         }
+        viewModelScope.launch { PrintStore.changed.collect { _history.value = store.history() } }
         store.lastPrinterKey?.let { key -> publishShareTarget(key, store.lastPrinterName ?: "printer") }
         // Ask the chosen printer how it is whenever the choice changes.
         viewModelScope.launch {

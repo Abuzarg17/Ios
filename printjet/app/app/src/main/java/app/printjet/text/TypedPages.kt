@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import app.printjet.markup.Redaction
 import app.printjet.pdftools.PdfPictures
 import app.printjet.pdftools.PdfStamp
+import app.printjet.pdftools.dropSignatures
 import app.printjet.pdftools.fit
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -48,6 +49,7 @@ object TypedPages {
                     }
                 }
                 SearchText.write(doc, pages.withIndex().filter { (_, p) -> p != null && (p.source != TextSource.SEEN || p.handwritten) }.associate { (i, p) -> i to p!! })
+                doc.dropSignatures()
                 doc.save(out)
             }
         } catch (e: Throwable) {

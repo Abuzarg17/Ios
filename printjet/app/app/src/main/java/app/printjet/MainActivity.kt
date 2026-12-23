@@ -125,6 +125,7 @@ import app.printjet.ui.PrinterPickerSheet
 import app.printjet.ui.PrintersScreen
 import app.printjet.ui.RecentDocs
 import app.printjet.ui.SettingsScreen
+import app.printjet.ui.StraysNote
 import app.printjet.ui.Tool
 import app.printjet.ui.ToolScreens
 import app.printjet.ui.findActivity
@@ -290,6 +291,7 @@ fun PrintJetApp(model: AppModel, checkUpdates: Boolean = true) {
     val locks = remember { Locks.of(context) }
     ForgetPins(library) { tools.current != null }
     LaunchedEffect(library) { hidePrivateNames(context, library.library) }
+    StraysNote(library.library)
     // A document or folder of My files, from a reminder, Home or a tool that has just made it; or the place [around] it.
     val show: (String, Boolean) -> Unit = { id, around ->
         library.library.tree[id]?.let { d ->

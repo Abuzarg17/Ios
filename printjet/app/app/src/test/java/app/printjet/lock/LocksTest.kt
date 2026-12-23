@@ -109,6 +109,112 @@ class LocksTest {
         assertFalse(locks.isAppLocked)
     }
 
+    /** The phone's clock since it was started, in seconds. */
+    private var up = 50_000L
+    private fun started() = Locks(locks.file) { up * 1000 }
+    private fun Locks.left(key: String = "doc") = waits(key) / 1000
+    private fun Locks.wrong(times: Int, key: String = "doc") = runBlocking { repeat(times) { tried(key, right = false) } }
+
+    @Test
+    fun fromTheFifthWrongPinOnThereIsAWait() {
+        locks = started()
+        assertEquals(
+            "more and more, up to a quarter of an hour", listOf<Long>(0, 0, 0, 0, 30, 60, 300, 900, 900, 900),
+            List(10) { locks.wrong(1); locks.left() }
+        )
+        assertEquals("only for that one", 0, locks.left("other"))
+        up += 600
+        assertEquals("it runs down", 300, locks.left())
+        assertEquals("also after PrintJet was closed", 300, started().left())
+        up += 300
+        assertEquals(0, locks.left())
+        locks.wrong(1)
+        assertEquals("the next wrong one waits as long", 900, locks.left())
+        up += 900
+        runBlocking { locks.tried("doc", right = true) }
+        locks.wrong(4)
+        assertEquals("a right one ends the counting", 0, locks.left())
+    }
+
+    @Test
+    fun aRestartOfThePhoneBeginsTheWaitAgain() {
+        locks = started()
+        locks.wrong(8)
+        up = 20
+        val again = started()
+        assertEquals(900, again.left())
+        // It is written down that it began again.
+        val end = System.nanoTime() + 10_000_000_000
+        while ("50000000" in locks.file.readText() && System.nanoTime() < end) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(20) }
+        up = 620
+        assertEquals("nobody is locked out", 300, again.left())
+        assertEquals("closing PrintJet doesn't begin it once more", 300, started().left())
+    }
+
+    @Test
+    fun theFalsePinDoesNotHelpToLookForTheRealOne() = runBlocking {
+        locks = started()
+        val (real, decoy) = Pins.keep("1111") to Pins.keep("2222")
+        locks.change { it.copy(safe = real, decoy = decoy) }
+        for (pin in listOf("0001", "0002", "2222", "0003", "0004", "2222", "0005")) locks.tried(LockState.SAFE, right = locks.askedSafe(pin) != null)
+        assertEquals(30, locks.left(LockState.SAFE))
+        repeat(5) { locks.tried(LockState.NEW_SAFE, right = true) }
+        assertEquals("nor does making new ones", 30, locks.left(LockState.NEW_SAFE))
+        locks.askedSafe("1111")
+        assertEquals("the real one ends the counting", 0, locks.left(LockState.SAFE))
+        up += 90_000
+        locks.wrong(1)
+        assertEquals("after a day nothing is left of it", setOf("doc"), locks.state.value.tries.keys)
+    }
+
+    @Test
+    fun wrongPinsCountEvenIfTheyCannotBeSaved() {
+        val inTheWay = File(folder.root, "full").apply { writeText("a file, not a folder") }
+        locks = Locks(File(inTheWay, "locks.json")) { up * 1000 }
+        locks.wrong(5)
+        assertEquals(30, locks.left())
+    }
+
+    @Test
+    fun pinsThatCannotBeReadLeaveTheSafeClosedAndNobodyLockedOut() = runBlocking {
+        withAppPin()
+        val secret = library.add(file("secret.txt"), folder = Library.SAFE)
+        locks.file.writeText("{")
+        val again = started()
+        assertFalse(again.isAppLocked)
+        assertNull("no PIN opens it", again.safePin("1234"))
+        assertTrue(again.state.value.safe != null)
+        again.removeAll(library)
+        assertFalse("but the phone's own lock does", library.tree.isInSafe(library.tree[secret.id]!!))
+        assertNull(started().state.value.safe)
+        assertNull("the first start has no Safe's PIN", Locks(File(folder.root, "new.json")).state.value.safe)
+    }
+
+    @Test
+    fun afterLeavingNoPinCountsAnyMore() {
+        fun open() = locks.run { opened(listOf("folder", "doc"), Library.SAFE); useAll("tool") }
+        locks.onStart(0, "a"); locks.onResume()
+        open()
+        locks.onPause(); locks.onStop(1, "a")
+        assertEquals("though a tool is still at work", Locks.Open(), locks.open.value)
+        locks.onStart(2, "a"); locks.onResume()
+
+        open()
+        locks.onOwnScreen(); locks.onPause(); locks.onStop(3, "a")
+        locks.onStart(1000, "a"); locks.onResume()
+        assertEquals("back from the camera", Locks.Open(setOf("folder", "doc"), Library.SAFE), locks.open.value)
+        locks.onOwnScreen(); locks.onPause(); locks.onStop(1000, "a")
+        locks.onStart(1001 + Locks.OWN_SCREEN_MS, "a"); locks.onResume()
+        assertEquals("away for too long", Locks.Open(), locks.open.value)
+
+        open()
+        locks.onPause(); locks.onStart(5, "b"); locks.onResume(); locks.onStop(6, "a")
+        assertEquals("another window of PrintJet came over it", setOf("folder", "doc"), locks.open.value.pins)
+        locks.onPause(); locks.onStop(7, "b")
+        assertEquals(Locks.Open(), locks.open.value)
+        assertEquals(3, locks.leaves)
+    }
+
     private fun keepOpen(docs: List<Doc>, folder: String?) {
         locks.use("window", library.tree, docs, folder)
         locks.forgetUnused()

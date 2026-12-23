@@ -18,11 +18,14 @@ import app.printjet.ai.Claude
 import app.printjet.convert.Format
 import app.printjet.files.Doc
 import app.printjet.files.DocNames
+import app.printjet.files.Kind
 import app.printjet.files.Library
+import app.printjet.markup.MarkupModel
 import app.printjet.pdftools.LockedPdf
 import app.printjet.pdftools.LockedPdfException
 import app.printjet.pdftools.PdfPictures
 import app.printjet.pdftools.PdfTools
+import app.printjet.pdftools.PdfTraits
 import app.printjet.pdftools.fit
 import app.printjet.scan.DocFilter
 import app.printjet.scan.JpegInfo
@@ -326,6 +329,7 @@ class TextModel(app: Application) : AndroidViewModel(app), ToolModel {
             else with(DocText) { OwnText.of(made.file) { job.ensureActive() }.map { p -> p?.takeIf { it.hasOwn() } } }
             List(made.pages) { before?.get(it) ?: own.getOrNull(it) }
         }
+        signed = withContext(Dispatchers.IO) { library.docAt(made.from)?.takeIf { it.kind == Kind.PDF }?.let { PdfTools.isSigned(library.fileOf(it)) } == true }
         read = known
         _work.value = made
         set(known)
@@ -661,10 +665,13 @@ class TextModel(app: Application) : AndroidViewModel(app), ToolModel {
             when (format) {
                 TextFormat.PAGES -> {
                     PdfTools.init(app)
-                    val changed = pages.indices.filter { pages[it] != null && needsText(pages[it]!!, read[it]) }.associateWith { pages[it]!! }
+                    val changed = toWrite(pages)
                     val job = currentCoroutineContext()
                     SearchText.write(work.file, out, changed) { job.ensureActive() }
-                    side = sideWith(pages.mapIndexed { i, p -> if (p?.source == TextSource.SEEN) read[i] else p?.copy(source = TextSource.UNSEEN) }, doc())
+                    side = sideWith(pages.mapIndexed { i, p -> if (p?.source == TextSource.SEEN) read[i] else p?.copy(source = TextSource.UNSEEN) }, doc()).also {
+                        // Edit PDF would go on from the pages as they were before this text was on them.
+                        if (changed.isNotEmpty()) File(it, MarkupModel.KEPT).deleteRecursively()
+                    }
                 }
                 TextFormat.PDF -> TextFiles.writePdf(app, pages, out)
                 TextFormat.WORD -> TextFiles.writeWord(pages, out)
@@ -676,6 +683,17 @@ class TextModel(app: Application) : AndroidViewModel(app), ToolModel {
             throw e
         }
         listOf(out)
+    }
+
+    /** The pages whose text goes into the document. */
+    private fun toWrite(pages: List<TextPage?>): Map<Int, TextPage> = pages.indices.filter { pages[it] != null && needsText(pages[it]!!, read[it]) }.associateWith { pages[it]!! }
+
+    /** The document carries a digital signature. */
+    private var signed = false
+
+    /** What goes when the document is replaced now, [converted] by the pages with the handwriting typed; null if nothing does. */
+    fun lost(converted: Boolean = false): String? = doc()?.let { d ->
+        PdfTraits.lost(signed, scanned = converted && d.scanned, edited = (converted || toWrite(_pages.value).isNotEmpty()) && MarkupModel.isKept(library.side(d)))
     }
 
     /** The unseen text of a page is written if it has none, or another one now. */

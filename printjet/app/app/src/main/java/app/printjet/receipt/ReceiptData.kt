@@ -38,6 +38,7 @@ object ReceiptData {
     /** Keeps [pages] with [doc], unless no receipt was found and it isn't known as one with receipts. Blocking; throws a sentence for the user. */
     fun keep(library: Library, doc: Doc, pages: List<ReadPage>) {
         check(library.tree[doc.id] != null) { "This document is gone from My files, so its data can't be kept." }
+        check(library.tree[doc.id]?.changed == doc.changed) { "“${doc.name}” was changed after you opened it here, so its data can't be kept. Open it again." }
         if (has(library, doc) || pages.any { it.receipt != null }) write(library.side(doc), pages)
     }
 
@@ -62,9 +63,9 @@ object ReceiptData {
         write(to, (read(to) + new).distinctBy { it.page }.sortedBy { it.page })
     }
 
-    /** The same for pages of the document [from] that are in [to] now. */
+    /** The same for pages of the document [from] that are in [to] now. If there is a newer version of [from] by now, its data belongs to other pages. */
     suspend fun follow(library: Library, from: Doc, to: Doc, pages: List<Int?>?) {
-        if (has(library, from) && (pages != null || isSame(from.pages, to.pages))) library.beside(to) { follow(library.side(from), it, pages) }
+        if (library.tree[from.id]?.changed == from.changed && has(library, from) && (pages != null || isSame(from.pages, to.pages))) library.beside(to) { follow(library.side(from), it, pages) }
     }
 
     /** Whether a file with [new] pages has those of one with [old], if nobody says anything else. 0: a password hides how many there are. */
