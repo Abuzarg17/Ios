@@ -87,6 +87,7 @@ targets:
       - Sources/PrintJet/Models.swift
       - Sources/PrintJet/Imposition.swift
       - Sources/PrintJet/PrintDocument.swift
+      - Sources/PrintJet/RealSize.swift
       - Sources/PrintJet/Printing.swift
       - Sources/PrintJet/Imaging/PhotoSource.swift
       - Sources/PrintJet/Imaging/PhotoSource+UIImage.swift

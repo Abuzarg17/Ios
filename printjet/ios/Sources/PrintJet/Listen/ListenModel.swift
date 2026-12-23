@@ -248,7 +248,7 @@ final class ListenModel: ObservableObject {
                 try Task.checkCancellation()
             }
             // The voice would say "asterisk".
-            let script = ListenScript(pages: [summary.replacingOccurrences(of: #"(?m)^#+ |[*`]"#, with: "", options: .regularExpression)])
+            let script = ListenScript(pages: [summary.replacingOccurrences(of: #"(?m)^#+ |^\|[-:| ]+\|$|[*`|]"#, with: "", options: .regularExpression)])
             guard !script.sentences.isEmpty else { throw LibraryError("The AI gave no summary. Try again.") }
             kept.summary = summary
             kept.summaryOf = mark
@@ -303,7 +303,7 @@ final class ListenModel: ObservableObject {
         // Not if the user has paused it: something else may be playing by now.
         if now?.isOn != false { player.prepare() }
         run += 1
-        let mine = run, time = ListenTime("Read aloud")
+        let mine = run, time = BackgroundTime("Read aloud")
         job = Task {
             var problem: String?
             do { try await block() } catch is CancellationError {} catch { problem = ToolJob.sentence(error) }
@@ -327,21 +327,5 @@ final class ListenModel: ObservableObject {
         job = nil
         run += 1
         work = nil
-    }
-}
-
-/// Some time for work that isn't done yet when PrintJet leaves the screen. Once it reads aloud it has all the time.
-@MainActor
-final class ListenTime {
-    private var id = UIBackgroundTaskIdentifier.invalid
-
-    init(_ name: String) {
-        // Must be over before that returns, or iOS closes the app.
-        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in MainActor.assumeIsolated { self?.end() } }
-    }
-
-    func end() {
-        if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
-        id = .invalid
     }
 }

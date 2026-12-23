@@ -40,7 +40,7 @@ struct TranslateView: View {
         .toolbar(.hidden, for: .tabBar)
         .navigationBarBackButtonHidden(model.holdsBack)
         .toolbar {
-            if model.holdsBack { ToolbarItem(placement: .cancellationAction) { Button { model.back() } label: { Image(systemName: "chevron.backward") }.accessibilityLabel("Back") } }
+            if model.holdsBack { ToolbarItem(placement: .cancellationAction) { Button { model.back() } label: { Image(systemName: "chevron.backward") }.tint(.primary).accessibilityLabel("Back") } }
         }
         .modifier(TranslateQuestions(model: model) { leave() })
         .alert("That didn't work", isPresented: Binding(get: { model.message != nil && model.work == nil }, set: { if !$0 { model.message = nil } })) {
@@ -280,6 +280,8 @@ private struct TranslateBar<Actions: View>: View {
             actions
         }
         .controlSize(.large)
+        // Larger would leave no room for the words beside the buttons.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
@@ -465,14 +467,16 @@ private struct TranslateResult: View {
 
     private func again() {
         guard let to = desk.language else { return }
-        // As it was read before, whatever was set in the list meanwhile.
-        model.desk?.chooseLanguage()
+        model.desk?.asBefore()
         model.translate(to)
     }
 
     private var bar: some View {
         TranslateBar(title: desk.shown.title, detail: desk.isUnsaved ? "Not saved" : "Saved") {
-            if model.busy { ProgressView().frame(minWidth: 44, minHeight: 44) } else {
+            if model.busy {
+                ProgressView()
+                Button("Cancel") { model.cancel() }.secondaryActionStyle()
+            } else {
                 Button { model.make { file, _ in sharing = MadeFiles(urls: [file]) } } label: { Image(systemName: "square.and.arrow.up").frame(minHeight: 24) }
                     .secondaryActionStyle()
                     .accessibilityLabel("Share")

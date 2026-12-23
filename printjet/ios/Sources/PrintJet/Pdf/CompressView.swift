@@ -99,10 +99,10 @@ struct CompressView: View {
 
     /// Its pages look the same, so it is still what [doc] was.
     private func keeping(_ doc: Doc?) -> Keeping {
-        Keeping(from: files.docs, replaces: files.original, keepsBeside: true) {
+        Keeping(from: files.docs, replaces: files.original, keepsBeside: true, set: {
             $0.signed = doc?.signed == true
             $0.scanned = doc?.scanned == true
-        }
+        })
     }
 
     private func row(_ l: CompressLevel, _ file: OpenPdf, _ done: Int?) -> some View {

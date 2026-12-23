@@ -46,3 +46,8 @@ struct DocScanCamera: UIViewControllerRepresentable {
         }
     }
 }
+
+/// Whether this iPhone can scan with its camera.
+enum ScanSession {
+    static var cameraAvailable: Bool { VNDocumentCameraViewController.isSupported }
+}

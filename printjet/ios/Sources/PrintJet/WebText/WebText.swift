@@ -129,7 +129,7 @@ final class WebText: ObservableObject {
         }
     }
 
-    nonisolated private static func readText(_ url: URL) -> String? {
+    nonisolated static func readText(_ url: URL) -> String? {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         var encoding = String.Encoding.utf8

@@ -74,7 +74,7 @@ struct TextCorrecting: View {
         .onChange(of: focus) { _, now in if let now { chosen = now.part } }
         // After the sheet has gone: what follows shows screens of its own.
         .sheet(isPresented: $saving, onDismiss: { (way, picked) = (picked, nil) }) {
-            TextSaveView(format: $format, formats: model.formats, notes: notes, replaces: kind == .pages ? model.doc : nil) { picked = $0 }.themedPresentation()
+            TextSaveView(format: $format, formats: model.formats, notes: notes, replaces: kind == .pages ? model.replaces : nil) { picked = $0 }.themedPresentation()
         }
         .sheet(isPresented: $looking) { TextDetailsView(model: model, job: job).themedPresentation() }
         .savesText($way, model) { try await model.make(kind) }
@@ -221,14 +221,11 @@ struct TextCorrecting: View {
         var out: [String] = []
         if model.work?.mayChange == false { out.append("The owner of this PDF doesn’t allow changing its pages.") }
         if kind == .pages, !fixed.isEmpty {
-            let which = fixed.count == 1 ? "Page \(fixed[0] + 1) keeps" : "Pages \(fixed.map { "\($0 + 1)" }.joined(separator: ", ")) keep"
-            out.append("\(which) the words that are printed there. Corrections and handwriting go into the other formats.")
+            out.append("\(GetTextModel.named(fixed)) \(fixed.count == 1 ? "keeps" : "keep") the words that are printed there. Corrections and handwriting go into the other formats.")
         }
-        if model.work?.typed == true { out.append(Self.noPassword) }
+        if model.work?.typed == true { out.append(TextWork.noPassword) }
         return out
     }
-
-    static let noPassword = "The new file has no password."
 }
 
 /// Something to know, above the text; it goes when it is closed.
@@ -314,7 +311,7 @@ private struct TextPagePicture: View {
     private func frames(_ size: CGSize) -> some View {
         Canvas { c, _ in
             for part in page?.parts ?? [] {
-                let from = zoom.toScreen(CGPoint(x: part.box.left * size.width, y: part.box.top * size.height)), to = zoom.toScreen(CGPoint(x: part.box.right * size.width, y: part.box.bottom * size.height))
+                let place = part.box.on(size), from = zoom.toScreen(place.origin), to = zoom.toScreen(CGPoint(x: place.maxX, y: place.maxY))
                 let path = Path(CGRect(x: from.x, y: from.y, width: to.x - from.x, height: to.y - from.y)), on = part.id == chosen
                 if on { c.fill(path, with: .color(.brand.opacity(0.18))) }
                 c.stroke(path, with: .color(.brand.opacity(on ? 1 : 0.4)), lineWidth: on ? 2 : 1)
@@ -325,10 +322,13 @@ private struct TextPagePicture: View {
 
     /// A finger is wider than a line of small print, so a little beside it counts, too.
     private func tap(_ p: CGPoint, _ size: CGSize) {
-        let x = p.x / size.width, y = p.y / size.height
-        func far(_ b: TextBox) -> Double { hypot(max(b.left - x, x - b.right, 0) * size.width, max(b.top - y, y - b.bottom, 0) * size.height) }
-        guard let part = page?.parts.min(by: { far($0.box) < far($1.box) }), far(part.box) * zoom.scale < 16 else { return }
-        onChoose(part.id)
+        var nearest: (id: Int, far: CGFloat)?
+        for part in page?.parts ?? [] {
+            let box = part.box.on(size), x: CGFloat = max(box.minX - p.x, p.x - box.maxX, 0), y: CGFloat = max(box.minY - p.y, p.y - box.maxY, 0)
+            let far: CGFloat = (x * x + y * y).squareRoot() * zoom.scale
+            if far < nearest?.far ?? 16 { nearest = (part.id, far) }
+        }
+        if let nearest { onChoose(nearest.id) }
     }
 
     /// In the next moment: the picture takes its new frame first.
@@ -338,14 +338,22 @@ private struct TextPagePicture: View {
     }
 }
 
+private extension TextBox {
+    /// On a picture of [size].
+    func on(_ size: CGSize) -> CGRect {
+        let wide = Double(size.width), high = Double(size.height)
+        return CGRect(x: left * wide, y: top * high, width: width * wide, height: height * high)
+    }
+}
+
 private extension Zoom {
     /// Brings a place on the picture into the middle, as large as fits, but not larger than is pleasant to read.
     func show(_ box: TextBox, on size: CGSize, in frame: CGSize) {
         reset()
-        let wide = box.width * size.width * scale, high = box.height * size.height * scale
+        let place = box.on(size), wide: CGFloat = place.width * scale, high: CGFloat = place.height * scale
         guard wide > 0, high > 0, frame.width > 0 else { return }
-        let at = toScreen(CGPoint(x: (box.left + box.right) / 2 * size.width, y: (box.top + box.bottom) / 2 * size.height))
-        by(max(1, min(frame.width * 0.94 / wide, frame.height * 0.4 / high)), around: at, pan: CGPoint(x: frame.width / 2 - at.x, y: frame.height / 2 - at.y))
+        let at = toScreen(CGPoint(x: place.midX, y: place.midY)), fits: CGFloat = min(frame.width * 0.94 / wide, frame.height * 0.4 / high)
+        by(max(1, fits), around: at, pan: CGPoint(x: frame.width / 2 - at.x, y: frame.height / 2 - at.y))
     }
 }
 

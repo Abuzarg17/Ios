@@ -116,7 +116,7 @@ enum Tool: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    /// Needs the AI, which only the owner's own copies have (Claude.isAvailable).
+    /// Has a button for the AI, which only the owner's own copies have (Claude.isAvailable).
     var usesAI: Bool {
         switch self {
         case .count, .maths, .translate, .receipt, .ask: true
@@ -126,9 +126,11 @@ enum Tool: String, CaseIterable, Identifiable, Codable {
 
     /// Whether the iPhone version has it yet. A tool joins this list with its screen (ToolScreen.swift).
     private static let built: Set<Tool> = [.docScan, .scan, .copy, .web, .ask, .merge, .split, .compress, .protect,
-                                          .pages, .sign, .watermark, .edit, .text, .listen, .translate, .convert]
+                                          .pages, .sign, .watermark, .edit, .text, .listen, .translate, .convert, .idCard, .qr, .maths, .receipt,
+                                          .measure, .count, .zip, .share]
 
-    var isHere: Bool { Self.built.contains(self) && (!usesAI || Claude.isAvailable) }
+    /// Count finds things by itself, too; its button for the AI is only there with the AI.
+    var isHere: Bool { Self.built.contains(self) && (!usesAI || self == .count || Claude.isAvailable) }
 
     /// The tools that can work on [files], in the order of the list.
     static func on(_ kinds: [DocKind]) -> [Tool] { allCases.filter { t in t.isHere && !kinds.isEmpty && kinds.allSatisfy(t.takes.contains) } }

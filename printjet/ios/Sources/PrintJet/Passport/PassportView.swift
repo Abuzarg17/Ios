@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import ImageIO
 import UIKit
 
 /// The passport maker's state, as SnapForge keeps it in 01-block.js: the photo and its cut-out,
@@ -831,7 +832,8 @@ struct ShareSheet: UIViewControllerRepresentable {
 /// The iPhone's own camera for one photo, in the app.
 struct CameraPicker: UIViewControllerRepresentable {
     var front = true
-    var onPhoto: (UIImage) -> Void
+    /// The photo, and its focal length as on film of 35 mm if the camera said it: a UIImage doesn't carry that.
+    var onPhoto: (UIImage, Int?) -> Void
     @Environment(\.dismiss) private var dismiss
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -851,7 +853,9 @@ struct CameraPicker: UIViewControllerRepresentable {
         init(_ parent: CameraPicker) { self.parent = parent }
 
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            if let image = info[.originalImage] as? UIImage { parent.onPhoto(image) }
+            let exif = (info[.mediaMetadata] as? [String: Any])?[kCGImagePropertyExifDictionary as String] as? [String: Any]
+            let focal = (exif?[kCGImagePropertyExifFocalLenIn35mmFilm as String] as? NSNumber)?.intValue
+            if let image = info[.originalImage] as? UIImage { parent.onPhoto(image, focal) }
             parent.dismiss()
         }
 

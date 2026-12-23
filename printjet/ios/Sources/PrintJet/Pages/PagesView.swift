@@ -17,8 +17,8 @@ private struct PagesWork: View {
     @Binding var start: ToolStart
     @EnvironmentObject private var nav: Navigator
     @State private var ask: Ask?
-    /// Where new pages come from, once the sheet that asked has gone.
-    @State private var next: PickSource?
+    /// What was chosen in a sheet is done once it has gone: an alert or another sheet can't open before.
+    @State private var then: (() -> Void)?
     @State private var source: PickSource?
     @State private var screen: Screen?
     /// The page that shows on the screen of single pages, and the first one to be seen in the grid.
@@ -41,7 +41,7 @@ private struct PagesWork: View {
 
     var body: some View {
         Group {
-            if let edit = model.edit { frame(edit) } else if job.isBusy { ProgressView("Opening the PDF").frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.page) } else {
+            if let edit = model.edit { frame(edit) } else if job.isBusy { ProgressView("Opening the PDF").frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.page).navigationTitle(start.title) } else {
                 ToolStartView(tool: .pages, title: start.title, message: message) { files.add($0) }
             }
         }
@@ -53,8 +53,15 @@ private struct PagesWork: View {
             start.files = []
         }
         .onChange(of: files.files.map(\.id), initial: true) { model.take() }
-        .onChange(of: model.edit == nil) { if model.edit != nil { open(start.part) } }
-        .onChange(of: model.isGone) { if model.isGone { leave() } }
+        .task(id: model.edit == nil) {
+            guard model.edit != nil else { return }
+            // The alert that asked for the password goes first.
+            if files.hadPassword { try? await Task.sleep(for: .milliseconds(400)) }
+            open(start.part)
+            start.part = nil
+        }
+        // The screen on top goes first, if one is there.
+        .onChange(of: model.isGone) { if model.isGone { if screen == nil { leave() } else { screen = nil } } }
         .onAppear { depth = nav.path.count }
         .onDisappear { if nav.path.count < depth { model.isLeft = true } }
     }
@@ -92,7 +99,6 @@ private struct PagesWork: View {
 
     /// Back, past the screen of a document that isn't there any more.
     private func leave() {
-        (screen, ask) = (nil, nil)
         if let id = files.files.first?.from?.id { nav.back(to: .doc(id)) }
         if !nav.path.isEmpty { nav.path.removeLast() }
     }
@@ -102,10 +108,10 @@ private struct PagesWork: View {
     private func frame(_ edit: PagesEdit) -> some View {
         let count = edit.pages.count, chosen = model.ticked.count, own = model.own
         return ToolFrame(
-            job: job, keeping: Keeping(from: model.sources, replaces: own, lost: lost(own)), ready: !isDragging,
+            job: job, keeping: Keeping(from: model.sources, replaces: own, lost: lost(own), pages: { model.order }), ready: !isDragging,
             summary: chosen == 0 ? PagesModel.count(count) : "\(chosen) chosen",
             detail: files.hadPassword ? "A new file has no password" : model.isChanged && !job.saved ? "Not saved yet" : model.name,
-            doing: "Writing the PDF", make: { try await model.make() }
+            doing: "Writing the PDF", make: { try await model.make() }, onKept: model.isKept
         ) {
             VStack(spacing: 0) {
                 if !model.hintSeen && count > 1 { hint }
@@ -130,9 +136,12 @@ private struct PagesWork: View {
         .asksBeforeLeaving(model.isChanged && !job.saved, title: "Leave without saving?", message: model.isComing ? "The new pages are still being added." : "The changes to these pages are lost. The document stays as it is.")
         .asks($model.question)
         .sensoryFeedback(.selection, trigger: model.ticked)
-        .sheet(item: $ask, onDismiss: { (source, next) = (next, nil) }) { sheet($0, edit).themedPresentation() }
+        .sheet(item: $ask, onDismiss: {
+            then?()
+            then = nil
+        }) { sheet($0, edit).themedPresentation() }
         .sheet(item: $sharing) { ScanShareSheet(items: $0.urls).ignoresSafeArea().presentationDetents([.medium, .large]) }
-        .fullScreenCover(item: $screen, onDismiss: { model.look = one }) { screen in
+        .fullScreenCover(item: $screen, onDismiss: { if model.isGone { leave() } else { model.look = one } }) { screen in
             Group {
                 switch screen {
                 case .one: PagesOne(model: model, id: $one)
@@ -194,23 +203,21 @@ private struct PagesWork: View {
 
     private func share(_ ids: Set<Int>) { model.share(ids) { sharing = MadeFiles(urls: $0) } }
 
+    private func close(_ and: @escaping () -> Void) { (then, ask) = (and, nil) }
+
     @ViewBuilder
     private func sheet(_ which: Ask, _ edit: PagesEdit) -> some View {
         let chosen = model.ticked
         switch which {
         case .add:
-            PagesAdd(onSource: { next = $0; ask = nil }, onBlank: { ask = nil; model.addBlank($0) })
+            PagesAdd(onSource: { from in close { source = from } }, onBlank: { size in close { model.addBlank(size) } })
         case .split:
             PagesSplit(chosen: chosen.count, count: edit.pages.count, canRemove: model.own != nil) { each, remove in
-                ask = nil
                 let ids = edit.pages.map(\.id).filter { chosen.isEmpty || chosen.contains($0) }
-                model.split(each ? ids.map { [$0] } : [Set(ids)], remove: remove)
+                close { model.split(each ? ids.map { [$0] } : [Set(ids)], remove: remove) }
             }
         case .send(let move):
-            PagesTargets(count: chosen.count, move: move, own: model.own) { target in
-                ask = nil
-                model.send(chosen, to: target, move: move)
-            }
+            PagesTargets(count: chosen.count, move: move, own: model.own) { target in close { model.send(chosen, to: target, move: move) } }
         }
     }
 }

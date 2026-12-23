@@ -11,6 +11,8 @@ struct ToolFile: Identifiable, Hashable {
     var kind: DocKind
     /// It in My files, if it is from there.
     var doc: Doc?
+    /// The paper or card in a photo of PrintJet's camera, from 0 to 1 of the upright picture's width and height.
+    var corners: Corners?
 
     init(url: URL, name: String? = nil, kind: DocKind? = nil) {
         self.url = url
@@ -34,6 +36,8 @@ enum ToolFolder {
     private static let root = FileManager.default.temporaryDirectory.appendingPathComponent("PrintJetTools", isDirectory: true)
 
     static func sweep() { try? FileManager.default.removeItem(at: root) }
+
+    static func holds(_ file: URL) -> Bool { file.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/") }
 
     static func new() -> URL {
         let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -82,13 +86,19 @@ enum ToolImport {
         }.value
     }
 
-    /// Pictures from the photo library, as they are stored there, in the order they were chosen.
+    /// Pictures from the photo library, as they are stored there, in the order they were chosen. Those that can't be read are left out, unless it is all of them.
     static func photos(_ items: [PhotosPickerItem]) async throws -> [ToolFile] {
         var out: [ToolFile] = []
         for (i, item) in items.enumerated() {
-            guard let url = await PhotoImport.file(item) else { throw LibraryError("A photo can't be opened. It may still be in iCloud.") }
+            guard let url = await PhotoImport.file(item) else { continue }
             out.append(ToolFile(url: url, name: items.count == 1 ? "Photo" : "Photo \(i + 1)", kind: .picture))
         }
+        if out.isEmpty, !items.isEmpty { throw LibraryError(missing(items.count, of: items.count)) }
         return out
+    }
+
+    /// What is said about photos that couldn't be loaded.
+    static func missing(_ count: Int, of all: Int) -> String {
+        all == 1 ? "This photo can't be opened. It may still be in iCloud." : "\(count) of \(all) photos can't be opened. They may still be in iCloud."
     }
 }

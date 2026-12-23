@@ -74,6 +74,7 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 AppearanceSection()
+                StartSection()
                 Section("Printing") {
                     LabeledContent("Default paper") {
                         Picker("Default paper", selection: $state.options.paper) {
@@ -88,8 +89,11 @@ struct SettingsView: View {
                         Label("Local network access", systemImage: "wifi")
                     }
                 }
+                FileSettings()
+                CameraSettings()
                 SignatureSettings()
                 TextBackgroundSection()
+                ScanDatesSection()
                 Section {
                     LabeledContent("Version", value: version)
                     Link(destination: URL(string: "https://printjet-sable.vercel.app")!) {

@@ -35,8 +35,13 @@ enum TextLayout {
             let rest = line.filter { inTable[$0.id] == nil }
             if !rest.isEmpty { parts.append(piece(parts.count, rest)) }
         }
-        let letters = all.reduce(0) { $0 + $1.text.count }
-        return TextPage(parts: parts, source: source, sure: letters == 0 ? 1 : all.reduce(0) { $0 + $1.sure * Double($1.text.count) } / Double(letters))
+        // Long lines count more than short ones.
+        var letters = 0.0, sure = 0.0
+        for p in all {
+            letters += Double(p.text.count)
+            sure += p.sure * Double(p.text.count)
+        }
+        return TextPage(parts: parts, source: source, sure: letters == 0 ? 1 : sure / letters)
     }
 
     /// The words of one line as pieces, cut where there is as much room as between columns. [ratio] is the page's width for its height.
@@ -76,32 +81,47 @@ enum TextLayout {
                     merged.append(columns.indices.map { c in row.filter { column($0) == c } })
                 }
             }
-            let tops = merged.map { r in r.joined().map(\.box.top).min() ?? 0 }, bottoms = merged.map { r in r.joined().map(\.box.bottom).max() ?? 0 }
-            let across = columns.indices.dropFirst().map { part(TextBox((columns[$0 - 1].upperBound + columns[$0].lowerBound) / 2, 0, 1, 1)).left }
-            let down = merged.indices.dropFirst().map { part(TextBox(0, (bottoms[$0 - 1] + tops[$0]) / 2, 1, 1)).top }
-            return TextTable(id: id, box: box, columns: [box.left] + across + [box.right], rows: [box.top] + down + [box.bottom], cells: merged.enumerated().flatMap { r, row in
-                row.enumerated().map { c, p in TextCell(row: r, column: c, text: p.map(\.text).joined(separator: " "), at: p.isEmpty ? nil : part(.around(p.map(\.box)))) }
-            })
+            var across: [Double] = [box.left], down: [Double] = [box.top], cells: [TextCell] = []
+            for c in columns.indices.dropFirst() {
+                let middle: Double = (columns[c - 1].upperBound + columns[c].lowerBound) / 2
+                across.append(part(TextBox(middle, 0, 1, 1)).left)
+            }
+            for (r, row) in merged.enumerated() {
+                if r > 0 {
+                    let before: Double = TextBox.around(merged[r - 1].joined().map(\.box)).bottom, next: Double = TextBox.around(row.joined().map(\.box)).top
+                    down.append(part(TextBox(0, (before + next) / 2, 1, 1)).top)
+                }
+                for (c, pieces) in row.enumerated() {
+                    let at: TextBox? = pieces.isEmpty ? nil : part(.around(pieces.map(\.box)))
+                    cells.append(TextCell(row: r, column: c, text: pieces.map(\.text).joined(separator: " "), at: at))
+                }
+            }
+            return TextTable(id: id, box: box, columns: across + [box.right], rows: down + [box.bottom], cells: cells)
         }
 
         private func column(_ p: Read) -> Int? { TextLayout.column(p, columns) }
 
         func isTable(_ width: Double) -> Bool {
-            let several = rows.filter { $0.count > 1 }
-            guard several.count >= (columns.count > 2 ? 2 : 3), Double(several.reduce(0) { $0 + $1.count }) >= Double(several.count * columns.count) * 0.5 else { return false }
+            let several: [[Read]] = rows.filter { $0.count > 1 }, filled: Int = several.reduce(0) { $0 + $1.count }
+            guard several.count >= (columns.count > 2 ? 2 : 3), filled * 2 >= several.count * columns.count else { return false }
             guard columns.count == 2 else { return true }
             // Running text in two columns, or a list with its numbers.
-            let pieces = rows.joined(), count = Double(pieces.count)
-            let prose = pieces.reduce(0) { $0 + $1.box.width } / count > width * 0.3 || Double(pieces.reduce(0) { $0 + $1.text.count }) / count > 45
-            let list = Double(several.filter { TextLayout.isMark($0[0].text) }.count) >= Double(several.count) * 0.8
-            return !prose && !list
+            var wide = 0.0, letters = 0.0, count = 0.0
+            for p in rows.joined() {
+                wide += p.box.width
+                letters += Double(p.text.count)
+                count += 1
+            }
+            let isProse = wide > width * 0.3 * count || letters > 45 * count, marks = several.filter { TextLayout.isMark($0[0].text) }.count
+            return !isProse && marks * 5 < several.count * 4
         }
     }
 
     private static func tables(_ pieces: [Read], _ width: Double) -> [Found] {
         var rows: [[Read]] = []
         for p in pieces.sorted(by: { ($0.middle, $0.id) < ($1.middle, $1.id) }) {
-            if let row = rows.last, abs(row.reduce(0) { $0 + $1.middle } / Double(row.count) - p.middle) < p.high * 0.45 { rows[rows.count - 1].append(p) } else { rows.append([p]) }
+            let row: [Read] = rows.last ?? [], middle: Double = row.reduce(0.0) { $0 + $1.middle } / Double(max(1, row.count))
+            if !row.isEmpty, abs(middle - p.middle) < p.high * 0.45 { rows[rows.count - 1].append(p) } else { rows.append([p]) }
         }
         for i in rows.indices { rows[i].sort { $0.box.left < $1.box.left } }
         var out: [Found] = [], from = 0
@@ -136,7 +156,7 @@ enum TextLayout {
 
     /// Where the columns are, if every row has at most one piece in each, with room between them; else nil.
     private static func columns(_ rows: ArraySlice<[Read]>) -> [ClosedRange<Double>]? {
-        let all = rows.joined(), gap = all.reduce(0) { $0 + $1.high } / Double(max(1, all.count)) * 0.4
+        let all: [Read] = Array(rows.joined()), high: Double = all.reduce(0.0) { $0 + $1.high }, gap: Double = high / Double(max(1, all.count)) * 0.4
         var out: [ClosedRange<Double>] = []
         for p in all.sorted(by: { $0.box.left < $1.box.left }) {
             if let last = out.last, p.box.left < last.upperBound + gap { out[out.count - 1] = last.lowerBound...max(last.upperBound, p.box.right) } else { out.append(p.box.left...max(p.box.left, p.box.right)) }

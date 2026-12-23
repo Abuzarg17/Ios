@@ -10,6 +10,7 @@ struct DocView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var asking: FileQuestion?
     @State private var page = 0
+    @ObservedObject private var insights = ScanInsights.shared
 
     var body: some View {
         Group {
@@ -17,8 +18,8 @@ struct DocView: View {
         }
         .background(Color.page)
         .toolbar(.hidden, for: .tabBar)
-        .fileQuestions($asking)
-        .task { if let doc = library[id] { library.opened(doc) } }
+        .fileQuestions($asking) { if library[id].map(library.tree.isBinned) != false { dismiss() } }
+        .docOpened(id)
     }
 
     private func content(_ doc: Doc) -> some View {
@@ -30,21 +31,24 @@ struct DocView: View {
                 tools(doc)
             }
         }
-        .navigationTitle(doc.name)
+        .navigationTitle(insights.title(doc))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 DocPrintButton(doc: doc)
-                ShareLink(item: library.file(of: doc)).labelStyle(.iconOnly)
+                DocShareButton(docs: [doc]).labelStyle(.iconOnly)
                 Menu {
                     Button { library.star(doc) } label: { Label(doc.starred ? "Unstar" : "Star", systemImage: doc.starred ? "star.slash" : "star") }
                     Button { asking = .rename(doc) } label: { Label("Rename", systemImage: "pencil") }
                     Button { asking = .move([doc], copy: false) } label: { Label("Move", systemImage: "folder") }
                     Button { asking = .move([doc], copy: true) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                    ReminderButton(doc: doc, asking: $asking)
+                    if Tool.receipt.isHere, ReceiptPages.has(library.store.side(of: doc)) { Button { nav.open(.receipt, [ToolFile(doc)]) } label: { Label("Receipt data", systemImage: Tool.receipt.symbol) } }
+                    DocsToolsMenu(docs: [doc])
                     Divider()
                     Text(facts(doc))
                     Divider()
-                    Button(role: .destructive) { library.delete([doc]); dismiss() } label: { Label("Delete", systemImage: "trash") }
+                    Button(role: .destructive) { asking = .delete([doc]) } label: { Label("Delete", systemImage: "trash") }
                 } label: {
                     Image(systemName: "ellipsis")
                 }
@@ -74,6 +78,11 @@ struct DocView: View {
                             .padding(.horizontal, 12).padding(.vertical, 6).background(.regularMaterial, in: Capsule()).padding(.top, 8)
                     }
                 }
+        case .archive where Tool.zip.isHere:
+            EmptyStateView(symbol: doc.kind.symbol, title: doc.fileName, message: "Take the files out to see them.") {
+                Button("Unpack") { nav.open(.zip, [ToolFile(doc)]) }.primaryActionStyle()
+            }
+            .frame(maxHeight: .infinity)
         case .archive, .other:
             EmptyStateView(symbol: doc.kind.symbol, title: doc.fileName, message: "PrintJet can't show this kind of file. Share it to open it in another app.")
                 .frame(maxHeight: .infinity)
@@ -85,6 +94,10 @@ struct DocView: View {
     private func tools(_ doc: Doc) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
+                // An ID card counts as scanned too, but has no pages beside it.
+                if doc.scanned, doc.kind == .pdf, LibraryStore.hasScan(Library.shared.store.side(of: doc)) {
+                    Button { nav.open(.tool(ToolStart(tool: .docScan, files: [ToolFile(doc)], page: page))) } label: { BarLabel(title: "Edit scan", symbol: "doc.viewfinder").frame(width: 76) }
+                }
                 ForEach(Tool.on(doc)) { tool in
                     Button { nav.open(tool, [ToolFile(doc)]) } label: { BarLabel(title: tool.title, symbol: tool.symbol).frame(width: 76) }
                 }

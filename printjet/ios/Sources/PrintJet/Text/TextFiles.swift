@@ -9,33 +9,48 @@ enum TextFiles {
 
     /// A paragraph for each line, tables as tables, and a page break between pages.
     static func word(_ pages: [TextPage?]) -> Data {
-        Markdown.wordFile(withText(pages).map { page in
-            page.parts.map { part in
+        var all: [String] = []
+        for page in withText(pages) {
+            var out = ""
+            for part in page.parts {
                 switch part {
-                case .piece(let p): p.text.textLines.map { paragraph($0) }.joined()
-                case .table(let t): table(t)
+                case .piece(let p): for line in p.text.textLines { out += paragraph(line) }
+                case .table(let t): out += table(t)
                 }
-            }.joined()
-        }.joined(separator: "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>"))
+            }
+            all.append(out)
+        }
+        return Markdown.wordFile(all.joined(separator: "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>"))
     }
 
     private static func paragraph(_ text: String, after: Int = 60) -> String {
-        let rtl = text.isRightToLeft
-        return "<w:p><w:pPr>\(rtl ? "<w:bidi/>" : "")<w:spacing w:after=\"\(after)\"/></w:pPr><w:r>\(rtl ? "<w:rPr><w:rtl/></w:rPr>" : "")<w:t xml:space=\"preserve\">\(Markdown.xml(text))</w:t></w:r></w:p>"
+        let rtl = text.isRightToLeft, way = rtl ? "<w:bidi/>" : "", letters = rtl ? "<w:rPr><w:rtl/></w:rPr>" : ""
+        return "<w:p><w:pPr>\(way)<w:spacing w:after=\"\(after)\"/></w:pPr><w:r>\(letters)<w:t xml:space=\"preserve\">\(Markdown.xml(text))</w:t></w:r></w:p>"
     }
 
     private static func table(_ t: TextTable) -> String {
         let whole = 9600.0
-        func wide(_ c: Int, _ across: Int = 1) -> Int { max(1, Int((t.columns[c + across] - t.columns[c]) / max(t.box.width, 0.001) * whole)) }
-        let edges = ["top", "left", "bottom", "right", "insideH", "insideV"].map { "<w:\($0) w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"999999\"/>" }.joined()
-        let rows = (0..<t.rowCount).map { r in
-            "<w:tr>" + t.cells.filter { (0..<$0.down).contains(r - $0.row) }.sorted { $0.column < $1.column }.map { c in
-                let span = c.across > 1 ? "<w:gridSpan w:val=\"\(c.across)\"/>" : "", down = c.down > 1 ? "<w:vMerge\(c.row == r ? " w:val=\"restart\"" : "")/>" : ""
-                return "<w:tc><w:tcPr><w:tcW w:w=\"\(wide(c.column, c.across))\" w:type=\"dxa\"/>\(span)\(down)</w:tcPr>"
-                    + (c.row == r ? c.text.textLines.map { paragraph($0, after: 0) }.joined() : "<w:p/>") + "</w:tc>"
-            }.joined() + "</w:tr>"
-        }.joined()
-        let grid = (0..<t.columnCount).map { "<w:gridCol w:w=\"\(wide($0))\"/>" }.joined()
+        func wide(_ c: Int, _ across: Int = 1) -> Int {
+            let part: Double = (t.columns[c + across] - t.columns[c]) / max(t.box.width, 0.001)
+            return max(1, Int(part * whole))
+        }
+        var edges = "", grid = "", rows = ""
+        for edge in ["top", "left", "bottom", "right", "insideH", "insideV"] { edges += "<w:\(edge) w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"999999\"/>" }
+        for c in 0..<t.columnCount { grid += "<w:gridCol w:w=\"\(wide(c))\"/>" }
+        for r in 0..<t.rowCount {
+            // A cell that reaches over several rows stands in each of them.
+            let here: [TextCell] = t.cells.filter { $0.row <= r && r < $0.row + $0.down }.sorted { $0.column < $1.column }
+            rows += "<w:tr>"
+            for c in here {
+                rows += "<w:tc><w:tcPr><w:tcW w:w=\"\(wide(c.column, c.across))\" w:type=\"dxa\"/>"
+                if c.across > 1 { rows += "<w:gridSpan w:val=\"\(c.across)\"/>" }
+                if c.down > 1 { rows += c.row == r ? "<w:vMerge w:val=\"restart\"/>" : "<w:vMerge/>" }
+                rows += "</w:tcPr>"
+                if c.row == r { for line in c.text.textLines { rows += paragraph(line, after: 0) } } else { rows += "<w:p/>" }
+                rows += "</w:tc>"
+            }
+            rows += "</w:tr>"
+        }
         return "<w:tbl><w:tblPr><w:tblW w:w=\"\(Int(whole))\" w:type=\"dxa\"/><w:tblBorders>\(edges)</w:tblBorders></w:tblPr><w:tblGrid>\(grid)</w:tblGrid>\(rows)</w:tbl><w:p/>"
     }
 
@@ -43,17 +58,25 @@ enum TextFiles {
 
     /// For HtmlPdf, with [style]; every page begins on a new sheet.
     static func html(_ pages: [TextPage?]) -> String {
-        withText(pages).map { page in
-            "<div class=\"page\">" + page.parts.map { part in
+        var out = ""
+        for page in withText(pages) {
+            out += "<div class=\"page\">"
+            for part in page.parts {
                 switch part {
-                case .piece(let p): "<p dir=\"auto\">\(lines(p.text))</p>"
+                case .piece(let p): out += "<p dir=\"auto\">\(lines(p.text))</p>"
                 case .table(let t):
-                    "<table>" + (0..<t.rowCount).map { r in
-                        "<tr>" + t.cells.filter { $0.row == r }.map { "<td dir=\"auto\" rowspan=\"\($0.down)\" colspan=\"\($0.across)\">\(lines($0.text))</td>" }.joined() + "</tr>"
-                    }.joined() + "</table>"
+                    out += "<table>"
+                    for r in 0..<t.rowCount {
+                        out += "<tr>"
+                        for c in t.cells where c.row == r { out += "<td dir=\"auto\" rowspan=\"\(c.down)\" colspan=\"\(c.across)\">\(lines(c.text))</td>" }
+                        out += "</tr>"
+                    }
+                    out += "</table>"
                 }
-            }.joined() + "</div>"
-        }.joined()
+            }
+            out += "</div>"
+        }
+        return out
     }
 
     static let style = "body{font-family:sans-serif;font-size:11pt}p{margin:0 0 3pt}.page+.page{break-before:page;page-break-before:always}"

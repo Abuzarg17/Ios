@@ -18,8 +18,32 @@ final class Library: ObservableObject {
     let store: LibraryStore
 
     init(dir: URL) {
-        store = LibraryStore(dir: dir, pagesIn: Self.pages)
+        store = LibraryStore(dir: dir, shelter: Self.shelter, pagesIn: Self.pages)
         tree = store.tree
+    }
+
+    /// Before the iPhone was unlocked for the first time, the list couldn't be read.
+    func reopen() {
+        guard store.isClosed else { return }
+        store.reopen()
+        tree = store.tree
+    }
+
+    /// The Safe isn't in the iPhone's backup, and its files can't be opened while the iPhone is locked.
+    /// (One that is open already can still be read then, as for a print job.)
+    nonisolated static var shelter: LibraryStore.Shelter {
+        LibraryStore.Shelter(set: { url, on in
+            var values = URLResourceValues(), at = URL(fileURLWithPath: url.path)
+            values.isExcludedFromBackup = on
+            try at.setResourceValues(values)
+            // The two lists are read when PrintJet starts, which can be with the iPhone locked.
+            guard url.pathExtension.isEmpty else { return }
+            let files = FileManager.default, kind = on ? FileProtectionType.completeUnlessOpen : .completeUntilFirstUserAuthentication
+            // Not worth failing for: PrintJet's own PIN is before them in any case.
+            for path in [url.path] + ((try? files.subpathsOfDirectory(atPath: url.path)) ?? []).map({ url.path + "/" + $0 }) { try? files.setAttributes([.protectionKey: kind], ofItemAtPath: path) }
+        }, isSet: { url in
+            (try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.isExcludedFromBackupKey]))?.isExcludedFromBackup == true
+        })
     }
 
     /// 0 for a file without pages, or locked with a password.

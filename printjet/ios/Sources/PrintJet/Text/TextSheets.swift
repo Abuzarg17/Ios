@@ -18,7 +18,7 @@ struct TextLanguagesView: View {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(language.label).foregroundStyle(Color.primary)
-                            let more = [language.english, language.needsAI ? "read by the AI, pages are sent to Anthropic" : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+                            let sent = language.needsAI ? "read by the AI, pages are sent to Anthropic" : "", more: String = [language.english, sent].filter { !$0.isEmpty }.joined(separator: " · ")
                             if !more.isEmpty { Text(more).font(.footnote).foregroundStyle(.secondary) }
                         }
                         Spacer(minLength: 0)
@@ -60,7 +60,10 @@ struct TextDetailsView: View {
     @State private var date: TextDate?
 
     var body: some View {
-        let all = (model.names ?? []) + model.details, kinds = TextDetailKind.allCases.filter { k in all.contains { $0.kind == k } }, shown = only.flatMap { kinds.contains($0) ? $0 : nil }
+        let all: [TextDetail] = (model.names ?? []) + model.details
+        let kinds: [TextDetailKind] = TextDetailKind.allCases.filter { k in all.contains { $0.kind == k } }
+        // A new search may have found none of the kind that was chosen.
+        let shown: TextDetailKind? = only.flatMap { kinds.contains($0) ? $0 : nil }
         NavigationStack {
             List {
                 if kinds.count > 1 {

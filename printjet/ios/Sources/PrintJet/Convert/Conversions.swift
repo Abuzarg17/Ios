@@ -9,6 +9,8 @@ struct ConvertOrder {
     var folder: URL
     var to: ConvertFormat
     var ai = false
+    /// What Get text knows of each file's pages.
+    var kept: [[TextPage?]?] = []
     /// The documents of My files they come from.
     var from: [Doc] = []
 }
@@ -67,16 +69,22 @@ final class Conversions: ObservableObject {
         used[what.folder, default: 0] += 1
         task = Task {
             await before?.value
-            let awake = Awake()
+            // The iPhone doesn't fall asleep over it, and gives it a little time once PrintJet was left.
+            UIApplication.shared.isIdleTimerDisabled = true
+            let time = BackgroundTime("Convert")
             var end: Conversion.Stage?
             do { end = try await run(what) { part in Task { @MainActor in Conversions.shared.far(new.id, part) } } } catch is CancellationError {} catch {
                 end = Task.isCancelled ? nil : .failed(Converter.reason(error, otherwise: "The file wasn't converted. Try again."))
             }
-            awake.end()
+            UIApplication.shared.isIdleTimerDisabled = false
+            time.end()
             used[what.folder] = used[what.folder].flatMap { $0 > 1 ? $0 - 1 : nil }
             if left.contains(what.folder) { release(what.folder) }
             // Stopped at the last moment, when it was in My files already: it goes again.
-            if now?.id == new.id { now = end.map { Conversion(name: what.name, from: what.ext, to: what.to, stage: $0) } } else if case .done(let result) = end { Library.shared.attempt { try $0.delete([result.doc.id]) } }
+            if now?.id == new.id {
+                now = end.map { Conversion(name: what.name, from: what.ext, to: what.to, stage: $0) }
+                if let now { Reminders.shared.ended(now, from: what.from) }
+            } else if case .done(let result) = end { Library.shared.attempt { try $0.delete([result.doc.id]) } }
         }
     }
 
@@ -86,7 +94,7 @@ final class Conversions: ObservableObject {
         let out = ToolFolder.new()
         defer { try? FileManager.default.removeItem(at: out) }
         try Task.checkCancellation()
-        let (files, notes) = try await Converter.convert(what.files, to: what.to, named: what.name, in: out, ai: what.ai, progress: progress)
+        let (files, notes) = try await Converter.convert(what.files, to: what.to, named: what.name, in: out, ai: what.ai, kept: what.kept, progress: progress)
         let one = try await files.count == 1 ? files[0] : aside { try Self.zip(files, in: out) }
         try Task.checkCancellation()
         // From here on it is quick, the file is moved: nothing can stop it halfway.
@@ -135,25 +143,4 @@ final class Conversions: ObservableObject {
 
     /// For the sample screens.
     func show(_ sample: Conversion) { now = sample }
-}
-
-/// Keeps the iPhone from falling asleep over the work, and asks it for the little time it gives an app that was left.
-@MainActor
-private final class Awake {
-    private var background = UIBackgroundTaskIdentifier.invalid
-
-    init() {
-        UIApplication.shared.isIdleTimerDisabled = true
-        background = UIApplication.shared.beginBackgroundTask(withName: "Convert") { [weak self] in MainActor.assumeIsolated { self?.close() } }
-    }
-
-    func end() {
-        UIApplication.shared.isIdleTimerDisabled = false
-        close()
-    }
-
-    private func close() {
-        if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
-        background = .invalid
-    }
 }

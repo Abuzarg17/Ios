@@ -31,7 +31,15 @@ struct MergeView: View {
             job: job, keeping: Keeping(from: docs), ready: files.files.count >= 2 && !files.isOpening,
             summary: files.files.count == 1 ? "1 file" : "\(files.files.count) files",
             detail: files.hadPassword ? "New file has no password" : pages == 1 ? "1 page" : "\(pages) pages", doing: "Merging files", make: make,
-            onKept: { _ in if leave { Library.shared.delete(docs) } }
+            onKept: { new in
+                // What was read from receipts goes along with their pages.
+                var at = 0
+                for file in files.files {
+                    if let from = Library.shared[file.from?.id] { Library.shared.attempt { try $0.follow(from, to: new[0], pages: (0..<at + file.pages).map { $0 < at ? nil : $0 - at }) } }
+                    at += file.pages
+                }
+                if leave { Library.shared.delete(docs) }
+            }
         ) {
             List {
                 Section {

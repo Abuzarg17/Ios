@@ -30,8 +30,11 @@ struct TextTable: Hashable, Codable, Identifiable {
     var columnCount: Int { columns.count - 1 }
 
     var plain: String {
-        (0..<rowCount).map { r in
-            var line = (0..<columnCount).map { c in cells.first { $0.row == r && $0.column == c }?.text.textLines.joined(separator: " ") ?? "" }
+        (0..<rowCount).map { r -> String in
+            var line: [String] = (0..<columnCount).map { c -> String in
+                let cell: TextCell? = cells.first { $0.row == r && $0.column == c }
+                return cell?.text.textLines.joined(separator: " ") ?? ""
+            }
             while line.last == "" { line.removeLast() }
             return line.joined(separator: "\t")
         }.joined(separator: "\n")
@@ -66,7 +69,9 @@ struct TextTable: Hashable, Codable, Identifiable {
         out.cells += (0..<columnCount).filter { c in !out.cells.contains { $0.isIn(at...at, c...c) } }.map { TextCell(row: at, column: $0, text: "") }
         out.sort()
         let like = min(at, rowCount - 1), high = rows[like + 1] - rows[like]
-        out.rows = Self.fitted(rows[...at] + [rows[at] + high] + rows[(at + 1)...].map { $0 + high }, box.top, box.bottom)
+        var edges: [Double] = Array(rows[...at])
+        for edge in rows[at...] { edges.append(edge + high) }
+        out.rows = Self.fitted(edges, box.top, box.bottom)
         return out
     }
 
@@ -86,7 +91,9 @@ struct TextTable: Hashable, Codable, Identifiable {
             return c
         }
         let high = rows[gone.upperBound + 1] - rows[gone.lowerBound]
-        out.rows = Self.fitted(rows[...gone.lowerBound] + rows[(gone.upperBound + 2)...].map { $0 - high }, box.top, box.bottom)
+        var edges: [Double] = Array(rows[...gone.lowerBound])
+        for edge in rows[(gone.upperBound + 2)...] { edges.append(edge - high) }
+        out.rows = Self.fitted(edges, box.top, box.bottom)
         return out
     }
 
@@ -135,19 +142,24 @@ struct TextTable: Hashable, Codable, Identifiable {
 
     private mutating func sort() { cells.sort { ($0.row, $0.column) < ($1.row, $1.column) } }
 
-    private static func fitted(_ edges: some Collection<Double>, _ from: Double, _ to: Double) -> [Double] {
-        guard let first = edges.first else { return [] }
-        let last = edges.reduce(first) { $1 }, scale = last == first ? 0 : (to - from) / (last - first)
-        return edges.enumerated().map { i, e in i == edges.count - 1 ? to : from + (e - first) * scale }
+    private static func fitted(_ edges: [Double], _ from: Double, _ to: Double) -> [Double] {
+        guard let first = edges.first, let last = edges.last else { return [] }
+        let scale: Double = last == first ? 0 : (to - from) / (last - first)
+        var out: [Double] = edges.map { from + ($0 - first) * scale }
+        // Exactly there, whatever the numbers were rounded to.
+        out[out.count - 1] = to
+        return out
     }
 
     /// A table of [rows] of text that fills [box] evenly; short rows get empty cells. Nil without any.
     static func of(_ id: Int, _ box: TextBox, _ rows: [[String]]) -> TextTable? {
         let across = rows.map(\.count).max() ?? 0
         guard across > 0 else { return nil }
-        return TextTable(
-            id: id, box: box, columns: fitted((0...across).map(Double.init), box.left, box.right), rows: fitted((0...rows.count).map(Double.init), box.top, box.bottom),
-            cells: rows.enumerated().flatMap { r, row in (0..<across).map { c in TextCell(row: r, column: c, text: c < row.count ? row[c] : "") } }
-        )
+        var cells: [TextCell] = []
+        for (r, row) in rows.enumerated() {
+            for c in 0..<across { cells.append(TextCell(row: r, column: c, text: c < row.count ? row[c] : "")) }
+        }
+        func even(_ count: Int) -> [Double] { (0...count).map { Double($0) } }
+        return TextTable(id: id, box: box, columns: fitted(even(across), box.left, box.right), rows: fitted(even(rows.count), box.top, box.bottom), cells: cells)
     }
 }

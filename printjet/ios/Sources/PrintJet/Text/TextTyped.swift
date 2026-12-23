@@ -22,13 +22,16 @@ struct TextTyped {
 
     init(_ page: TextPage, width: Int, height: Int) {
         let (w, h) = (Double(width), Double(height))
-        lines = page.parts.compactMap { part in
-            guard case .piece(let p) = part, p.hand, !p.text.isBlank else { return nil }
-            let rows = p.text.textLines, box = CGRect(x: p.box.left * w, y: p.box.top * h, width: p.box.width * w, height: p.box.height * h), each = box.height / Double(rows.count)
+        var lines: [Line] = []
+        for case .piece(let p) in page.parts where p.hand && !p.text.isBlank {
+            let texts = p.text.textLines, box = CGRect(x: p.box.left * w, y: p.box.top * h, width: p.box.width * w, height: p.box.height * h), each: Double = box.height / Double(texts.count)
+            var rows: [Row] = []
+            for (i, text) in texts.enumerated() { rows.append(Row(text: text.trimmingCharacters(in: .whitespaces), place: CGRect(x: box.minX, y: box.minY + Double(i) * each, width: box.width, height: each))) }
             // Letters written by hand reach a little beyond their line.
-            return Line(cover: box.insetBy(dx: -box.height * 0.12, dy: -box.height * 0.12),
-                        rows: rows.enumerated().map { Row(text: $1.trimmingCharacters(in: .whitespaces), place: CGRect(x: box.minX, y: box.minY + Double($0) * each, width: box.width, height: each)) })
+            let more: Double = -0.12 * box.height
+            lines.append(Line(cover: box.insetBy(dx: more, dy: more), rows: rows))
         }
+        self.lines = lines
         let heights = lines.map { $0.rows[0].place.height }.sorted()
         size = heights.isEmpty ? 0 : heights[heights.count / 2] * 0.68
     }
@@ -39,17 +42,20 @@ struct TextTyped {
         return wide * size > row.place.width ? row.place.width / wide : size
     }
 
+    typealias Colour = (red: UInt8, green: UInt8, blue: UInt8)
+
     /// The colour around a line of writing: the middle one of the points on its frame.
-    static func paper(_ points: [(red: UInt8, green: UInt8, blue: UInt8)]) -> (red: UInt8, green: UInt8, blue: UInt8) {
+    static func paper(_ points: [Colour]) -> Colour {
         guard !points.isEmpty else { return (255, 255, 255) }
-        func middle(_ part: ((red: UInt8, green: UInt8, blue: UInt8)) -> UInt8) -> UInt8 { points.map(part).sorted()[points.count / 2] }
+        func middle(_ part: (Colour) -> UInt8) -> UInt8 { points.map(part).sorted()[points.count / 2] }
         return (middle { $0.red }, middle { $0.green }, middle { $0.blue })
     }
 
     /// Dark paper, such as a blackboard, needs light letters.
-    static func isDark(_ c: (red: UInt8, green: UInt8, blue: UInt8)) -> Bool {
+    static func isDark(_ c: Colour) -> Bool {
         func light(_ v: UInt8) -> Double { pow(Double(v) / 255, 2.2) }
-        return 0.2126 * light(c.red) + 0.7152 * light(c.green) + 0.0722 * light(c.blue) < 0.4
+        let red: Double = 0.2126 * light(c.red), green: Double = 0.7152 * light(c.green), blue: Double = 0.0722 * light(c.blue)
+        return red + green + blue < 0.4
     }
 
     // MARK: - In a PDF

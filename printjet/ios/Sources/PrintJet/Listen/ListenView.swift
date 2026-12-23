@@ -116,7 +116,10 @@ struct ListenView: View {
                 }
         } else if model.work == .summarising {
             Text("Writing a summary…").foregroundStyle(.secondary)
-        } else if model.work != nil { ProgressView() }
+        } else if model.work != nil { ProgressView() } else if r.part == .summary {
+            // It was stopped, or the AI couldn't be reached.
+            EmptyStateView(symbol: "text.append", title: "No summary yet", message: "Tap Play to have it written.") {}
+        }
     }
 }
 

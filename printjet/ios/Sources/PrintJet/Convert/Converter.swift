@@ -5,14 +5,15 @@ enum Converter {
     /**
      Turns [files] into [to]: one file named [name] in [dir], or one for each page (JPG: "name_1.jpg",
      "name_2.jpg" and so on). Several scans or pictures become one document. [ai]: Claude finds out the
-     layout, for Word and Excel, and the pages are sent. [progress] hears 0 to 1. The notes say, in
-     sentences, what the new files lack. Throws what [reason] makes a sentence of.
+     layout, for Word and Excel, and the pages are sent. [kept]: what Get text knows of each file's pages.
+     [progress] hears 0 to 1. The notes say, in sentences, what the new files lack. Throws what [reason]
+     makes a sentence of.
      */
-    static func convert(_ files: [URL], to: ConvertFormat, named name: String, in dir: URL, ai: Bool = false, progress: @escaping (Double) -> Void = { _ in }) async throws -> (files: [URL], notes: [String]) {
+    static func convert(_ files: [URL], to: ConvertFormat, named name: String, in dir: URL, ai: Bool = false, kept: [[TextPage?]?] = [], progress: @escaping (Double) -> Void = { _ in }) async throws -> (files: [URL], notes: [String]) {
         guard !files.isEmpty, files.allSatisfy({ to.canCome(from: $0.pathExtension) || files.count > 1 && to == .pdf && $0.pathExtension.lowercased() == "pdf" }) else { throw LibraryError("This kind of file can't become \(to.label).") }
         let work = ToolFolder.new()
         defer { try? FileManager.default.removeItem(at: work) }
-        let one = ConvertWork(files: files, name: name, out: dir, work: work, progress: progress)
+        let one = ConvertWork(files: files, name: name, out: dir, work: work, kept: kept, progress: progress)
         let made: (files: [URL], notes: [String]) = switch to {
         case .pdf: try await one.pdf()
         case .jpg: try await one.jpg()
@@ -44,6 +45,7 @@ private struct ConvertWork {
     var name: String
     var out: URL
     var work: URL
+    var kept: [[TextPage?]?]
     var progress: (Double) -> Void
 
     /// Word, Excel and text are made of words, and there are none in the file.
@@ -122,7 +124,7 @@ private struct ConvertWork {
     func word(_ ai: Bool) async throws -> URL {
         let pages: [[MarkBlock]]
         if ai { pages = try await ConvertAI.word(files, in: work, progress: progress) } else {
-            let words = try await ConvertReader.words(files, progress: progress), sizes = ConvertLayout.sizes(words)
+            let words = try await ConvertReader.words(files, kept: kept, progress: progress), sizes = ConvertLayout.sizes(words)
             pages = words.map { ConvertLayout.blocks($0, sizes) }
         }
         if pages.allSatisfy(\.isEmpty) { throw Self.wordless }
@@ -132,7 +134,7 @@ private struct ConvertWork {
     }
 
     func excel(_ ai: Bool) async throws -> URL {
-        let sheets = ai ? ConvertSheets.of(texts: try await ConvertAI.sheets(files, in: work, progress: progress)) : ConvertSheets.of(try await ConvertReader.words(files, progress: progress))
+        let sheets = ai ? ConvertSheets.of(texts: try await ConvertAI.sheets(files, in: work, progress: progress)) : ConvertSheets.of(try await ConvertReader.words(files, kept: kept, progress: progress))
         if sheets.allSatisfy({ $0.allSatisfy { $0.allSatisfy(\.text.isEmpty) } }) { throw Self.wordless }
         let to = file(.excel)
         try await ConvertXlsx.write(sheets, to: to)
@@ -141,7 +143,7 @@ private struct ConvertWork {
 
     /// The pages parted by an empty line.
     func text() async throws -> URL {
-        let pages = try await ConvertReader.words(files, progress: progress).map { ConvertLayout.plain($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let pages = try await ConvertReader.words(files, kept: kept, progress: progress).map { ConvertLayout.plain($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         if pages.isEmpty { throw Self.wordless }
         let to = file(.text)
         try Data((pages.joined(separator: "\n\n") + "\n").utf8).write(to: to)

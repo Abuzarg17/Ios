@@ -7,7 +7,8 @@ import Compression
  Writes a ZIP file (PKWARE's APPNOTE), one entry after the other, straight to the disk: of a file
  only a piece at a time is in memory. Deflate comes from Apple's Compression framework, whose
  COMPRESSION_ZLIB is raw DEFLATE. More than 65,535 entries and files over 4 GB are written the
- Zip64 way. (Word/ZipArchive.swift reads ZIPs.)
+ Zip64 way. With a [password] every file is locked with AES-256 as WinZip does it (Zip/ZipLock.swift);
+ the names stay readable. (Word/ZipArchive.swift reads ZIPs, Zip/Unpacker.swift unpacks them.)
 
  Without [close] the file isn't a ZIP yet; [abandon] deletes it.
  */
@@ -28,16 +29,19 @@ final class ZipWriter {
         var size: UInt64 = 0
         var at: UInt64
         var isFolder = false
+        var isLocked = false
     }
 
     private let url: URL
     private let out: FileHandle
     private var at: UInt64 = 0
     private var entries: [Entry] = []
+    private let password: String?
 
     /// A file that is there already is written over.
-    init(_ url: URL) throws {
+    init(_ url: URL, password: String? = nil) throws {
         self.url = url
+        self.password = password
         try Data().write(to: url)
         out = try FileHandle(forWritingTo: url)
     }
@@ -79,16 +83,21 @@ final class ZipWriter {
         var e = Entry(name: Self.path(name), method: way == .deflated ? 8 : 0, time: Self.dos(date), at: at)
         // Whether there is room for long sizes has to be known before they are.
         let wide = size > 0xF000_0000
+        e.isLocked = password != nil
         try write(Self.head(e, wide: wide))
         let start = at
         let packer = way == .deflated ? try Packer() : nil
+        let lock = try password.map { try ZipLock($0) }
+        if let lock { try write(lock.start) }
+        func put(_ data: Data) throws { try write(lock?.lock(data) ?? data) }
         while true {
             let part = try next()
             e.crc = Self.crc32(part, e.crc)
             e.size += UInt64(part.count)
-            if let packer { try write(try packer.pack(part, last: part.isEmpty)) } else { try write(part) }
+            if let packer { try put(try packer.pack(part, last: part.isEmpty)) } else { try put(part) }
             if part.isEmpty { break }
         }
+        if let lock { try write(lock.end) }
         e.packed = at - start
         guard wide || max(e.size, e.packed) < 0xFFFF_FFFF else { throw Failure() }
         // The sizes and the checksum are known only now: they go into the head that is written already.
@@ -134,7 +143,7 @@ final class ZipWriter {
     // MARK: - As the format wants it
 
     /// How much is read and packed at a time.
-    private static let piece = 1 << 18
+    static let piece = 1 << 18
 
     /// Made on a Unix, so that programs there keep the rights below.
     private static let unix: UInt16 = 3 << 8
@@ -154,13 +163,32 @@ final class ZipWriter {
         return part(year - 1980, 25) | part(c.month, 21) | part(c.day, 16) | part(c.hour, 11) | part(c.minute, 5) | UInt32(c.second ?? 0) / 2
     }
 
+    /// What a program has to know to read an entry: folders and Deflate, files over 4 GB, or AES.
+    private static func version(_ e: Entry, _ wide: Bool) -> UInt16 { e.isLocked ? 51 : wide ? 45 : 20 }
+
+    /// Its name is in UTF-8, and whether it is locked.
+    private static func marks(_ e: Entry) -> UInt16 { e.isLocked ? 0x0801 : 0x0800 }
+
+    /**
+     How a locked entry is packed really: "AE-2", which leaves out the checksum, as that would tell
+     something about the contents; what is in them proves itself with the code at its end.
+     */
+    private static func locked(_ e: Entry) -> Data {
+        guard e.isLocked else { return Data() }
+        var d = Data()
+        d.put(0x9901 as UInt16); d.put(7 as UInt16); d.put(2 as UInt16); d.append(contentsOf: Array("AE".utf8)); d.append(3); d.put(e.method)
+        return d
+    }
+
     /// What stands before an entry's contents.
     private static func head(_ e: Entry, wide: Bool) -> Data {
         var d = Data()
-        d.put(0x0403_4B50 as UInt32); d.put(wide ? 45 : 20 as UInt16); d.put(0x0800 as UInt16); d.put(e.method); d.put(e.time); d.put(e.crc)
+        let lock = locked(e)
+        d.put(0x0403_4B50 as UInt32); d.put(version(e, wide)); d.put(marks(e)); d.put(e.isLocked ? 99 : e.method); d.put(e.time); d.put(e.isLocked ? 0 : e.crc)
         d.put(wide ? 0xFFFF_FFFF : UInt32(e.packed)); d.put(wide ? 0xFFFF_FFFF : UInt32(e.size))
-        d.put(UInt16(e.name.count)); d.put(wide ? 20 : 0 as UInt16)
+        d.put(UInt16(e.name.count)); d.put(UInt16((wide ? 20 : 0) + lock.count))
         d.append(e.name)
+        d.append(lock)
         if wide { d.put(1 as UInt16); d.put(16 as UInt16); d.put(e.size); d.put(e.packed) }
         return d
     }
@@ -170,14 +198,15 @@ final class ZipWriter {
         var long = Data()
         for n in [e.size, e.packed, e.at] where n >= 0xFFFF_FFFF { long.put(n) }
         func short(_ n: UInt64) -> UInt32 { UInt32(min(n, 0xFFFF_FFFF)) }
-        let version: UInt16 = long.isEmpty ? 20 : 45
+        let version = Self.version(e, !long.isEmpty), lock = locked(e)
         var d = Data()
-        d.put(0x0201_4B50 as UInt32); d.put(unix | version); d.put(version); d.put(0x0800 as UInt16); d.put(e.method); d.put(e.time); d.put(e.crc)
-        d.put(short(e.packed)); d.put(short(e.size)); d.put(UInt16(e.name.count)); d.put(UInt16(long.isEmpty ? 0 : long.count + 4))
+        d.put(0x0201_4B50 as UInt32); d.put(unix | version); d.put(version); d.put(marks(e)); d.put(e.isLocked ? 99 : e.method); d.put(e.time); d.put(e.isLocked ? 0 : e.crc)
+        d.put(short(e.packed)); d.put(short(e.size)); d.put(UInt16(e.name.count)); d.put(UInt16((long.isEmpty ? 0 : long.count + 4) + lock.count))
         d.put(0 as UInt16); d.put(0 as UInt16); d.put(0 as UInt16)
         // A file everybody may read, or a folder.
         d.put(e.isFolder ? 0o040755 << 16 | 0x10 : 0o100644 << 16 as UInt32); d.put(short(e.at))
         d.append(e.name)
+        d.append(lock)
         if !long.isEmpty { d.put(1 as UInt16); d.put(UInt16(long.count)); d.append(long) }
         return d
     }

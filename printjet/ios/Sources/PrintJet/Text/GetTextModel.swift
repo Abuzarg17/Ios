@@ -126,8 +126,12 @@ final class GetTextModel: ObservableObject {
             }
             do {
                 let reader = try await aside { try TextReader(made.file) }, side = made.typed ? nil : doc.map(library.store.side)
-                let (kept, hides) = try await aside { (side.flatMap(TextKept.layout), side.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent(Self.textOnly).path) } ?? false) }
-                var pages = kept.flatMap { $0.count == made.pages ? $0 : nil } ?? Array(repeating: nil, count: made.pages)
+                var pages: [TextPage?] = Array(repeating: nil, count: made.pages), hides = false
+                if let side {
+                    let kept = try await aside { TextKept.layout(in: side) }
+                    if let kept, kept.count == made.pages { pages = kept }
+                    hides = FileManager.default.fileExists(atPath: side.appendingPathComponent(Self.textOnly).path)
+                }
                 for n in pages.indices where pages[n] == nil {
                     try Task.checkCancellation()
                     if made.pages > 1 { job.progress = Double(n) / Double(made.pages) }
@@ -156,6 +160,17 @@ final class GetTextModel: ObservableObject {
 
     /// The document of My files that is open, as long as it is still the same.
     var doc: Doc? { Library.shared[work?.from?.doc?.id].flatMap { $0.changed == version ? $0 : nil } }
+
+    /// The document whose place the new pages can take: they are a PDF, so a photo keeps its own.
+    var replaces: Doc? { doc.flatMap { $0.ext.lowercased() == "pdf" ? $0 : nil } }
+
+    /// What goes with the pages of [replaces]; nil if nothing does.
+    var lostByReplacing: String? {
+        var out: [String] = []
+        if work?.typed == true { out.append("\(TextWork.noPassword) Anyone who gets the file can open it.") }
+        if converted != nil { out.append("The handwriting is gone then. Save the pages as a new file to keep both.") }
+        return out.isEmpty ? nil : out.joined(separator: " ")
+    }
 
     /// Beside a document that needs its password or a PIN, its text would lie open.
     private var keepsBeside: Doc? { work?.typed == false ? doc.flatMap { Library.shared.tree.isPrivate($0) ? nil : $0 } : nil }
@@ -188,7 +203,8 @@ final class GetTextModel: ObservableObject {
     private func again(_ which: [Int], _ title: String, always: Bool = false, _ act: @escaping @MainActor () -> Void) {
         let lost = edits.isCorrected(which)
         guard !which.isEmpty, always || lost else { return act() }
-        let what = which.count > 1 ? "\(which.count) pages are read again." : edits.pages.count > 1 ? "Page \(which[0] + 1) is read again." : "The page is read again."
+        let what: String
+        if which.count > 1 { what = "\(which.count) pages are read again." } else { what = edits.pages.count > 1 ? "Page \(which[0] + 1) is read again." : "The page is read again." }
         question = TextQuestion(title: title, text: what + (lost ? " Your corrections there are lost." : ""), yes: "Read again", act: act)
     }
 
@@ -257,16 +273,21 @@ final class GetTextModel: ObservableObject {
     private func finished(_ which: [Int], _ failed: [Int], ai: Bool) {
         let found = which.contains { edits.read[$0]?.isEmpty == false }
         if failed.count == which.count {
-            return job.problem = !ai ? "The text couldn’t be read. Try again." : failed.count == 1 ? "The AI couldn’t read page \(failed[0] + 1). Try again." : "The AI couldn’t read these pages. Try again."
+            guard ai else { return job.problem = "The text couldn’t be read. Try again." }
+            return job.problem = failed.count == 1 ? "The AI couldn’t read page \(failed[0] + 1). Try again." : "The AI couldn’t read these pages. Try again."
         }
-        if !failed.isEmpty {
-            return job.problem = (failed.count == 1 ? "Page \(failed[0] + 1)" : "Pages \(failed.map { "\($0 + 1)" }.joined(separator: ", "))") + " couldn’t be read. The others are here."
-        }
+        if !failed.isEmpty { return job.problem = "\(Self.named(failed)) couldn’t be read. The others are here." }
         if !found, edits.read.allSatisfy({ $0?.isEmpty != false }) {
             note = "No text was found. If there is some, choose its language."
         }
         guard found else { return }
         if ai, canType, which.contains(where: { edits.read[$0]?.handwritten == true }) { askToType() } else { TextBackground.offer { question = $0 } }
+    }
+
+    /// "Page 3" or "Pages 3, 5".
+    static func named(_ pages: [Int]) -> String {
+        let numbers: [String] = pages.map { String($0 + 1) }
+        return (pages.count == 1 ? "Page " : "Pages ") + numbers.joined(separator: ", ")
     }
 
     /// Stops the reading, the typing or the making of a file; what is done stays, and the other pages count as not read.
@@ -386,7 +407,8 @@ final class GetTextModel: ObservableObject {
     func makeConverted() async throws -> Made {
         guard let work, let converted else { throw CancellationError() }
         // What isn't on the pages can still get lost: corrections of printed words.
-        written = edits.onPages.indices.map { converted.pages[$0]?.handwritten == true ? converted.pages[$0] : edits.onPages[$0] }
+        written = edits.onPages
+        for n in written.indices where converted.pages[n]?.handwritten == true { written[n] = converted.pages[n] }
         let folder = ToolFolder.new(), out = folder.appendingPathComponent("\(work.name).pdf")
         return try await aside {
             try FileManager.default.copyItem(at: converted.file, to: out)
@@ -398,7 +420,7 @@ final class GetTextModel: ObservableObject {
     private static nonisolated func side(_ pages: [TextPage?], typed: Bool = false, from old: URL?, in folder: URL) throws -> URL {
         let to = folder.appendingPathComponent("side", isDirectory: true)
         if let old, FileManager.default.fileExists(atPath: old.path) { try FileManager.default.copyItem(at: old, to: to) } else { try FileManager.default.createDirectory(at: to, withIntermediateDirectories: true) }
-        try TextKept.keep(pages.map { page in
+        try TextKept.keep(pages.map { page -> TextPage? in
             guard var page, page.source != .seen || typed && page.handwritten else { return page }
             page.source = .unseen
             return page
@@ -427,10 +449,10 @@ final class GetTextModel: ObservableObject {
             page.parts = page.parts.filter { $0.box.bottom < place.top } + [.table(table.merged(2...2, 1...2))]
             edits.arrived(0, page)
         case "tool-text-typed":
-            page.parts = page.parts.enumerated().map { i, part in
-                guard case .piece(var p) = part, (2...5).contains(i) else { return part }
+            for i in page.parts.indices where (2...5).contains(i) {
+                guard case .piece(var p) = page.parts[i] else { continue }
                 p.hand = true
-                return .piece(p)
+                page.parts[i] = .piece(p)
             }
             edits.arrived(0, page)
             type()

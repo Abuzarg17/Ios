@@ -401,6 +401,36 @@ do {
     }(), [said])
 }
 
+// Something said in the catalog of a finished PDF, also of one with a password, which nothing here can read.
+do {
+    let marks: [String: PdfObject] = ["PrintJetRealSize": .bool(true), "PrintJetRealSizePages": .int(3)]
+    let plain = textPages(catalog: "/PageMode /UseNone /Lang (en)")
+    try PdfRaw.mark(plain, marks)
+    try PdfRaw.mark(plain, ["PageMode": .name("UseOutlines")])
+    let p = try PdfRaw(plain)
+    same("marks are added, twice", p.root.filter { $0.key != "Pages" && $0.key != "Type" }, marks.merging(["PageMode": .name("UseOutlines"), "Lang": .string(latin("(en)"))]) { a, _ in a })
+    same("the pages stay", words(p), ["page 1", "page 2", "page 3"])
+    let bundled = bundledPage()
+    try PdfRaw.mark(bundled, marks)
+    same("after a table that is packed", try PdfRaw(bundled).root["PrintJetRealSize"], .bool(true))
+    same("and its page", words(try PdfRaw(bundled)), ["bundled"])
+
+    let secret = Data([40, 255, 0, 92, 41, 7, 41]), locked = made([latin("<< /Type /Catalog /Pages 2 0 R /Lang ") + secret + latin(" >>"), latin("<< /Type /Pages /Kids [] /Count 0 >>"), latin("<< /Filter /Standard >>")], trailer: "/Encrypt 3 0 R /ID [<01> <02>]")
+    let before = try Data(contentsOf: locked)
+    try PdfRaw.mark(locked, marks)
+    let after = try Data(contentsOf: locked), new = after.dropFirst(before.count)
+    check("a locked one keeps every byte it had", after.starts(with: before))
+    check("its text is taken as it is, locked", new.range(of: secret) != nil)
+    let text = String(data: new, encoding: .isoLatin1)!
+    for part in ["1 0 obj", "/PrintJetRealSize true", "/PrintJetRealSizePages 3", "/Encrypt 3 0 R", "/ID [<01> <02>]", "/Prev "] { check("in its new catalog or table: \(part)", text.contains(part)) }
+    check("one whose catalog is locked in a bundle is left alone", {
+        let url = bundledPage("/N 1 /First 4 /Filter /Unheard", number: 1), all = try! Data(contentsOf: url)
+        try! latin(String(data: all, encoding: .isoLatin1)!.replacingOccurrences(of: "/Root 1 0 R", with: "/Root 3 0 R")).write(to: url)
+        let was = try! Data(contentsOf: url)
+        do { try PdfRaw.mark(url, marks); return false } catch { return error is OddPdf && (try? Data(contentsOf: url)) == was }
+    }())
+}
+
 /// Packed as in older PDFs: [early] is 1 if codes grow a bit sooner than they must.
 func lzw(_ data: Data, early: Int) -> Data {
     var out = Data(), held = 0, bits = 0, known: [Int: Int] = [:], last: Int?

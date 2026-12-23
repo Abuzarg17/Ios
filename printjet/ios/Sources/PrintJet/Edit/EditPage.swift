@@ -92,7 +92,7 @@ struct EditPage: View {
         if let x = model.drag?.guides?.across { line(c, place.toScreen(CGPoint(x: x, y: 0)).x, 0, 0, frame.height) }
         if let y = model.drag?.guides?.down { line(c, 0, place.toScreen(CGPoint(x: 0, y: y)).y, frame.width, 0) }
         let chosen = desk.chosen.filter { $0.page == desk.page }
-        for item in chosen.isEmpty && model.drag?.area == nil ? desk.partFrame.map { [$0] } ?? [] : chosen {
+        for item in chosen.isEmpty && model.drag?.area == nil ? desk.partFrame.map({ [$0] }) ?? [] : chosen {
             c.stroke(Path(points: item.frame(place)), with: .color(.brand), lineWidth: chosen.count > 1 ? 1 : 1.5)
         }
         if chosen.count > 1 { c.stroke(Path(chosen.around(place)), with: .color(.brand), lineWidth: 1.5) }

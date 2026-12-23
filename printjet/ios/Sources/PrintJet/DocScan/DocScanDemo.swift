@@ -1,29 +1,25 @@
 import UIKit
 
 /**
- Screenshot mode for the scanner (`-PJScreen docscan`, `docscan-original`): the simulator has no
- document camera, so the review screen gets three made-up phone photos of paper pages, with a
- shadow across them and uneven light, as the camera would hand them over.
+ Screenshot mode for Scan document (`-PJScreen docscan`, and `docscan-original`, `-colour`, `-cleanup`,
+ `-crop`, `-preview`, `-order`, `-size`): the simulator has no camera, so the screen gets three made-up
+ phone photos of paper pages, with a shadow across them and uneven light.
  */
 enum DocScanDemo {
-
-    /// The filter the screen shows, when the app was launched for a scanner screenshot.
-    static var filter: ScanFilter? {
-        switch DemoMode.screen {
-        case "docscan": .blackWhite
-        case "docscan-original": .original
-        default: nil
-        }
+    /// What follows "docscan-"; empty for the screen itself, nil for other screens.
+    static var part: String? {
+        guard let screen = DemoMode.screen, screen == "docscan" || screen.hasPrefix("docscan-") else { return nil }
+        return String(screen.dropFirst("docscan-".count))
     }
 
-    static var opensFromHome: Bool { filter != nil }
+    static var opensFromHome: Bool { part != nil }
 
-    /// Adds the sample pages to [session]; returns the first.
-    @MainActor
-    static func load(into session: ScanSession) -> DocScanPage.ID? {
-        let pages = (1...3).compactMap { n in ScanImaging.store(photo(page: n), in: session.folder).map { DocScanPage(url: $0) } }
-        session.pages = pages
-        return pages.first?.id
+    /// The sample pages as files, as if they had been chosen from the photos.
+    static func files() async -> [ToolFile] {
+        (try? await aside {
+            let dir = ToolFolder.new()
+            return (1...3).compactMap { n in autoreleasepool { ScanImaging.store(photo(page: n), in: dir) } }.map { ToolFile(url: $0, kind: .picture) }
+        }) ?? []
     }
 
     private static func photo(page n: Int) -> UIImage {

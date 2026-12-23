@@ -30,6 +30,8 @@ enum DemoTools {
             guard words.count >= 2, words[0] == "tool", let tool = Tool(rawValue: String(words[1])) else { return [] }
             let docs = tool == .merge ? ["Rental agreement", "Garden plan"] : [tool.takes.contains(.pdf) ? "Rental agreement" : "Market"]
             let part = words.count > 2 ? Shortcut(rawValue: String(words[2])) : nil
+            // `tool-idCard-new`: a tool as it opens, without a document.
+            if words.last == "new" { return [.tool(ToolStart(tool: tool, part: part))] }
             return [.tool(ToolStart(tool: tool, part: part, files: docs.compactMap(file).map { ToolFile($0) }))]
         }
     }
@@ -37,7 +39,7 @@ enum DemoTools {
     /// What is open on the Files tab.
     static var files: [Route] {
         switch DemoMode.screen {
-        case "doc-pdf": file("Rental agreement").map { [.doc($0.id)] } ?? []
+        case "doc-pdf", "doc-reminder", "doc-date": file("Rental agreement").map { [.doc($0.id)] } ?? []
         case "doc-word": file("Letter to the school").map { [.doc($0.id)] } ?? []
         case "doc-picture": file("Market").map { [.doc($0.id)] } ?? []
         case "files-folder": file("Bills").map { [.folder($0.id)] } ?? []

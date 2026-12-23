@@ -29,6 +29,17 @@ enum PdfFile {
         return pdf
     }
 
+    /// Whether all pages of [doc] have to be printed at their real size, like ID cards; no longer if pages have come or gone.
+    static func isRealSize(_ doc: PDFDocument) -> Bool {
+        if let doc = doc as? Unlocked { return doc.isRealSize }
+        return doc.documentRef.map { $0.numberOfPages == doc.pageCount && PrintDocument.isRealSize($0) } ?? false
+    }
+
+    /// Remembers what a new document can't be asked.
+    private final class Unlocked: PDFDocument {
+        var isRealSize = false
+    }
+
     /// Nil if it can't be read like this, or has other pages than those the user sees.
     private static func raw(_ file: URL, pages: Int) throws -> PdfRaw? {
         do {
@@ -48,10 +59,12 @@ enum PdfFile {
     }
 
     /// Opens a new PDF once more: what can't be read shall not take the place of anything.
-    static func check(_ file: URL, pages: Int, password: String? = nil) throws {
+    @discardableResult
+    static func check(_ file: URL, pages: Int, password: String? = nil) throws -> PDFDocument {
         guard let new = PDFDocument(url: file), new.isLocked == (password != nil), password.map({ new.unlock(withPassword: $0) }) ?? true, new.pageCount == pages else {
             throw LibraryError("The new PDF can't be read, so it wasn't kept. Your file is as it was.")
         }
+        return new
     }
 
     /// [work] writes [file], all of it or nothing.
@@ -64,7 +77,8 @@ enum PdfFile {
 
     /// All of [doc] as a document without a password, with its chapters and links. PDFKit has no way to take along what belongs to no page, such as attached files.
     static func unlocked(_ doc: PDFDocument) throws -> PDFDocument {
-        let out = PDFDocument()
+        let out = Unlocked()
+        out.isRealSize = isRealSize(doc)
         for i in 0..<doc.pageCount {
             guard let page = doc.page(at: i)?.copy() as? PDFPage else { throw LibraryError("Page \(i + 1) of this PDF can't be read. The file may be damaged.") }
             out.insert(page, at: i)
@@ -105,6 +119,12 @@ enum PdfFile {
         let options: [PDFDocumentWriteOption: Any] = password.map { [.userPasswordOption: $0, .ownerPasswordOption: $0] } ?? [:]
         try whole(file) {
             guard doc.write(to: file, withOptions: options) else { throw LibraryError("The PDF couldn't be written. The iPhone may be full.") }
+            let new = try check(file, pages: doc.pageCount, password: password)
+            guard isRealSize(doc), !isRealSize(new) else { return }
+            // PDFKit doesn't take it along. The PDF is whole without it too, so one that can't be marked is kept.
+            do {
+                try PdfRaw.mark(file, [RealSize.mark: .bool(true), RealSize.pages: .int(doc.pageCount), "ViewerPreferences": .dict(["PrintScaling": .name("None")])])
+            } catch is OddPdf { return }
             try check(file, pages: doc.pageCount, password: password)
         }
     }

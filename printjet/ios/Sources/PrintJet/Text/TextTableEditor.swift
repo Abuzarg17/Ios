@@ -18,7 +18,8 @@ struct TextTableEditor: View {
         var columns: ClosedRange<Int>
 
         func to(_ other: Marked) -> Marked {
-            Marked(rows: min(rows.lowerBound, other.rows.lowerBound)...max(rows.upperBound, other.rows.upperBound), columns: min(columns.lowerBound, other.columns.lowerBound)...max(columns.upperBound, other.columns.upperBound))
+            func both(_ a: ClosedRange<Int>, _ b: ClosedRange<Int>) -> ClosedRange<Int> { min(a.lowerBound, b.lowerBound)...max(a.upperBound, b.upperBound) }
+            return Marked(rows: both(rows, other.rows), columns: both(columns, other.columns))
         }
     }
 
@@ -146,13 +147,21 @@ struct TextTableEditor: View {
     }
 
     private func cut(_ m: Marked, _ cells: [TextCell]) {
-        let text = m.rows.map { r in cells.filter { $0.row == r }.sorted { $0.column < $1.column }.map(\.text).joined(separator: "\t") }.joined(separator: "\n")
+        var lines: [String] = []
+        for r in m.rows {
+            let row: [TextCell] = cells.filter { $0.row == r }.sorted { $0.column < $1.column }
+            lines.append(row.map(\.text).joined(separator: "\t"))
+        }
+        let text = lines.joined(separator: "\n")
         if !text.isBlank { UIPasteboard.general.string = text }
         onChange(table.cleared(m.rows, m.columns), nil)
     }
 
     /// "A" to "Z", then "AA".
-    private static func letter(_ column: Int) -> String { (column >= 26 ? letter(column / 26 - 1) : "") + String(Unicode.Scalar(UInt8(65 + column % 26))) }
+    private static func letter(_ column: Int) -> String {
+        let last = String(UnicodeScalar(UInt8(65 + column % 26)))
+        return column < 26 ? last : letter(column / 26 - 1) + last
+    }
 }
 
 private extension TextCell {
@@ -175,16 +184,23 @@ private struct TextGrid: SwiftUI.Layout {
 
     /// Where columns and rows begin, and then where the last one ends.
     private func edges(_ views: Subviews) -> (x: [CGFloat], y: [CGFloat]) {
-        var x = [Self.head], high = Array(repeating: Self.head, count: table.rowCount)
-        for c in 0..<table.columnCount { x.append(x[c] + max(narrowest, (width - Self.head) * (table.columns[c + 1] - table.columns[c]) / max(table.box.width, 0.001))) }
-        // Cells of one row first: merged ones then only take what is still missing, from their last row.
-        let cells = views.compactMap { view in if case .cell(let c) = view[Place.self] { (cell: c, view: view) } else { nil } }.sorted { $0.cell.down < $1.cell.down }
-        for (c, view) in cells where c.row + c.down <= high.count && c.column + c.across < x.count {
-            let needs = view.sizeThatFits(ProposedViewSize(width: x[c.column + c.across] - x[c.column], height: nil)).height
-            let missing = needs - high[c.row..<(c.row + c.down)].reduce(0, +)
-            if missing > 0 { high[c.row + c.down - 1] += missing }
+        var x: [CGFloat] = [Self.head], high: [CGFloat] = Array(repeating: Self.head, count: table.rowCount)
+        for c in 0..<table.columnCount {
+            let part: Double = (table.columns[c + 1] - table.columns[c]) / max(table.box.width, 0.001)
+            x.append(x[c] + max(narrowest, (width - Self.head) * CGFloat(part)))
         }
-        return (x, high.reduce(into: [Self.head]) { $0.append($0[$0.count - 1] + $1) })
+        var cells: [(cell: TextCell, view: LayoutSubview)] = []
+        for view in views { if case .cell(let c) = view[Place.self] { cells.append((c, view)) } }
+        // Cells of one row first: merged ones then only take what is still missing, from their last row.
+        cells.sort { $0.cell.down < $1.cell.down }
+        for (c, view) in cells where c.row + c.down <= high.count && c.column + c.across < x.count {
+            let needs: CGFloat = view.sizeThatFits(ProposedViewSize(width: x[c.column + c.across] - x[c.column], height: nil)).height
+            let has: CGFloat = high[c.row..<(c.row + c.down)].reduce(0, +)
+            if needs > has { high[c.row + c.down - 1] += needs - has }
+        }
+        var y: [CGFloat] = [Self.head]
+        for row in high { y.append(y[y.count - 1] + row) }
+        return (x, y)
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

@@ -83,4 +83,18 @@ enum DocNames {
         while taken("\(day), \(label) \(n)") { n += 1 }
         return "\(day), \(label) \(n)"
     }
+
+    /// "Dec 22, Archive 3" for the third archive made that day, also if the others are gone by now.
+    static func archive(now: Date = Date(), in saved: UserDefaults = .standard, taken: (String) -> Bool) -> String {
+        let day = Calendar.current.dateComponents([.year, .month, .day], from: now), today = "\(day.year ?? 0)-\(day.month ?? 0)-\(day.day ?? 0)"
+        let made = saved.string(forKey: "archiveDay") == today ? saved.integer(forKey: "archivesMade") : 0
+        var n = 0
+        let name = numbered("Archive", now: now) { name in
+            n += 1
+            return n <= made || taken(name)
+        }
+        saved.set(today, forKey: "archiveDay")
+        saved.set(max(n, made), forKey: "archivesMade")
+        return name
+    }
 }

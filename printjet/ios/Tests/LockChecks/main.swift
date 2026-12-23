@@ -1,0 +1,305 @@
+import Foundation
+
+// Checks of PINs, waiting times, what asks for which PIN, and the Safe. Nothing here is a real document.
+var passed = 0, failed = 0
+func check(_ what: String, _ ok: Bool, line: Int = #line) {
+    if ok { passed += 1 } else { failed += 1; print("FAILED line \(line): \(what)") }
+}
+func same<T: Equatable>(_ what: String, _ got: T, _ want: T, line: Int = #line) { check("\(what): got \(got), want \(want)", got == want, line: line) }
+
+let fm = FileManager.default
+let work = fm.temporaryDirectory.appendingPathComponent("printjet-lock-\(UUID().uuidString)", isDirectory: true)
+try fm.createDirectory(at: work, withIntermediateDirectories: true)
+
+func made(_ name: String, _ text: String = "x") throws -> URL {
+    let dir = work.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    let file = dir.appendingPathComponent(name)
+    try Data(text.utf8).write(to: file)
+    return file
+}
+
+/// What an iPhone would leave out of its backup: noted by the names of the folders.
+final class Outside {
+    var names: Set<String> = []
+    var refuses = false
+    var shelter: LibraryStore.Shelter {
+        LibraryStore.Shelter(set: { url, on in
+            if self.refuses, on { throw CocoaError(.fileWriteUnknown) }
+            if on { self.names.insert(url.lastPathComponent) } else { self.names.remove(url.lastPathComponent) }
+        }, isSet: { self.names.contains($0.lastPathComponent) })
+    }
+}
+
+func dir() -> URL { work.appendingPathComponent(UUID().uuidString, isDirectory: true) }
+func text(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
+
+/// Every file that was ever put into [l], by its text, whatever became of its entry.
+func texts(_ l: LibraryStore) -> [String] { l.docs.filter { !$0.isFolder }.map { text(l.file(of: $0)) }.sorted() }
+
+// PINs as they are kept.
+do {
+    let a = Pins.keep("0427"), b = Pins.keep("0427")
+    check("the right one", Pins.matches("0427", a))
+    check("a wrong one", !Pins.matches("0428", a) && !Pins.matches("427", a) && !Pins.matches("", a))
+    check("two kept forms differ", a != b && Pins.matches("0427", b))
+    check("it isn't in there", !a.contains("0427"))
+    // Worked out with Python's hashlib.pbkdf2_hmac("sha256", b"1234", b"0123456789abcdef", 1000).
+    check("the usual PBKDF2", Pins.matches("1234", "1000:MDEyMzQ1Njc4OWFiY2RlZg==:lthrw4diKhMqjsP6Pb8Ut8JakDM53i2wZ0MKCGR8gn4="))
+    for bad in [nil, "", "::", "0:AAAA:AAAA", "1000:AAAA:", "-5:AAAA:AAAA", "x:y:z", "1000:MDEyMzQ1Njc4OWFiY2RlZg==:AAAA", "99999999999:AAAA:AAAA"] as [String?] {
+        check("not one of ours: \(bad ?? "nil")", !Pins.matches("1234", bad))
+    }
+}
+
+// Waiting after wrong ones.
+do {
+    let start = Date(timeIntervalSince1970: 1_700_000_000)
+    var t = PinTries(), waits: [Int] = []
+    for _ in 0..<12 {
+        t.failed(start)
+        waits.append(Int(t.left(start)))
+    }
+    same("more and more, up to a quarter of an hour", waits, [0, 0, 0, 0, 30, 60, 300, 900, 900, 900, 900, 900])
+    same("it runs down", Int(t.left(start + 600)), 300)
+    same("and is over", Int(t.left(start + 900)), 0)
+    // The clock is put back by a year: the wait begins again, but it ends.
+    let earlier = start - 365 * 86400
+    same("a clock put back", Int(t.left(earlier)), 900)
+    same("doesn't lock anybody out", Int(t.left(earlier + 900)), 0)
+    check("forgotten after a day", t.isOver(earlier + 90000) && !t.isOver(earlier + 1000))
+}
+
+// The state: an older version's, and which PIN of the Safe is which.
+do {
+    let old = try JSONDecoder().decode(LockState.self, from: Data("{\"safe\":\"x\"}".utf8))
+    check("what is missing gets its usual value", old.safeVisible && old.nextFace && old.safe == "x" && old.app == nil)
+    var s = LockState()
+    s.safe = Pins.keep("3333")
+    s.decoy = Pins.keep("4444")
+    same("the real one", s.safePin("3333"), .real)
+    same("the false one", s.safePin("4444"), .falseOne)
+    same("none", s.safePin("5555"), nil)
+    // Finding 6: whoever was given the false PIN makes one of their own. All has to look as if theirs were the real one.
+    check("with the real PIN there is a false one", s.hasFalse(for: .real))
+    check("with the false one there seems to be none", !s.hasFalse(for: .falseOne))
+    let theirs = LockState.newFalse(for: .falseOne)
+    s.set(theirs, Pins.keep("5555"))
+    same("theirs opens another Safe", s.safePin("5555").map { $0.folder }, LibraryStore.decoyOfDecoy)
+    check("now there is one for them too", s.hasFalse(for: .falseOne))
+    same("three Safes", Set(SafePin.allCases.map(\.folder)).count, 3)
+    check("each is one", SafePin.allCases.allSatisfy { LibraryStore.isSafe($0.folder) })
+}
+
+// What asks for which PIN.
+do {
+    let l = LibraryStore(dir: dir())
+    func lock(_ pin: String) -> ItemLock { ItemLock(pin: pin, face: true) }
+    let outer = try l.addFolder("Outer"), inner = try l.addFolder("Inner", to: outer.id, lock: lock("inner"))
+    let deep = try l.add([NewDoc(try made("Deep.txt"))], to: inner.id)[0]
+    try l.update(deep.id) { $0.lock = lock("deep") }
+    let open = try l.add([NewDoc(try made("Open.txt"))])[0], safe = try l.add([NewDoc(try made("Hidden.txt"))], to: LibraryStore.safe)[0]
+    func asks(_ docs: [Doc], inside: Bool = false, open: OpenPins = OpenPins(), hasSafe: Bool = true) -> [String] {
+        PinNeed.all(docs, l.tree, open: open, hasSafe: hasSafe, inside: inside).map(\.key)
+    }
+    same("nothing for one without", asks([open]), [])
+    // Finding 2: opening a folder asks only for its own.
+    same("opening a folder with locked ones in it", asks([outer]), [])
+    same("deleting or sharing it", asks([outer], inside: true), ["inner", "deep"])
+    same("a document: the folders around it first", asks([deep]), ["inner", "deep"])
+    same("not what is open", asks([deep], open: OpenPins(pins: ["inner"])), ["deep"])
+    same("each once", asks([deep, inner, deep], inside: true), ["inner", "deep"])
+    same("in the Safe", asks([safe]), [LibraryStore.safe])
+    same("not if the Safe is open", asks([safe], open: OpenPins(safe: LibraryStore.safe)), [])
+    same("another Safe doesn't open it", asks([safe], open: OpenPins(safe: LibraryStore.decoy)), [LibraryStore.safe])
+    // Finding 15: a Safe without a PIN asks for none, as every one would be wrong.
+    same("a Safe without a PIN", asks([safe], hasSafe: false), [])
+    // An old entry of a document that was locked meanwhile.
+    var before = l.tree[deep.id]!
+    before.lock = nil
+    same("as it is now", asks([before]), ["inner", "deep"])
+
+    // What stays open: only what is on the screen.
+    let all = OpenPins(pins: ["inner", "deep", "other"], safe: LibraryStore.safe)
+    same("with the document open", all.used(by: [deep.id], l.tree), OpenPins(pins: ["inner", "deep"]))
+    same("with nothing open", all.used(by: [], l.tree), OpenPins())
+    same("with a document of the Safe", all.used(by: [safe.id], l.tree), OpenPins(safe: LibraryStore.safe))
+    same("with the Safe itself", all.used(by: [LibraryStore.safe], l.tree), OpenPins(safe: LibraryStore.safe))
+    try l.bin([safe.id])
+    same("a binned one counts as in the Safe", asks([safe]), [LibraryStore.safe])
+
+    // Names outside the app.
+    let cv = try l.add([NewDoc(try made("CV.pdf"))])[0]
+    try l.update(cv.id) { $0.lock = lock("cv") }
+    // Finding 13.
+    same("one that begins alike", PublicName.of("CV Anna", l.tree), "CV Anna")
+    for title in ["CV", "cv", "CV.pdf", "CV (signed)", "CV (1)", "CV page 3", "CV, page 12", "CV, pages 2-4", "CV, 5 pages", "CV (signed) (2).pdf"] { same(title, PublicName.of(title, l.tree), PublicName.locked) }
+    same("in a locked folder", PublicName.of("Deep, page 1", l.tree), PublicName.locked)
+    same("any other", PublicName.of("Passport photos", l.tree), "Passport photos")
+}
+
+// The Safe: its files aren't in the backup, and its names in no list that is.
+do {
+    let at = dir(), out = Outside()
+    var l = LibraryStore(dir: at, shelter: out.shelter)
+    let open = try l.add([NewDoc(try made("Open.txt", "open"))])[0]
+    let will = try l.add([NewDoc(try made("Will.txt", "will"))])[0]
+    try l.move([will.id], to: LibraryStore.safe)
+    let sub = try l.addFolder("Taxes", to: LibraryStore.safe), deep = try l.add([NewDoc(try made("Deep.txt", "deep"))], to: sub.id)[0]
+    let fake = try l.add([NewDoc(try made("Fake.txt", "fake"))], to: LibraryStore.decoy)[0]
+    let index = at.appendingPathComponent("index.json"), list = at.appendingPathComponent("safe.json")
+    check("left out of the backup", [will.id, deep.id, fake.id, "safe.json"].allSatisfy(out.names.contains) && !out.names.contains(open.id))
+    check("their names too", !["Will", "Taxes", "Deep", "Fake"].contains { text(index).contains($0) } && text(list).contains("Taxes"))
+    l = LibraryStore(dir: at, shelter: out.shelter)
+    same("after a new start", l.tree[deep.id]?.folder, sub.id)
+    same("the folder too", l.tree[sub.id]?.folder, LibraryStore.safe)
+    same("in its own Safe", l.tree[fake.id]?.folder, LibraryStore.decoy)
+
+    // A file that is replaced stays out of it.
+    out.names.remove(will.id)
+    try l.replace(will.id, with: try made("n.txt", "will 2"))
+    check("replaced", out.names.contains(will.id))
+    // In the bin of the Safe, and back.
+    try l.bin([will.id])
+    check("in the Safe's bin", out.names.contains(will.id) && !text(index).contains("Will"))
+    try l.restore([will.id])
+    same("back in the Safe", l.tree[will.id]?.folder, LibraryStore.safe)
+
+    // A backup restored on a new iPhone: neither the files of the Safe nor its list.
+    let new = dir()
+    try fm.copyItem(at: at, to: new)
+    for name in out.names { try? fm.removeItem(at: new.appendingPathComponent(name)) }
+    let restored = LibraryStore(dir: new, shelter: Outside().shelter)
+    same("the rest is there, and nothing else", restored.docs.map(\.name), ["Open"])
+    same("and can be opened", texts(restored), ["open"])
+    _ = try restored.add([NewDoc(try made("Later.txt"))], to: LibraryStore.safe)
+    same("a new Safe can be used", restored.docs.count, 2)
+
+    // The same, from a PrintJet that had one list for all.
+    let older = dir()
+    try fm.copyItem(at: at, to: older)
+    let both = try JSONSerialization.jsonObject(with: Data(contentsOf: list)) as! [String: Any], first = try JSONSerialization.jsonObject(with: Data(contentsOf: index)) as! [String: Any]
+    try JSONSerialization.data(withJSONObject: ["docs": (first["docs"] as! [Any]) + (both["docs"] as! [Any])]).write(to: older.appendingPathComponent("index.json"))
+    try fm.removeItem(at: older.appendingPathComponent("safe.json"))
+    var one = LibraryStore(dir: older, shelter: out.shelter)
+    same("all are there", one.docs.count, l.docs.count)
+    try one.update(open.id) { $0.starred = true }
+    check("and part ways", !text(older.appendingPathComponent("index.json")).contains("Taxes"))
+    one = LibraryStore(dir: older, shelter: out.shelter)
+    same("with nothing lost", one.docs.count, l.docs.count)
+
+    // Out of the Safe: in the backup again.
+    try l.move([will.id], to: nil)
+    check("in the backup again", !out.names.contains(will.id) && text(index).contains("Will") && !text(list).contains("Will"))
+    same("with its text", text(l.file(of: l.tree[will.id]!)), "will 2")
+    // The last one leaves: the list goes.
+    try l.delete([fake.id, sub.id])
+    check("no list for an empty Safe", !fm.fileExists(atPath: list.path))
+    same("deleted for good", Set(l.docs.map(\.name)), ["Open", "Will"])
+}
+
+// PrintJet is closed at any moment while something goes into the Safe or out of it.
+do {
+    for goesIn in [true, false] {
+        let at = dir(), out = Outside(), l = LibraryStore(dir: at, shelter: out.shelter)
+        let folder = try l.addFolder("F")
+        let doc = try l.add([NewDoc(try made("Doc.txt", "text"))], to: goesIn ? folder.id : LibraryStore.safe)[0]
+        _ = try l.add([NewDoc(try made("Other.txt", "other"))], to: LibraryStore.safe)
+        try l.update(doc.id) { $0.starred = true }
+        func lists() -> [String: Data] { Dictionary(uniqueKeysWithValues: ["index.json", "safe.json"].map { ($0, try! Data(contentsOf: at.appendingPathComponent($0))) }) }
+        let before = lists(), marks = out.names
+        try l.move([doc.id], to: goesIn ? LibraryStore.safe : folder.id)
+        let after = lists()
+        // The list it goes into is written first, so one is new and the other old. The marks may be old or new.
+        let first = goesIn ? "safe.json" : "index.json", second = goesIn ? "index.json" : "safe.json"
+        for (named, names) in [("old", marks), ("new", out.names)] {
+            let there = dir(), phone = Outside()
+            try fm.copyItem(at: at, to: there)
+            try after[first]!.write(to: there.appendingPathComponent(first))
+            try before[second]!.write(to: there.appendingPathComponent(second))
+            phone.names = names
+            let again = LibraryStore(dir: there, shelter: phone.shelter), found = again.docs.filter { $0.id == doc.id }
+            same("there once, \(goesIn ? "in" : "out"), \(named) marks", found.count, 1)
+            check("with what belonged to it", found.first?.starred == true && text(again.file(of: found[0])) == "text")
+            check("not in the open", again.tree.isInSafe(found[0]) && phone.names.contains(doc.id))
+        }
+        // Closed after both lists, before the mark: it mustn't stay out of the backup without a word.
+        let phone = Outside()
+        phone.names = marks
+        let again = LibraryStore(dir: at, shelter: phone.shelter)
+        same("the mark is put right", phone.names.contains(doc.id), goesIn)
+        same("and nothing is lost", texts(again), ["other", "text"])
+    }
+}
+
+// It really is written where it goes first: looked at the moment the Safe's list has been written.
+do {
+    let at = dir(), index = at.appendingPathComponent("index.json")
+    var seen: [Bool] = []
+    let shelter = LibraryStore.Shelter(set: { url, on in if on, url.lastPathComponent == "safe.json" { seen.append(text(index).contains("Moves")) } })
+    let l = LibraryStore(dir: at, shelter: shelter), doc = try l.add([NewDoc(try made("Moves.txt"))])[0]
+    _ = try l.add([NewDoc(try made("Other.txt"))], to: LibraryStore.safe)
+    seen = []
+    try l.move([doc.id], to: LibraryStore.safe)
+    same("going in, the other list still has it", seen, [true])
+    seen = []
+    try l.move([doc.id], to: nil)
+    same("going out, the other list has it already", seen, [true])
+}
+
+// Lists that are damaged, or can't be read.
+do {
+    let at = dir(), out = Outside(), l = LibraryStore(dir: at, shelter: out.shelter)
+    let doc = try l.add([NewDoc(try made("Private.txt", "private"))], to: LibraryStore.safe)[0]
+    _ = try l.add([NewDoc(try made("Open.txt", "open"))])
+    let list = at.appendingPathComponent("safe.json")
+    try Data("{ broken".utf8).write(to: list)
+    let again = LibraryStore(dir: at, shelter: out.shelter)
+    same("found again, and not in the open", again.tree[doc.id]?.folder, LibraryStore.safe)
+    check("the damaged list is kept", text(list.appendingPathExtension("damaged")) == "{ broken")
+    try fm.removeItem(at: list)
+    same("without a list at all", LibraryStore(dir: at, shelter: out.shelter).tree[doc.id]?.folder, LibraryStore.safe)
+
+    // One that is there but can't be read, as on an iPhone that is still locked: a folder stands in for it.
+    let index = at.appendingPathComponent("index.json"), kept = try Data(contentsOf: index)
+    try fm.removeItem(at: index)
+    try fm.createDirectory(at: index, withIntermediateDirectories: true)
+    let closed = LibraryStore(dir: at, shelter: out.shelter)
+    check("it knows", closed.isClosed && closed.docs.isEmpty)
+    check("and changes nothing", (try? closed.addFolder("X")) == nil && fm.fileExists(atPath: at.appendingPathComponent(doc.id).path))
+    try fm.removeItem(at: index)
+    try kept.write(to: index)
+    closed.reopen()
+    same("later all is there", texts(closed), ["open", "private"])
+    check("and can be changed", !closed.isClosed && (try? closed.addFolder("X")) != nil)
+}
+
+// What can't be kept out of the backup doesn't go into the Safe, and stays what it was.
+do {
+    let at = dir(), out = Outside(), l = LibraryStore(dir: at, shelter: out.shelter)
+    let doc = try l.add([NewDoc(try made("Doc.txt", "text"))])[0]
+    out.refuses = true
+    check("refused", (try? l.move([doc.id], to: LibraryStore.safe)) == nil)
+    same("where it was", l.tree[doc.id]?.folder, nil)
+    check("a new one too", (try? l.add([NewDoc(try made("New.txt"))], to: LibraryStore.safe)) == nil)
+    let again = LibraryStore(dir: at, shelter: out.shelter)
+    same("also after a new start", again.docs, l.docs)
+    same("one", again.docs.count, 1)
+}
+
+// Documents made from private ones stay where they are private.
+do {
+    let l = LibraryStore(dir: dir())
+    for safe in SafePin.allCases.map(\.folder) {
+        let doc = try l.add([NewDoc(try made("A.txt"))], to: safe)[0]
+        same("beside it", try l.add([NewDoc(try made("B.txt"))], from: [doc])[0].folder, safe)
+        check("hidden and private", l.tree.isHidden(doc) && l.tree.isPrivate(doc) && !l.tree.recent().contains(doc) && !l.tree.open(nil).contains(doc))
+    }
+}
+
+// Back after a while.
+check("a short way", !AppLockRule.locks(leftFor: .seconds(599)) && !AppLockRule.locks(leftFor: nil))
+check("a long one", AppLockRule.locks(leftFor: .seconds(601)))
+
+try? fm.removeItem(at: work)
+print("PINs and the Safe: \(passed) passed, \(failed) failed")
+exit(failed == 0 ? 0 : 1)

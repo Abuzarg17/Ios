@@ -56,6 +56,10 @@ final class PagesModel: ObservableObject {
     var isLeft = false
     private let folder = ToolFolder.new()
     private var taken: Set<UUID> = []
+    /// The PDFs whose pages are here, the document itself first: the copies they are read from, and what they are in My files.
+    private var opened: [(base: URL, from: Doc?)] = []
+    /// Where the pages of the file made last come from.
+    private var made = PagesOrigins()
     private var lastId = 0
     /// The page turned last, how far, and what was said about it.
     private var turned: (page: Int, by: Int, notice: UUID)?
@@ -88,6 +92,7 @@ final class PagesModel: ObservableObject {
                 let unmark = history.map { !$0.now.mixed } ?? false, folder = folder
                 do {
                     let (base, found) = try await aside { try PagesSources.open(file.doc, unmark: unmark, in: folder) }
+                    opened.append((base, file.from))
                     let pages = found.pages.enumerated().map { i, size in PagesPage(id: nextId(), part: PagesPart(file: base, index: i, width: size.width, height: size.height), back: found.backs[i]) }
                     if history == nil {
                         let edit = PagesEdit(base: base, pages: pages, numbers: found.numbers, footer: found.footer, mark: found.mark, mixed: found.isMixed)
@@ -338,7 +343,27 @@ final class PagesModel: ObservableObject {
         guard let edit else { throw LibraryError("Choose a PDF first.") }
         let to = ToolFolder.new().appendingPathComponent(PdfNames.of(name, "(pages)") + ".pdf")
         try await write(edit, to: to)
+        made = origins(of: edit)
         return [to]
+    }
+
+    /// Which of the document's pages those of the file made last are.
+    var order: [Int?]? { made[own?.id] }
+
+    /// What was read from receipts goes along with the pages of the file made last.
+    func isKept(_ docs: [Doc]) {
+        guard let doc = docs.first else { return }
+        Library.shared.attempt { try made.follow(to: doc, in: $0) }
+    }
+
+    private func origins(of edit: PagesEdit) -> PagesOrigins {
+        var out = PagesOrigins()
+        for (i, file) in opened.enumerated() {
+            guard let doc = Library.shared[file.from?.id] else { continue }
+            // Another one that got a new file since it was opened may have its pages elsewhere now.
+            if i == 0 { out.add(doc, edit.order(in: saved ?? edit)) } else if doc.changed == file.from?.changed { out.add(doc, edit.places(in: file.base)) }
+        }
+        return out
     }
 
     /// A PDF for each of these groups of pages, under the name it shall have. The document is read once for all.
@@ -371,12 +396,14 @@ final class PagesModel: ObservableObject {
     /// New documents beside this one, a group of pages each. With [remove] the document itself goes once they are there.
     func split(_ groups: [Set<Int>], remove: Bool) {
         next("Splitting the document") { [self] in
+            guard let edit else { return }
             let own = own, from = sources
             let made = try await parts(groups)
             try Task.checkCancellation()
             let library = Library.shared, folder = from.isEmpty ? nil : try library.place(for: .converted, from: from)
             // All of them or none.
             let docs = try library.change { try $0.add(made.map { NewDoc($0, take: true) }, to: folder, from: from) }
+            try library.change { for (doc, group) in zip(docs, groups) { try origins(of: edit.only(group)).follow(to: doc, in: $0) } }
             ticked = []
             if remove, let own {
                 try bin(own)
@@ -421,14 +448,14 @@ final class PagesModel: ObservableObject {
             let sent = edit.only(ids), arrives = try await written(sent, for: target, there), stays: URL?
             if rewrites, let rest { stays = try await written(rest) } else { stays = nil }
             try Task.checkCancellation()
-            let name = try put(arrives, into: target)
+            let name = try put(arrives, origins(of: sent), into: target, after: there?.pageCount ?? 0)
             guard move else {
                 ticked = []
                 return say("\(Self.count(ids.count)) copied to “\(name)”")
             }
             var now = edit.without(ids)
             if let own, let rest {
-                if let stays { try replace(own, with: stays) } else if rest.pages.isEmpty, now.pages.isEmpty { try bin(own) }
+                if let stays { try replace(own, with: stays, pages: rest.order(in: saved ?? rest)) } else if rest.pages.isEmpty, now.pages.isEmpty { try bin(own) }
                 // Until it is saved, a document keeps its pages if only new ones are left; so does a file from elsewhere. That is a change like others.
                 if !rest.pages.isEmpty { saved = rest }
             }
@@ -477,21 +504,26 @@ final class PagesModel: ObservableObject {
         return locked
     }
 
-    /// Back comes the name of where the pages are now.
-    private func put(_ new: [URL], into target: PagesTarget) throws -> String {
+    /// [after]: how many pages the target has already. Back comes the name of where the pages are now.
+    private func put(_ new: [URL], _ origins: PagesOrigins, into target: PagesTarget, after: Int) throws -> String {
         let library = Library.shared
         switch target {
         case .folder(let id):
             // What was private goes where it stays so.
             let docs = try library.change { try $0.add(new.map { NewDoc($0, take: true) }, to: id, from: sources) }
+            try library.change { store in for doc in docs { try origins.follow(to: doc, in: store) } }
             return library[docs.first?.folder]?.name ?? "My files"
         case .document(let doc):
-            try replace(doc, with: new[0])
+            let there = try replace(doc, with: new[0], pages: Array(0..<after))
+            try library.change { try origins.follow(to: there, at: after, in: $0) }
             return doc.name
         }
     }
 
-    private func replace(_ doc: Doc, with file: URL) throws {
-        guard try Library.shared.change({ try $0.replace(doc.id, with: file) }) != nil else { throw LibraryError("“\(doc.name)” is gone.") }
+    /// [pages]: which of its pages the new ones are.
+    @discardableResult
+    private func replace(_ doc: Doc, with file: URL, pages: [Int?]) throws -> Doc {
+        guard let new = try Library.shared.change({ try $0.replace(doc.id, with: file, pages: pages) }) else { throw LibraryError("“\(doc.name)” is gone.") }
+        return new
     }
 }

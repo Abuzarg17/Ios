@@ -183,9 +183,14 @@ struct TranslateDesk: Codable, Equatable {
 
     /// The list of languages again, over the translation there is, with its language marked.
     mutating func chooseLanguage() {
+        asBefore()
+        step = .languages
+    }
+
+    /// The next work is on the translation that shows, whatever was set in the list meanwhile.
+    mutating func asBefore() {
         chosen = language
         aiReads = readByAI
-        step = .languages
     }
 
     /// Whether Back leads to another screen of the tool.

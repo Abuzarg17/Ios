@@ -72,7 +72,8 @@ struct ZoomGrip {
  place around it. [over] draws on top, in the frame's points: Zoom.toScreen gives the places. It lets
  fingers through; for what shall be touched itself, set [touchable]. [grip] is for things to drag.
  [margin] leaves room to hold what is at the picture's edge. In a pager, [canMove] is
- `zoom.level > 1`: then the pager gets the swipes at rest.
+ `zoom.level > 1`: then the pager gets the swipes at rest. Without [doubleTaps] each of two quick
+ taps counts by itself, and at once.
  */
 struct ZoomPicture<Over: View>: View {
     var picture: UIImage
@@ -86,6 +87,7 @@ struct ZoomPicture<Over: View>: View {
     var onLongPress: ((CGPoint) -> Void)?
     var onTapBeside: (() -> Void)?
     var touchable = false
+    var doubleTaps = true
     @ViewBuilder var over: Over
 
     private var own: CGSize { size ?? CGSize(width: picture.size.width * picture.scale, height: picture.size.height * picture.scale) }
@@ -101,7 +103,7 @@ struct ZoomPicture<Over: View>: View {
                         .position(x: box.midX, y: box.midY)
                         .accessibilityLabel(label)
                 }
-                TouchPad(zoom: zoom, canMove: canMove, grip: grip, onTap: tap, onLongPress: onLongPress.map { say in { p in if zoom.place.isOnPicture(p) { say(zoom.toPicture(p)) } } })
+                TouchPad(zoom: zoom, canMove: canMove, doubleTaps: doubleTaps, grip: grip, onTap: tap, onLongPress: onLongPress.map { say in { p in if zoom.place.isOnPicture(p) { say(zoom.toPicture(p)) } } })
                 over.allowsHitTesting(touchable)
             }
             .onChange(of: frame.size, initial: true) { zoom.place.resize(frame.size) }
@@ -124,6 +126,7 @@ extension ZoomPicture where Over == EmptyView {
 private struct TouchPad: UIViewRepresentable {
     var zoom: Zoom
     var canMove: Bool
+    var doubleTaps: Bool
     var grip: ZoomGrip?
     var onTap: (CGPoint) -> Void
     var onLongPress: ((CGPoint) -> Void)?
@@ -141,12 +144,14 @@ private struct TouchPad: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) {
         context.coordinator.pad = self
         context.coordinator.press.isEnabled = onLongPress != nil
+        context.coordinator.double.isEnabled = doubleTaps
     }
 
     @MainActor
     final class Fingers: NSObject, UIGestureRecognizerDelegate {
         var pad: TouchPad
         lazy var press = UILongPressGestureRecognizer(target: self, action: #selector(pressed))
+        lazy var double = UITapGestureRecognizer(target: self, action: #selector(doubleTapped))
         private lazy var pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched))
         private lazy var two = UIPanGestureRecognizer(target: self, action: #selector(moved))
         private lazy var one = UIPanGestureRecognizer(target: self, action: #selector(dragged))
@@ -156,7 +161,6 @@ private struct TouchPad: UIViewRepresentable {
         init(_ pad: TouchPad) { self.pad = pad }
 
         func listen(on view: UIView) {
-            let double = UITapGestureRecognizer(target: self, action: #selector(doubleTapped))
             double.numberOfTapsRequired = 2
             let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
             tap.require(toFail: double)

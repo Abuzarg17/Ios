@@ -43,6 +43,7 @@ struct PrintView: View {
                                 }
                                 Button { importing = true } label: { Label("Add a file", systemImage: "doc") }
                                 Button { scanning = true } label: { Label("Scan document", systemImage: "doc.viewfinder") }
+                                KeepArrivedButton()
                             } label: {
                                 Image(systemName: "plus")
                             }
@@ -51,6 +52,7 @@ struct PrintView: View {
                     }
             }
         }
+        .fileImportsPrinting()
         .onAppear {
             if let s = state.demoSheet { sheet = OptionSheet(rawValue: s) }
             if state.demoSheet == "page-grid" { seeingAllPages = true }
@@ -91,7 +93,7 @@ struct PrintView: View {
             if case .success(let url) = result { state.append(PrintDocument.file(at: url)) }
         }
         .sheet(isPresented: $scanning) {
-            NavigationStack { DocScanView(mode: .append, paper: state.options.paper) }
+            NavigationStack { DocScanView(mode: .append) }
                 .environmentObject(state)
         }
     }

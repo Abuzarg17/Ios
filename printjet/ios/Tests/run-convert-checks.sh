@@ -10,9 +10,9 @@ made="$out-files"
 s=Sources/PrintJet
 rm -rf "$made"
 mkdir -p "$made"
-swiftc -swift-version 5 -o "$out" $s/Convert/ZipWriter.swift $s/Convert/ConvertFormat.swift $s/Convert/ConvertLayout.swift $s/Convert/ConvertCells.swift $s/Convert/ConvertPackage.swift \
-  $s/Convert/ConvertDocx.swift $s/Convert/ConvertXlsx.swift $s/Convert/ConvertPptx.swift $s/Convert/ConvertBook.swift $s/Convert/ConvertWay.swift $s/AI/Markdown.swift $s/Files/Doc.swift $s/Files/LibraryStore.swift $s/Files/DocNames.swift $s/Word/ZipArchive.swift $s/Word/DocxWriter.swift \
-  Tests/WordChecks/Inflate.swift Tests/PdfChecks/Deflate.swift Tests/ConvertChecks/main.swift
+swiftc -swift-version 5 -o "$out" $s/Convert/ZipWriter.swift $s/Zip/ZipLock.swift $s/Convert/ConvertFormat.swift $s/Convert/ConvertLayout.swift $s/Convert/ConvertCells.swift $s/Convert/ConvertPackage.swift \
+  $s/Convert/ConvertDocx.swift $s/Convert/ConvertXlsx.swift $s/Convert/ConvertPptx.swift $s/Convert/ConvertBook.swift $s/Convert/ConvertWay.swift $s/Convert/ConvertKnown.swift $s/Text/TextPage.swift $s/Text/TextTable.swift $s/AI/Markdown.swift $s/Files/Doc.swift $s/Files/LibraryStore.swift $s/Files/DocNames.swift $s/Word/ZipArchive.swift $s/Word/DocxWriter.swift \
+  Tests/WordChecks/Inflate.swift Tests/PdfChecks/Deflate.swift Tests/ConvertChecks/main.swift $(sh Tests/ZipChecks/stand-in.sh)
 python3 Tests/ConvertChecks/book.py "$made"
 "$out" "$made"
 python3 Tests/ConvertChecks/open.py "$made"

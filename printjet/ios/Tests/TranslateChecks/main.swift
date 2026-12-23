@@ -315,6 +315,11 @@ do {
 do {
     var d = desk(["one", "two"])
     d.saved(d.content)
+    var rest = d
+    rest.chosen = TranslateLanguages.of("fr")
+    rest.aiReads = true
+    rest.asBefore()
+    check("the rest is of the same translation", rest == d)
     d.chooseLanguage()
     check("its language is marked", d.step == .languages && d.chosen == language("de") && !d.canTranslate && d.hasBefore)
     d.chosen = language("fr")

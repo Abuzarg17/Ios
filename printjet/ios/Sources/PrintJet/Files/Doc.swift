@@ -161,9 +161,18 @@ struct DocTree {
         (inside[folder] ?? []).filter { $0.binned == nil }.sorted { $0.place < $1.place }
     }
 
+    /// What is in a folder, also what was put in the bin from there, in no order.
+    func all(in folder: String?) -> [Doc] { inside[folder] ?? [] }
+
     /// Everything in a folder, also in the folders within it, without what was binned from there.
     func under(_ folder: String?) -> [Doc] {
         children(folder).flatMap { $0.isFolder ? [$0] + under($0.id) : [$0] }
+    }
+
+    /// [docs] without those that lie in another one of them: with its folder, a document is there already.
+    func outermost(_ docs: [Doc]) -> [Doc] {
+        let folders = Set(docs.filter(\.isFolder).map(\.id))
+        return folders.isEmpty ? docs : docs.filter { doc in !around(doc).contains { folders.contains($0.id) } }
     }
 
     /// What a list of everything from [folder] on shows (filters, search, recent documents): also what

@@ -339,6 +339,9 @@ final class PrintDocument {
 
             let rect: CGRect
             switch options.scaling {
+            // An ID card keeps its size to the millimetre, whatever the printer's margins.
+            case .fit where options.layout == .single && isRealSize(p.item) && RealSize.prints(content, in: area.size):
+                rect = CGRect(x: area.midX - content.width / 2, y: area.midY - content.height / 2, width: content.width, height: content.height)
             case .stretch:
                 rect = area
             case .fit, .crop:
@@ -353,6 +356,14 @@ final class PrintDocument {
             cg.clip(to: p.cell)
             drawPage(p.item, in: rect, rotate: rotate, cg: cg, photos: photos)
             cg.restoreGState()
+        }
+
+        /// Whether page [index] is from a PDF that says it has to be printed at its own size (RealSize.swift).
+        private func isRealSize(_ index: Int) -> Bool {
+            guard pages.indices.contains(index), case .pdf(let page, _, _) = pages[index] else { return false }
+            PrintDocument.pdfLock.lock()
+            defer { PrintDocument.pdfLock.unlock() }
+            return page.document.map(PrintDocument.isRealSize) ?? false
         }
 
         /// Draws page [index] filling [rect], turned 90° when [rotate].
@@ -404,6 +415,14 @@ final class PrintDocument {
             }
         }
         cg.strokePath()
+    }
+
+    /// Whether a PDF says that its pages have to be printed at their own size (RealSize.swift).
+    static func isRealSize(_ document: CGPDFDocument) -> Bool {
+        var on: CGPDFBoolean = 0, count: CGPDFInteger = 0
+        guard let catalog = document.catalog, CGPDFDictionaryGetBoolean(catalog, RealSize.mark, &on), on != 0 else { return false }
+        // PrintJet for Android doesn't say how many.
+        return !CGPDFDictionaryGetInteger(catalog, RealSize.pages, &count) || count == document.numberOfPages
     }
 
     /// What a PDF page shows: what was cropped away isn't printed either.

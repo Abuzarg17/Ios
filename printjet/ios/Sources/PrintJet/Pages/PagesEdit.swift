@@ -195,8 +195,11 @@ struct PagesEdit: Equatable {
         return PdfNames.split(name, [at])[0]
     }
 
-    /// Which of [old]'s pages each page is; nil for one from elsewhere.
-    func order(in old: PagesEdit) -> [Int?] { pages.map { p in old.pages.firstIndex { $0.part == p.part } } }
+    /// Which of [old]'s pages each page is, itself or as its copy; nil for one from elsewhere.
+    func order(in old: PagesEdit) -> [Int?] { pages.map { p in old.at(p.id) ?? old.pages.firstIndex { $0.part == p.part } } }
+
+    /// Which page of [file] each page is; nil for one from elsewhere.
+    func places(in file: URL) -> [Int?] { pages.map { $0.part.file == file ? $0.part.index : nil } }
 }
 
 /// Every step of the work on a document, for Undo and Redo.

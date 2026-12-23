@@ -10,6 +10,8 @@ struct ConvertSource {
     var pages = 0
     var doc: Doc?
     var hadPassword = false
+    /// What Get text has read of its pages, and what was corrected there.
+    var kept: [TextPage?]?
 }
 
 /// What is chosen to be converted. The work itself is done in [Conversions].
@@ -67,7 +69,12 @@ final class ConvertModel: ObservableObject {
                 for (i, file) in files.enumerated() {
                     let (full, ext) = Self.name(file)
                     name = full
-                    found.append(try await aside { try Self.copy(file, full, ext, password, to: dir.appendingPathComponent("\(i)", isDirectory: true)) })
+                    let side = file.doc.map(Library.shared.store.side)
+                    found.append(try await aside {
+                        var new = try Self.copy(file, full, ext, password, to: dir.appendingPathComponent("\(i)", isDirectory: true))
+                        new.kept = side.flatMap(TextKept.layout)
+                        return new
+                    })
                 }
                 // Nobody waits for them any more: what the screen shows now belongs to other files.
                 if Task.isCancelled { return }
@@ -154,6 +161,6 @@ final class ConvertModel: ObservableObject {
         guard let first = sources.first, let folder else { return }
         var from: [Doc] = []
         for doc in sources.compactMap(\.doc) where !from.contains(where: { $0.id == doc.id }) { from.append(doc) }
-        Conversions.shared.start(ConvertOrder(name: first.name, ext: first.ext, files: sources.map(\.file), folder: folder, to: to, ai: ai && canUseAI && (to == .word || to == .excel), from: from))
+        Conversions.shared.start(ConvertOrder(name: first.name, ext: first.ext, files: sources.map(\.file), folder: folder, to: to, ai: ai && canUseAI && (to == .word || to == .excel), kept: sources.map(\.kept), from: from))
     }
 }

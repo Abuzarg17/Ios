@@ -18,7 +18,15 @@ struct DocThumbnail: View {
         ZStack {
             if doc.isFolder {
                 shape.fill(Color.brand.opacity(0.12))
+                // What is in it, where there is room for that.
+                let inside = locked || doc.icon != nil || width < 70 ? [] : library.tree.children(doc.id).filter { !$0.isFolder && $0.lock == nil }.prefix(4)
+                if !inside.isEmpty {
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(width * 0.36), spacing: width * 0.08), count: 2), spacing: width * 0.08) {
+                        ForEach(inside) { DocThumbnail(doc: $0, width: width * 0.36) }
+                    }
+                } else {
                 Image(systemName: doc.icon ?? "folder.fill").font(.system(size: width * 0.44)).foregroundStyle(Color.brand)
+                }
             } else if let image, !locked {
                 Image(uiImage: image).resizable().scaledToFill().frame(width: width, height: height, alignment: .top).clipShape(shape)
                     // Many papers are white on white.

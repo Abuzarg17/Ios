@@ -111,7 +111,7 @@ final class ListenTextView: UITextView {
     }
 
     /// Where [sentence] stands in what is shown.
-    private func range(_ sentence: ListenSentence) -> NSRange? {
+    func range(_ sentence: ListenSentence) -> NSRange? {
         guard let script, starts.indices.contains(sentence.paragraph) else { return nil }
         return NSRange(location: starts[sentence.paragraph] + sentence.start - script.paragraphs[sentence.paragraph][0].start, length: sentence.end - sentence.start)
     }
@@ -135,7 +135,7 @@ final class ListenTextView: UITextView {
     // MARK: - Places
 
     /// What part of the view [range] takes.
-    private func frame(of range: NSRange) -> CGRect {
+    func frame(of range: NSRange) -> CGRect {
         layoutManager.boundingRect(forGlyphRange: layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil), in: textContainer)
             .offsetBy(dx: textContainerInset.left, dy: textContainerInset.top)
     }
@@ -162,13 +162,17 @@ final class ListenTextView: UITextView {
     }
 
     @objc private func tapped(_ tap: UITapGestureRecognizer) {
-        guard let script, !starts.isEmpty else { return }
-        let at = tap.location(in: self)
+        if let sentence = sentence(at: tap.location(in: self)) { onPlace(sentence.start) }
+    }
+
+    /// The one a finger is on, or beside.
+    func sentence(at: CGPoint) -> ListenSentence? {
+        guard let script, !starts.isEmpty else { return nil }
         let place = layoutManager.characterIndex(for: CGPoint(x: at.x - textContainerInset.left, y: at.y - textContainerInset.top), in: textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
         let paragraph = max(0, (starts.firstIndex { $0 > place } ?? starts.count) - 1), sentences = script.paragraphs[paragraph]
         // Beside the last word is still this paragraph.
         let inText = min(sentences[0].start + max(0, place - starts[paragraph]), sentences[sentences.count - 1].end - 1)
-        onPlace(script.sentences[script.sentence(at: inText)].start)
+        return script.sentences[script.sentence(at: inText)]
     }
 
     // MARK: - VoiceOver

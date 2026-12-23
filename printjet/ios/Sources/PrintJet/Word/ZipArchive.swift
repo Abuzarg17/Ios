@@ -23,7 +23,18 @@ final class ZipArchive {
         let localOffset: UInt64
     }
 
-    enum Failure: Error { case notZip, damaged }
+    /// An entry as the central directory has it: its [name] in bytes, [made] by which system, [extra] with what else is known.
+    struct Listed {
+        let name: Data
+        let made: UInt16, flags: UInt16, method: UInt16
+        let time: UInt32, crc: UInt32
+        let packed: UInt64, size: UInt64
+        let attributes: UInt32
+        let offset: UInt64
+        let extra: Data
+    }
+
+    enum Failure: Error { case notZip, damaged, tooMany, part }
 
     /// More entries than this: not a document.
     static let maxEntries = 50_000
@@ -102,6 +113,22 @@ final class ZipArchive {
     // MARK: - Central directory
 
     private func readDirectory(_ d: Data) throws {
+        var list: [String: Entry] = [:]
+        var order: [String] = []
+        for e in try Self.listed(d, most: Self.maxEntries) {
+            let name = String(decoding: e.name, as: UTF8.self)
+            if name.hasSuffix("/") { continue }
+            let key = Self.key(name)
+            if list[key] == nil { order.append(name) }
+            list[key] = Entry(name: name, method: e.method, flags: e.flags, compressedSize: e.packed, size: e.size, localOffset: e.offset)
+        }
+        entries = list
+        names = order
+    }
+
+    /// Every line of the central directory, folders too, in its order. Nothing in it is checked against the file yet.
+    /// (Zip/UnpackZip.swift reads on from here: what is locked, and files of any size.)
+    static func listed(_ d: Data, most: Int) throws -> [Listed] {
         guard d.count >= 22 else { throw Failure.notZip }
         // The end record is in the last 64 KB + 22 bytes (its comment is at most 65535 bytes).
         let lowest = max(0, d.count - 65_557)
@@ -113,6 +140,8 @@ final class ZipArchive {
         }
         guard eocd >= 0, let count16 = Self.u16(d, eocd + 10), let size32 = Self.u32(d, eocd + 12),
               let offset32 = Self.u32(d, eocd + 16) else { throw Failure.notZip }
+        // The last piece of an archive in several files.
+        if let disk = Self.u16(d, eocd + 4), disk != 0, disk != 0xFFFF { throw Failure.part }
         var count = UInt64(count16)
         var dirOffset = UInt64(offset32)
         var dirSize = UInt64(size32)
@@ -128,13 +157,14 @@ final class ZipArchive {
                 dirOffset = o
             }
         }
-        guard count <= UInt64(Self.maxEntries), dirOffset <= UInt64(d.count), dirSize <= UInt64(d.count) else { throw Failure.damaged }
+        guard count <= UInt64(most) else { throw Failure.tooMany }
+        guard dirOffset <= UInt64(d.count), dirSize <= UInt64(d.count) else { throw Failure.damaged }
         var p = Int(dirOffset)
-        var list: [String: Entry] = [:]
-        var order: [String] = []
+        var all: [Listed] = []
         for _ in 0..<Int(count) {
             guard Self.u32(d, p) == 0x0201_4b50,
-                  let flags = Self.u16(d, p + 8), let method = Self.u16(d, p + 10),
+                  let made = Self.u16(d, p + 4), let time = Self.u32(d, p + 12), let crc = Self.u32(d, p + 16),
+                  let attributes = Self.u32(d, p + 38), let flags = Self.u16(d, p + 8), let method = Self.u16(d, p + 10),
                   let csize32 = Self.u32(d, p + 20), let size32e = Self.u32(d, p + 24),
                   let nameLen = Self.u16(d, p + 28), let extraLen = Self.u16(d, p + 30), let commentLen = Self.u16(d, p + 32),
                   let offset32e = Self.u32(d, p + 42) else { throw Failure.damaged }
@@ -142,8 +172,6 @@ final class ZipArchive {
             let extraStart = nameStart + Int(nameLen)
             let next = extraStart + Int(extraLen) + Int(commentLen)
             guard next <= d.count else { throw Failure.damaged }
-            let nameBytes = d.subdata(in: nameStart..<extraStart)
-            let name = String(data: nameBytes, encoding: .utf8) ?? String(decoding: nameBytes, as: UTF8.self)
             var csize = UInt64(csize32), size = UInt64(size32e), offset = UInt64(offset32e)
             // Zip64 sizes and offset, in the extra field, for the fields that read 0xFFFFFFFF.
             var x = extraStart
@@ -157,14 +185,11 @@ final class ZipArchive {
                 }
                 x += 4 + Int(len)
             }
+            all.append(Listed(name: d.subdata(in: nameStart..<extraStart), made: made, flags: flags, method: method, time: time, crc: crc, packed: csize, size: size,
+                              attributes: attributes, offset: offset, extra: d.subdata(in: extraStart..<(extraStart + Int(extraLen)))))
             p = next
-            if name.hasSuffix("/") { continue }
-            let key = Self.key(name)
-            if list[key] == nil { order.append(name) }
-            list[key] = Entry(name: name, method: method, flags: flags, compressedSize: csize, size: size, localOffset: offset)
         }
-        entries = list
-        names = order
+        return all
     }
 
     // MARK: - Little-endian fields, bounds-checked

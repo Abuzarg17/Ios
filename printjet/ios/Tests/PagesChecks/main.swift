@@ -665,5 +665,106 @@ do {
     same("no JPEG", PagesFile.bare(Data("PNG and more".utf8)), nil)
 }
 
+// MARK: - What was read from receipts goes where its page goes
+
+do {
+    let folder = root.appendingPathComponent("receipts", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    // A file here is the names of its pages; in small letters if there is a receipt on them.
+    func words(_ file: URL) -> [String] { ((try? String(contentsOf: file, encoding: .utf8)) ?? "").split(separator: " ").map(String.init) }
+    let library = LibraryStore(dir: folder.appendingPathComponent("library")) { words($0).count }
+    func file(_ words: [String]) throws -> URL {
+        let file = folder.appendingPathComponent(UUID().uuidString + ".pdf")
+        try Data(words.joined(separator: " ").utf8).write(to: file)
+        return file
+    }
+    func list(_ doc: Doc) -> URL { library.side(of: doc).appendingPathComponent(LibraryStore.receipts) }
+    func keep(_ words: String...) throws -> Doc {
+        let doc = try library.add([NewDoc(try file(words))])[0]
+        let pages = words.enumerated().filter { $1 == $1.lowercased() }.map { ["page": $0, "receipt": ["merchant": $1]] as [String: Any] }
+        try library.beside(doc) { _ in try JSONSerialization.data(withJSONObject: ["pages": pages]).write(to: list(doc)) }
+        return doc
+    }
+    /// The names in the data, at the places of their pages; "-" for a page without data.
+    func data(_ doc: Doc) -> [String] {
+        let all = (try? JSONSerialization.jsonObject(with: Data(contentsOf: list(doc)))) as? [String: Any]
+        var out = Array(repeating: "-", count: library.tree[doc.id]!.pages)
+        for p in all?["pages"] as? [[String: Any]] ?? [] { out[p["page"] as! Int] = (p["receipt"] as? [String: String])?["merchant"] ?? "?" }
+        return out
+    }
+    /// The document open in the tool: the pages of [doc], as its file has them.
+    func open(_ doc: Doc, _ first: Int) -> PagesEdit {
+        let base = URL(fileURLWithPath: "/\(doc.id).pdf")
+        return PagesEdit(base: base, pages: (0..<doc.pages).map { PagesPage(id: first + $0, part: PagesPart(file: base, index: $0, width: 600, height: 800)) })
+    }
+    /// Replaces [doc] by [new], whose pages may come from [others] too, as Save does.
+    func save(_ doc: Doc, _ was: PagesEdit, _ new: PagesEdit, _ words: [String], _ others: [(Doc, PagesEdit)] = []) throws {
+        var origins = PagesOrigins()
+        origins.add(doc, new.order(in: was))
+        for (other, there) in others { origins.add(other, new.places(in: there.base)) }
+        let now = try library.replace(doc.id, with: try file(words), pages: origins[doc.id])!
+        try origins.follow(to: now, in: library)
+    }
+
+    var doc = try keep("a", "B", "c", "d"), was = open(doc, 1), new = was
+    same("as it was", data(doc), ["a", "-", "c", "d"])
+    new.move([1], to: 3)
+    try save(doc, was, new, ["B", "c", "d", "a"])
+    same("reordered", data(doc), ["-", "c", "d", "a"])
+    (was, new) = (new, new.without([3]))
+    try save(doc, was, new, ["B", "d", "a"])
+    same("one page removed", data(doc), ["-", "d", "a"])
+    was = new
+    new.pages.insert(new.pages[2].again(9), at: 0)
+    try save(doc, was, new, ["a", "B", "d", "a"])
+    same("a page twice", data(doc), ["a", "-", "d", "a"])
+    // The two have data of their own from now on.
+    try Data(#"{"pages":[{"page":0,"receipt":{"merchant":"corrected"}},{"page":2,"receipt":{"merchant":"d"}},{"page":3,"receipt":{"merchant":"a"}}]}"#.utf8).write(to: list(doc))
+    was = new
+    new.move([9], to: 3)
+    try save(doc, was, new, ["B", "d", "a", "a"])
+    same("each copy keeps its own", data(doc), ["-", "d", "a", "corrected"])
+
+    doc = try keep("a", "B", "c")
+    let other = try keep("X", "y", "z"), there = open(other, 11), outside = PagesPage(id: 20, part: part)
+    (was, new) = (open(doc, 1), open(doc, 1))
+    new.pages = [there.pages[2], new.pages[2], outside, new.pages[0], there.pages[0]]
+    try save(doc, was, new, ["z", "c", "OUT", "a", "X"], [(other, there)])
+    same("pages from elsewhere bring their own", data(doc), ["z", "c", "-", "a", "-"])
+    same("which stay where they were too", data(other), ["-", "y", "z"])
+
+    doc = try keep("a", "B", "c")
+    (was, new) = (open(doc, 1), open(doc, 1))
+    var again = open(doc, 31)
+    again = PagesEdit(base: URL(fileURLWithPath: "/again.pdf"), pages: again.pages.map { p in
+        var part = p.part
+        part.file = URL(fileURLWithPath: "/again.pdf")
+        return PagesPage(id: p.id, part: part)
+    })
+    new.pages = [again.pages[2], again.pages[0]] + new.pages
+    try save(doc, was, new, ["c", "a", "a", "B", "c"], [(doc, again)])
+    same("added to itself", data(doc), ["c", "a", "a", "-", "c"])
+
+    // Sent to another document, after its own pages, and split off.
+    doc = try keep("a", "B", "c")
+    let edit = open(doc, 1), target = try keep("t", "U")
+    func origins(_ edit: PagesEdit) -> PagesOrigins {
+        var out = PagesOrigins()
+        out.add(doc, edit.order(in: was))
+        return out
+    }
+    was = edit
+    let now = try library.replace(target.id, with: try file(["t", "U", "B", "c"]), pages: [0, 1])!
+    try origins(edit.only([2, 3])).follow(to: now, at: 2, in: library)
+    same("sent to another one", data(target), ["t", "-", "-", "c"])
+    for (group, want) in [([1, 2], ["a", "-"]), ([2], ["-"]), ([3], ["c"])] as [(Set<Int>, [String])] {
+        let part = try library.add([NewDoc(try file(want))])[0]
+        try origins(edit.only(group)).follow(to: part, in: library)
+        same("split off \(group.sorted())", data(part), want)
+        same("no list without a receipt", FileManager.default.fileExists(atPath: list(part).path), want != ["-"])
+    }
+    same("the document keeps its own", data(doc), ["a", "-", "c"])
+}
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

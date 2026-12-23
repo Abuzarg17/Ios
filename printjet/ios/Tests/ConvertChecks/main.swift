@@ -269,6 +269,27 @@ same("up its left side, from the bottom", place(.up, CGRect(x: 7, y: 265, width:
 same("down its right side, from the top", place(.down, CGRect(x: 183, y: 5, width: 10, height: 30)), [5, 35, 12, 10])
 same("upside down, from the right lower corner", place(.over, CGRect(x: 165, y: 283, width: 30, height: 10)), [5, 35, 12, 10])
 
+// MARK: - What Get text knows
+
+extension String { var isBlank: Bool { allSatisfy(\.isWhitespace) } }
+
+/// A page of 600 by 800 points with a corrected line, two lines typed into one box, and a table with a cell that was typed into.
+let known = ConvertWords(TextPage(parts: [
+    .piece(TextPiece(id: 1, box: TextBox(0.1, 0.1, 0.5, 0.12), text: "Harvest list")),
+    .piece(TextPiece(id: 2, box: TextBox(0.1, 0.2, 0.9, 0.24), text: "First line\nsecond line")),
+    .table(TextTable(id: 3, box: TextBox(0.1, 0.4, 0.9, 0.5), columns: [0.1, 0.5, 0.9], rows: [0.4, 0.45, 0.5], cells: [
+        TextCell(row: 0, column: 0, text: "Apples", at: TextBox(0.1, 0.41, 0.2, 0.43)), TextCell(row: 0, column: 1, text: "12", at: TextBox(0.5, 0.41, 0.54, 0.43)),
+        TextCell(row: 1, column: 0, text: "Pears", at: TextBox(0.1, 0.46, 0.19, 0.48)), TextCell(row: 1, column: 1, text: "typed"),
+    ])),
+], source: .phone), width: 600, height: 800)
+same("its words", known.words.map(\.text), ["Harvest list", "First line", "second line", "Apples", "12", "Pears", "typed"])
+same("a line's place in points", [known.words[0].left, known.words[0].right, known.words[0].middle, known.words[0].size].map { ($0 * 10).rounded() / 10 }, [60, 300, 88, 12.8])
+same("two lines share their box", [known.words[1].middle, known.words[2].middle].map { ($0 * 10).rounded() / 10 }, [168, 184])
+same("a typed cell is as large as text, not as its cell", known.words[6].size, 11)
+same("nor as wide", known.words[6].right < 340, true)
+same("read before means not exact", known.exact, false)
+same("the table stays one", ConvertLayout.plain(known).contains("Apples\t12\nPears\ttyped"), true)
+
 // MARK: - What can become what
 
 same("a PDF", ConvertFormat.all(from: "pdf"), [.text, .word, .excel, .slides, .jpg])

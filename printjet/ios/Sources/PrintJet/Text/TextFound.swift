@@ -16,7 +16,8 @@ enum TextFound {
             if from > page.startIndex, page[page.index(before: from)] != " " { from = page[from..<at.lowerBound].firstIndex(of: " ").map(page.index(after:)) ?? at.lowerBound }
             var to = page.index(at.upperBound, offsetBy: after, limitedBy: page.endIndex) ?? page.endIndex
             if to < page.endIndex, page[to] != " " { to = page[at.upperBound..<to].lastIndex(of: " ") ?? to }
-            return (from > page.startIndex ? "…" : "") + page[from..<to] + (to < page.endIndex ? "…" : "")
+            let before = from > page.startIndex ? "…" : "", after = to < page.endIndex ? "…" : ""
+            return "\(before)\(page[from..<to])\(after)"
         }
         return nil
     }

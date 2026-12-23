@@ -37,7 +37,11 @@ struct SplitView: View {
             summary: count < 2 ? "1 page" : every ? "Every page a file" : groups.isEmpty ? "Not cut yet" : groups.count == 1 ? "1 new file" : "\(groups.count) new files",
             detail: file.hadPassword ? "New files have no password" : every ? "\(count) new files" : groups.isEmpty ? nil : pages(groups.reduce(0) { $0 + $1.count }),
             canPrint: groups.count == 1, doing: "Splitting the file", make: { try await make(file) },
-            onKept: { _ in if leave && (choice.holdsAll(count) || every) { Library.shared.delete(docs) } }
+            onKept: { new in
+                // What was read from receipts goes along with their pages.
+                if let from = docs.first { Library.shared.attempt { for (doc, pages) in zip(new, every ? (0..<count).map { [$0] } : groups) { try $0.follow(from, to: doc, pages: pages) } } }
+                if leave && (choice.holdsAll(count) || every) { Library.shared.delete(docs) }
+            }
         ) {
             ScrollView {
                 VStack(spacing: 12) {

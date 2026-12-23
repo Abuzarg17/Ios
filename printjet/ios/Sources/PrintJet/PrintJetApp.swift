@@ -7,8 +7,10 @@ struct PrintJetApp: App {
     init() {
         ThemeDemo.prepare()
         ToolFolder.sweep()
+        _ = MathsStore.left()
         SignatureStore.cleanUp()
         DemoAI.install()
+        Reminders.shared.begin()
     }
 
     var body: some Scene {
@@ -33,9 +35,10 @@ struct PrintJetApp: App {
                     // "Open in PrintJet" from Files, Mail and other apps; web links and text files;
                     // printjet://photos and the like from the widgets (WidgetLinks.swift).
                     .onOpenURL { url in
+                        StartScreen.isTaken = true
                         if let destination = WidgetDestination(url: url) {
                             destination.open(state)
-                        } else {
+                        } else if !FileImports.shared.takes(url) {
                             WebText.shared.handle(url, state: state)
                         }
                     }
@@ -50,7 +53,7 @@ enum Tab: Hashable { case home, files, printers, activity, settings }
 struct RootView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.scenePhase) private var phase
-    @State private var tab = DemoMode.initialTab
+    @State private var tab = StartScreen.tab
     @StateObject private var home = Navigator(DemoMode.isOn ? DemoTools.home : [])
     @StateObject private var files = Navigator(DemoMode.isOn ? DemoTools.files : [])
     /// The print screen has stepped aside while its job runs on; the tab bar accessory brings it back.
@@ -84,6 +87,14 @@ struct RootView: View {
             if tab != .home { tab = .files }
             (tab == .home ? home : files).open(.doc(doc.id))
         }
+        // A tap on a reminder (Remind/). What is open stays under the document.
+        .opensReminders(free: state.document == nil || printHidden, showDoc)
+        .deletedFiles()
+        .filesPrinting()
+        .fileImports(on: state.document == nil || printHidden) { route in
+            if tab != .home { tab = .files }
+            (tab == .home ? home : files).open(route)
+        }
         .tabAccessory(isEnabled: printHidden && state.document != nil) {
             JobAccessory(job: state.job, title: state.document?.title ?? "", printer: state.selected?.displayName,
                          isShowing: printHidden, onOpen: { printHidden = false }, onClose: { state.closeDocument() })
@@ -98,7 +109,10 @@ struct RootView: View {
                 .themedPresentation()
         }
         // A newly opened document (or none) shows again.
-        .onChange(of: state.document.map { ObjectIdentifier($0) }) { _, _ in printHidden = false }
+        .onChange(of: state.document.map { ObjectIdentifier($0) }) { _, _ in
+            printHidden = false
+            FileImports.shared.shown(state.document)
+        }
         // A hidden job that went through: "Sent to printer" stays in the accessory for a moment,
         // then the job closes as Done would. A failed one stays until it is looked at.
         .task(id: printHidden ? state.job : nil) {
@@ -117,11 +131,19 @@ struct RootView: View {
         }
         .onChange(of: phase) { _, now in
             guard !DemoMode.isOn else { return }
-            if now == .active { state.scan(); TextBackground.wake() } else if now == .background { state.stopScan(); TextBackground.pause() }
+            if now == .active { state.scan(); TextBackground.wake(); DeletedFiles.shared.remind(); Reminders.shared.wake(); ScanInsights.shared.wake() } else if now == .background { state.stopScan(); TextBackground.pause() }
         }
+        .task { await StartScreen.open(home, state: state) }
         .onAppear {
-            if DemoMode.isOn { DemoMode.apply(to: state) } else { state.scan(); TextBackground.wake() }
+            if DemoMode.isOn { DemoMode.apply(to: state) } else { state.scan(); TextBackground.wake(); ScanInsights.shared.wake() }
         }
+    }
+
+    /// Where the user is, if that is Home or My files.
+    private func showDoc(_ id: String) {
+        if tab != .home { tab = .files }
+        let nav = tab == .home ? home : files
+        if nav.path.last != .doc(id) { nav.open(.doc(id)) }
     }
 
     /// Steps the print screen aside while a job runs, where the tab bar accessory can bring it back.

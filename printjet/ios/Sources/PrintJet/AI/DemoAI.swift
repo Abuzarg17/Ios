@@ -27,6 +27,8 @@ final class DemoAI: Claude {
     }
 
     override func extract(_ prompt: String, files: [Attachment], form: JSON) async throws -> JSON {
-        ["suggestions": ["List the dates and sums", "Say what is missing", "Write to the landlord"]]
+        if form == MathsSolution.form { return MathsDemo.answer }
+        if form == ReceiptReader.form { return ReceiptDemo.answer }
+        return ["suggestions": ["List the dates and sums", "Say what is missing", "Write to the landlord"]]
     }
 }

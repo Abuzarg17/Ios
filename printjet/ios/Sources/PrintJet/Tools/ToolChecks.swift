@@ -1,3 +1,4 @@
+import CoreImage
 import PDFKit
 import SwiftUI
 
@@ -43,7 +44,7 @@ enum ToolChecks {
     private static func need(_ right: Bool, _ otherwise: @autoclosure () -> String) throws { if !right { throw Wrong(what: otherwise()) } }
 
     static func run(_ tell: (Line) -> Void) async {
-        for (name, check) in checks + SignatureChecks.all {
+        for (name, check) in checks + SignatureChecks.all + SpeakTrials.all + RemindTrials.all {
             var problem: String?
             do { try await check() } catch let wrong as Wrong { problem = wrong.what } catch { problem = "\(error)" }
             tell(Line(name: name, problem: problem))
@@ -54,6 +55,7 @@ enum ToolChecks {
     private static let checks: [(String, @MainActor () async throws -> Void)] = [
         ("a password locks, opens and comes off", password),
         ("chapters and links stay without the password", chapters),
+        ("ID cards keep their real size with a password and without", realSize),
         ("pages taken out and joined", pages),
         ("a damaged PDF keeps what it shows", damaged),
         ("what can't be finished leaves no file", unfinished),
@@ -75,6 +77,10 @@ enum ToolChecks {
         ("a photographed sheet becomes straight", straight),
         ("a sheet is found in a photo", found),
         ("signatures are kept and deleted", signatures),
+        ("an ID card is cut out and printed at its real size", idCard),
+        ("codes in pictures are read", codes),
+        ("a measurement is drawn, and its PDF can be searched", measurement),
+        ("coins are counted, and the page says how many", counting),
         ("the words of a PDF have their places", ConvertTrials.places),
         ("also on turned pages", ConvertTrials.turned),
         ("Hebrew is read from the right", ConvertTrials.hebrew),
@@ -218,6 +224,24 @@ enum ToolChecks {
         try PdfFile.write(PdfBinder.bind([PdfRaw(free)], [PagePlan(page: 3), PagePlan(page: 0), PagePlan(page: 1)], .first), to: less)
         let part = try tell(PdfFile.open(less))
         try need(part.hasPrefix("Third - Fourth 0"), "fewer pages: \(part)")
+    }
+
+    /// Two pages of cards: locked, locked anew, and open again; and one of the pages alone, which the mark isn't for.
+    private static func realSize() throws {
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 86, height: 54)).jpegData(withCompressionQuality: 0.8) { $0.fill(CGRect(x: 0, y: 0, width: 86, height: 54)) }
+        let made = fresh(), locked = fresh(), anew = fresh(), free = fresh(), one = fresh(), layout = IdLayout(.card, .a4, wide: [true])
+        try PdfFile.write(IdPdf.make([layout, layout]) { _, _ in IdPdf.Placed(jpeg: picture) }, to: made)
+        let doc = try PdfFile.open(made)
+        try PdfFile.write(doc, to: locked, password: "abc")
+        let first = try PdfFile.open(locked, password: "abc")
+        try PdfFile.write(first, to: anew, password: "another")
+        let second = try PdfFile.open(anew, password: "another")
+        try PdfFile.write(PdfFile.unlocked(second), to: free)
+        try PdfFile.write(PdfBinder.take([0], from: PdfFile.raw(second)), to: one)
+        let all = try [doc, first, second, PdfFile.open(free), PdfFile.open(one)].map(PdfFile.isRealSize)
+        try need(all == [true, true, true, true, false], "as made, locked, locked anew, open again, one page: \(all)")
+        let seen = try Look(image(second)).apart(Look(image(doc)))
+        try need(seen < 0.5, "looks different: \(seen)")
     }
 
     private static func pages() throws {
@@ -591,5 +615,113 @@ enum ToolChecks {
         try SignatureStore.delete(new)
         SignatureStore.cleanUp()
         try need(SignatureStore.list() == before && !FileManager.default.fileExists(atPath: new.file.path(percentEncoded: false)), "stays")
+    }
+
+    /// A red card with a green end, askew on a blue table, onto A4 and onto the printer's sheet with its margins.
+    private static func idCard() async throws {
+        let size = CGSize(width: 1600, height: 1200), format = UIGraphicsImageRendererFormat()
+        let corners = Corners([CGPoint(x: 260, y: 240), CGPoint(x: 1340, y: 300), CGPoint(x: 1300, y: 960), CGPoint(x: 220, y: 900)])
+        format.scale = 1
+        let photo = fresh("jpg"), work = ToolFolder.new()
+        try UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.95) { ctx in
+            UIColor(red: 0.1, green: 0.2, blue: 0.7, alpha: 1).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            func fill(_ colour: UIColor, _ points: [CGPoint]) {
+                let path = UIBezierPath()
+                path.move(to: points[0])
+                points.dropFirst().forEach(path.addLine)
+                path.close()
+                colour.setFill()
+                path.fill()
+            }
+            fill(.red, corners.all)
+            fill(.green, [corners.topLeft, CGPoint(x: 476, y: 252), CGPoint(x: 436, y: 912), corners.bottomLeft])
+        }.write(to: photo)
+        var side = try IdPictures.take(photo, into: work, .card, chosen: false)
+        try need(side.size == size, "kept at \(side.size)")
+        try need(zip(side.corners.all, corners.all).allSatisfy { $0.far($1) < 40 }, "found at \(side.corners.all)")
+        side.corners = corners
+        var state = IdState()
+        state.rounded = false
+        state.pages = [[side]]
+        let layout = IdLayout(.card, .a4, wide: [side.isWide]), to = fresh(), shown = state
+        try PdfFile.write(IdPdf.make([layout]) { _, i in
+            guard let jpeg = try UIImage(cgImage: IdPictures.onPage(side, layout.places[i], shown)).jpegData(compressionQuality: 0.9) else { throw Wrong(what: "no picture of the card") }
+            return IdPdf.Placed(jpeg: jpeg)
+        }, to: to)
+        guard let doc = PrintDocument.file(at: to) else { throw Wrong(what: "can't be printed") }
+        var options = PrintOptions()
+        options.paper = .a4
+        guard let face = doc.previewFaces(options: options, selected: []).first else { throw Wrong(what: "no sheet") }
+        // Four dots for a millimetre.
+        let sheet = try Look(doc.renderer.sheet(face: face, options: options, longSide: 2376), 840, 1188)
+        guard let card = sheet.edges({ r, g, b in r + g > 200 && b < 90 }), let end = sheet.edges({ r, g, b in g > 170 && r < 90 && b < 90 }) else { throw Wrong(what: "no card on the sheet") }
+        let wide = card.width * 210, high = card.height * 297, green = end.width * 210
+        try need(abs(wide - 84.84) < 0.8 && abs(high - 52.83) < 0.8, String(format: "%.1f by %.1f mm on paper", wide, high))
+        try need(abs(green - 84.84 / 5) < 1.5 && abs(end.minX - card.minX) < 0.01, String(format: "its end is %.1f mm wide", green))
+        try? FileManager.default.removeItem(at: work)
+    }
+
+    /// A QR code and a bar code, with an edge and cut out closely, dark on light and light on dark; and a page of text has none.
+    private static func codes() async throws {
+        func code(_ kind: String, _ text: String, edge: CGFloat, dark: Bool) throws -> URL {
+            guard let filter = CIFilter(name: kind) else { throw Wrong(what: "no \(kind)") }
+            filter.setValue(Data(text.utf8), forKey: "inputMessage")
+            guard let small = filter.outputImage, let cg = CIContext().createCGImage(small, from: small.extent) else { throw Wrong(what: "\(kind) draws nothing") }
+            let format = UIGraphicsImageRendererFormat(), size = CGSize(width: small.extent.width * 6, height: small.extent.height * 6), to = fresh("png")
+            format.scale = 1
+            try UIGraphicsImageRenderer(size: CGSize(width: size.width + 2 * edge, height: size.height + 2 * edge), format: format).pngData { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: size.width + 2 * edge, height: size.height + 2 * edge))
+                ctx.cgContext.interpolationQuality = .none
+                UIImage(cgImage: cg).draw(in: CGRect(x: edge, y: edge, width: size.width, height: size.height))
+                if dark { ctx.fill(CGRect(x: 0, y: 0, width: size.width + 2 * edge, height: size.height + 2 * edge), blendMode: .difference) }
+            }.write(to: to)
+            return to
+        }
+        var wrong: [String] = []
+        for (kind, text) in [("CIQRCodeGenerator", "https://example.com/menu?table=12"), ("CICode128BarcodeGenerator", "PJ-20261223")] {
+            for (edge, dark) in [(CGFloat(120), false), (0, false), (120, true)] {
+                let file = try code(kind, text, edge: edge, dark: dark), read = try await aside { try CodesReader.read(file) }
+                if read != text { wrong.append("\(kind), edge \(Int(edge)), \(dark ? "light on dark" : "dark on light"): \(read ?? "nothing")") }
+            }
+        }
+        let page = fresh("jpg")
+        guard let text = try image(PdfFile.open(sample()))?.jpegData(compressionQuality: 0.9) else { throw Wrong(what: "no page") }
+        try text.write(to: page)
+        if let read = try await aside({ try CodesReader.read(page) }) { wrong.append("a page of text says \(read)") }
+        try need(wrong.isEmpty, wrong.joined(separator: "; "))
+    }
+
+    /// A closed shape on every sheet, as a PDF and as a picture with 300 dots an inch.
+    private static func counting() async throws {
+        let model = CountModel()
+        await model.demo(.page)
+        try need(model.desk.total == 23, "\(model.desk.total) of 23 coins")
+        try need(model.job.problem == nil, model.job.problem ?? "")
+        for paper in CountPage.Paper.allCases {
+            model.desk.page.paper = paper
+            model.desk.page.lying = paper == .letter
+            guard let file = try await model.make().first, let page = PDFDocument(url: file)?.page(at: 0) else { throw Wrong(what: "\(paper.title) can't be opened") }
+            let text = page.string ?? "", box = page.bounds(for: .mediaBox).size
+            try need(text.contains("Objects:") && text.contains("23"), "\(paper.title): the PDF says “\(text)”")
+            try need((box.width > box.height) == (paper == .letter), "\(paper.title): the page is \(box)")
+        }
+    }
+
+    private static func measurement() async throws {
+        let shape = Measured(places: [(0, 0), (4, 1), (3.4, 3.4), (1.6, 3.8)].map { MeasurePlace(x: $0.0, y: $0.1) }, closed: true)
+        for sheet in MeasureSheet.allCases {
+            let drawing = MeasureDrawing(shape, .m, sheet, lying: sheet == .legal), pdf = fresh("pdf"), jpg = fresh("jpg")
+            try await aside {
+                try MeasureInk.write(drawing, to: pdf)
+                try MeasureInk.write(drawing, to: jpg)
+            }
+            guard let page = PDFDocument(url: pdf)?.page(at: 0), let picture = UIImage(contentsOfFile: jpg.path) else { throw Wrong(what: "\(sheet.title) can't be opened") }
+            let box = page.bounds(for: .mediaBox).size, text = page.string ?? ""
+            try need(abs(box.width - drawing.size.width) < 1 && abs(box.height - drawing.size.height) < 1, "\(sheet.title): the page is \(box), not \(drawing.size)")
+            try need(text.contains("Total length") && text.contains("Area"), "\(sheet.title): the PDF says “\(text)”")
+            try need(abs(picture.size.width * picture.scale - drawing.size.width * 300 / 72) < 1, "\(sheet.title): the picture is \(picture.size)")
+        }
     }
 }

@@ -20,8 +20,12 @@ final class ToolJob: ObservableObject {
         doing = what
         progress = nil
         problem = nil
+        let began = Date()
         task = Task {
-            do { try await work() } catch is CancellationError {} catch { problem = Self.sentence(error) }
+            var stopped = false
+            do { try await work() } catch is CancellationError { stopped = true } catch { problem = Self.sentence(error) }
+            // Said by a notification if the user went elsewhere meanwhile.
+            if !stopped, Date().timeIntervalSince(began) > 3 { Reminders.shared.ended(FinishedWords.job(what, failed: problem != nil)) }
             doing = nil
             progress = nil
         }
@@ -57,6 +61,10 @@ struct Keeping {
     var lost: String?
     /// What My files keeps beside that document still fits the new file, as its pages look the same: it stays.
     var keepsBeside = false
+    /// What goes beside the one new document in My files; asked once it is made.
+    var side: @MainActor () -> URL? = { nil }
+    /// Which page of the document it replaces each new page is (LibraryStore.replace); asked once it is made.
+    var pages: @MainActor () -> [Int?]? = { nil }
     /// Notes something about the new documents, such as that they are signed.
     var set: (inout Doc) -> Void = { _ in }
 }
@@ -81,6 +89,8 @@ struct ToolFrame<Content: View>: View {
     var detail: String?
     var canPrint = true
     var first: ToolStep?
+    /// Prints in a way of its own, in place of what `make` makes.
+    var prints: (@MainActor () async throws -> Void)?
     /// "Merging files", while it is made.
     var doing: String
     /// Writes the new files into a folder of their own, under the names they shall have.
@@ -159,7 +169,7 @@ struct ToolFrame<Content: View>: View {
             .secondaryActionStyle()
             .accessibilityLabel("Share")
         if canPrint {
-            Button { start { if let file = $0.first { WebText.shared.handle(file, state: state) } } } label: { Image(systemName: "printer").frame(minHeight: 24) }
+            Button { if let prints { job.run(doing, prints) } else { start { if let file = $0.first { WebText.shared.handle(file, state: state) } } } } label: { Image(systemName: "printer").frame(minHeight: 24) }
                 .secondaryActionStyle()
                 .accessibilityLabel("Print")
         }
@@ -189,8 +199,10 @@ struct ToolFrame<Content: View>: View {
         let library = Library.shared
         let near = keeping.from.contains { library[$0.id].map { !library.tree.isBinned($0) } == true }
         let folder = near ? try library.place(for: .converted, from: keeping.from) : try keeping.kind.flatMap { try library.place(for: $0) }
-        let docs = try library.change { try $0.add(files.map { NewDoc($0, take: true) }, to: folder, from: keeping.from, set: keeping.set) }
+        let docs = try library.change { try $0.add(files.map { NewDoc($0, side: files.count == 1 ? keeping.side() : nil, take: true) }, to: folder, from: keeping.from, set: keeping.set) }
         job.saved = true
+        // Something new, not made from a document that is there already.
+        if !near, keeping.kind == .scans { for doc in docs { ScanInsights.shared.start(doc) } }
         onKept(docs)
         if docs.count == 1 { nav.replace(with: .doc(docs[0].id)) } else { withAnimation { made = docs } }
     }
@@ -199,7 +211,7 @@ struct ToolFrame<Content: View>: View {
         guard let doc = keeping.replaces else { return }
         start { files in
             guard let file = files.first else { return }
-            let new = try Library.shared.change { try $0.replace(doc.id, with: file, side: keeping.keepsBeside ? $0.side(of: doc) : nil, set: keeping.set) }
+            let new = try Library.shared.change { try $0.replace(doc.id, with: file, side: keeping.keepsBeside ? $0.side(of: doc) : keeping.side(), pages: keeping.pages(), set: keeping.set) }
             guard let new else { throw LibraryError("This document is gone. Save it as a new one.") }
             // My files has its own copy.
             try? FileManager.default.removeItem(at: file)
@@ -271,9 +283,9 @@ struct ToolHint: View {
 }
 
 extension View {
-    /// Asks before what was set up here is lost by going back; [when] there is something to lose.
-    func asksBeforeLeaving(_ when: Bool, title: String = "Nothing saved yet", message: String = "If you leave now, you have to set this up again. Your own files stay as they are.") -> some View {
-        modifier(AskBeforeLeaving(on: when, title: title, message: message))
+    /// Asks before what was set up here is lost by going back; [when] there is something to lose. [hides]: no way back at all for now.
+    func asksBeforeLeaving(_ when: Bool, hides: Bool = false, title: String = "Nothing saved yet", message: String = "If you leave now, you have to set this up again. Your own files stay as they are.") -> some View {
+        modifier(AskBeforeLeaving(on: when, hides: hides, title: title, message: message))
     }
 
     /// What [job] saved isn't what [made] would give now, once that has changed: leaving asks again.
@@ -282,6 +294,7 @@ extension View {
 
 private struct AskBeforeLeaving: ViewModifier {
     var on: Bool
+    var hides: Bool
     var title: String
     var message: String
     @Environment(\.dismiss) private var dismiss
@@ -289,7 +302,7 @@ private struct AskBeforeLeaving: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .navigationBarBackButtonHidden(on)
+            .navigationBarBackButtonHidden(on || hides)
             .toolbar {
                 if on { ToolbarItem(placement: .cancellationAction) { Button { asking = true } label: { Image(systemName: "chevron.backward") }.tint(.primary).accessibilityLabel("Back") } }
             }

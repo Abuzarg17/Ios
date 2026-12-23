@@ -68,7 +68,11 @@ enum TextBackground {
         let languages = TextLanguages.now, library = Library.shared, tree = library.tree
         // Only the AI could read these, and it isn't asked without the user.
         guard !languages.needsAI else { return }
-        let waiting = tree.docs.filter { !$0.isFolder && [.pdf, .picture].contains($0.kind) && !tree.isPrivate($0) && !tree.isBinned($0) && !failed.contains(mark($0)) }.sorted { $0.changed > $1.changed }
+        func waits(_ doc: Doc) -> Bool {
+            guard !doc.isFolder, doc.kind == .pdf || doc.kind == .picture else { return false }
+            return !tree.isPrivate(doc) && !tree.isBinned(doc) && !failed.contains(mark(doc))
+        }
+        let waiting: [Doc] = tree.docs.filter(waits).sorted { $0.changed > $1.changed }
         for doc in waiting {
             if Task.isCancelled { return }
             let side = library.store.side(of: doc)
@@ -132,8 +136,11 @@ final class TextSearch: ObservableObject {
         try? await Task.sleep(for: .milliseconds(200))
         guard !Task.isCancelled else { return }
         let library = Library.shared, texts = texts
-        let docs = library.tree.open(nil).filter { [.pdf, .picture].contains($0.kind) && !library.tree.isPrivate($0) }.map { (id: $0.id, key: "\($0.id) \($0.changed)", side: library.store.side(of: $0)) }
-        let new = try? await aside { () -> (texts: [String: [String]], found: [String: String]) in
+        var docs: [(id: String, key: String, side: URL)] = []
+        for doc in library.tree.open(nil) where (doc.kind == .pdf || doc.kind == .picture) && !library.tree.isPrivate(doc) {
+            docs.append((doc.id, "\(doc.id) \(doc.changed)", library.store.side(of: doc)))
+        }
+        let new = try? await aside { [docs] () -> (texts: [String: [String]], found: [String: String]) in
             var all = texts, out: [String: String] = [:]
             for doc in docs {
                 try Task.checkCancellation()

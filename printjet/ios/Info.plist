@@ -12,9 +12,16 @@
          extension, Widgets/). -->
     <key>NSSupportsLiveActivities</key>
     <true/>
-    <!-- Passport photos: taking the photo in the app. -->
     <key>NSCameraUsageDescription</key>
-    <string>PrintJet uses the camera to scan documents and to take passport and ID photos.</string>
+    <string>PrintJet uses the camera to scan documents and cards, read QR codes, take passport photos, and take photos for Math, Receipts, Measure and Count.</string>
+    <!-- "Save Image" in the share sheet (ShareTool/ShareFiles.swift). PrintJet only adds, it doesn't read the library. -->
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>PrintJet saves the pictures you choose to your photo library.</string>
+    <!-- Read aloud goes on when the iPhone is locked or another app is open (Listen/ListenLockScreen). -->
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>audio</string>
+    </array>
     <!-- Finding printers: iOS asks once for local network access. -->
     <key>NSLocalNetworkUsageDescription</key>
     <string>PrintJet looks for printers on your Wi-Fi network.</string>
@@ -95,6 +102,57 @@
                 <string>org.openxmlformats.wordprocessingml.template</string>
                 <string>org.openxmlformats.wordprocessingml.template.macroenabled</string>
                 <string>com.microsoft.word.doc</string>
+            </array>
+        </dict>
+        <!-- These go into My files, for Convert and ZIP (Files/FileImports.swift). -->
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Excel workbook</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>org.openxmlformats.spreadsheetml.sheet</string>
+                <string>com.microsoft.excel.xls</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>PowerPoint presentation</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>org.openxmlformats.presentationml.presentation</string>
+                <string>com.microsoft.powerpoint.ppt</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Rich text</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.rtf</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>ZIP archive</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.zip-archive</string>
             </array>
         </dict>
     </array>

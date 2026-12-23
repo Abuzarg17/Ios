@@ -203,15 +203,22 @@ final class PdfRaw {
     /// Such as "%PDF-1.7", as the file begins.
     var version: String
 
+    /// Where the newest table is.
+    private let table: Int
+
     /// A new one, still without anything in it.
     init() {
         data = Data()
         version = "%PDF-1.5"
+        table = 0
     }
 
     convenience init(_ file: URL) throws { try self.init(Data(contentsOf: file, options: .mappedIfSafe)) }
 
-    init(_ all: Data) throws {
+    convenience init(_ all: Data) throws { try self.init(all, locked: false) }
+
+    /// [locked]: also with a password. Its numbers and names can be read then, but neither text nor streams.
+    private init(_ all: Data, locked: Bool) throws {
         // A part of other data counts its bytes from where it was; here they count from 0.
         data = all.startIndex == 0 ? all : Data(all)
         let first = String(decoding: data.prefix(8), as: UTF8.self)
@@ -219,6 +226,7 @@ final class PdfRaw {
         guard data.count > 100, let mark = data.range(of: Data("startxref".utf8), options: .backwards, in: max(0, data.count - 2048)..<data.count) else { throw OddPdf() }
         var r = PdfReader(data, at: mark.upperBound)
         guard var at = r.next()?.int else { throw OddPdf() }
+        table = at
         var seen: Set<Int> = []
         while seen.insert(at).inserted {
             var free: [Int] = []
@@ -230,8 +238,9 @@ final class PdfRaw {
             guard let older = more["Prev"]?.int else { break }
             at = older
         }
-        guard trailer["Encrypt"] == nil, root["Pages"] != nil else { throw OddPdf() }
+        guard trailer["Encrypt"] == nil || locked, root["Pages"] != nil else { throw OddPdf() }
         last = places.keys.max() ?? 0
+        if locked { return }
         _ = used()
         if isBroken { throw OddPdf() }
     }
@@ -540,6 +549,25 @@ final class PdfRaw {
         for key in ["Root", "Info", "ID"] { dict[key] = trailer[key] }
         try packed(dict, table)
         try write(Data("startxref\n\(start)\n%%EOF\n".utf8))
+    }
+
+    /// Puts [entries] into the catalog of a finished PDF, also of one with a password. What is in the file stays
+    /// as it is: the new catalog comes behind it. Throws OddPdf, and changes nothing, if the old one can't be read.
+    static func mark(_ file: URL, _ entries: [String: PdfObject]) throws {
+        let pdf = try PdfRaw(Data(contentsOf: file), locked: true)
+        guard let n = pdf.trailer["Root"]?.ref else { throw OddPdf() }
+        var new = Data("\n\(n) 0 obj\n".utf8), trailer: [String: PdfObject] = ["Size": .int(pdf.last + 1), "Prev": .int(pdf.table)]
+        append(.dict(pdf.root.merging(entries) { $1 }), to: &new)
+        new.append(Data("\nendobj\n".utf8))
+        let table = pdf.data.count + new.count
+        for key in ["Root", "Info", "ID", "Encrypt"] { trailer[key] = pdf.trailer[key] }
+        new.append(Data((String(format: "xref\n%d 1\n%010d 00000 n \ntrailer\n", n, pdf.data.count + 1)).utf8))
+        append(.dict(trailer), to: &new)
+        new.append(Data("\nstartxref\n\(table)\n%%EOF\n".utf8))
+        let out = try FileHandle(forWritingTo: file)
+        defer { try? out.close() }
+        try out.seekToEnd()
+        try out.write(contentsOf: new)
     }
 
     private static func append(_ object: PdfObject, to out: inout Data) {

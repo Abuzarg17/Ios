@@ -1,3 +1,5 @@
+import AVFoundation
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -13,9 +15,13 @@ extension View {
     /**
      Asks for documents of [kinds] from [source] and hands them on, in the order they were chosen.
      [many]: more than one at a time. Problems are told in an alert.
+
+     PrintJet's own camera, where it was chosen in Settings, needs to know more: [mode] is what the photo is
+     for, without it paper is straightened and photos stay as they are; [side] of a card; with [others]
+     it can be used for another tool instead, which then gets the photos.
      */
-    func picksFiles(_ source: Binding<PickSource?>, kinds: Set<DocKind>, many: Bool = false, onPick: @escaping ([ToolFile]) -> Void) -> some View {
-        modifier(FilePicking(source: source, kinds: kinds, many: many, onPick: onPick))
+    func picksFiles(_ source: Binding<PickSource?>, kinds: Set<DocKind>, many: Bool = false, mode: CameraMode? = nil, side: CameraSide? = nil, others: ((CameraMode, [ToolFile]) -> Void)? = nil, onPick: @escaping ([ToolFile]) -> Void) -> some View {
+        modifier(FilePicking(source: source, kinds: kinds, many: many, mode: mode, side: side, others: others, onPick: onPick))
     }
 }
 
@@ -23,6 +29,9 @@ private struct FilePicking: ViewModifier {
     @Binding var source: PickSource?
     var kinds: Set<DocKind>
     var many: Bool
+    var mode: CameraMode?
+    var side: CameraSide?
+    var others: ((CameraMode, [ToolFile]) -> Void)?
     var onPick: ([ToolFile]) -> Void
     @Environment(\.pickableEndings) private var endings
     @State private var photos: [PhotosPickerItem] = []
@@ -36,6 +45,8 @@ private struct FilePicking: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            // A second tap while a file is still coming would open two; the way back stays free.
+            .allowsHitTesting(!opening)
             .sheet(isPresented: shows(.library)) {
                 DocPicker(kinds: kinds, many: many) { docs in
                     source = nil
@@ -53,7 +64,7 @@ private struct FilePicking: ViewModifier {
             .onChange(of: photos) { _, items in
                 guard !items.isEmpty else { return }
                 photos = []
-                open { try await ToolImport.photos(items) }
+                open(items.count) { try await ToolImport.photos(items) }
             }
             .fullScreenCover(isPresented: shows(.camera)) { camera(plain: false) }
             .fullScreenCover(isPresented: shows(.photo)) { camera(plain: true) }
@@ -67,19 +78,32 @@ private struct FilePicking: ViewModifier {
             }
     }
 
+    /// How many photos PrintJet's camera takes: one card, and one of what is counted or measured.
+    private func most(_ mode: CameraMode) -> Int { many && [.documents, .paper, .receipt, .signature, .photo].contains(mode) ? Self.mostPhotos : 1 }
+
     private func camera(plain: Bool) -> some View {
-        CameraPick(plain: plain, pdf: !kinds.contains(.picture)) { files in
+        let mode = mode ?? (plain ? .photo : .paper)
+        return CameraPick(plain: plain, pdf: !kinds.contains(.picture), mode: mode, limit: most(mode), side: side, others: others.map { go in
+            { mode, files in
+                source = nil
+                // Once the camera has gone: one change of screens at a time.
+                Task {
+                    try? await Task.sleep(for: .milliseconds(450))
+                    go(mode, files)
+                }
+            }
+        }) { files in
             source = nil
             guard let files else { return problem = "The picture couldn't be saved. The iPhone may be full." }
             if !files.isEmpty { onPick(files) }
         }
-        .ignoresSafeArea()
     }
 
-    private func open(_ load: @escaping () async throws -> [ToolFile]) {
+    /// [asked]: how many should come.
+    private func open(_ asked: Int = 0, _ load: @escaping () async throws -> [ToolFile]) {
         opening = true
         Task {
-            do { let files = try await load(); opening = false; if !files.isEmpty { onPick(files) } } catch {
+            do { let files = try await load(); opening = false; if !files.isEmpty { onPick(files) }; if files.count < asked { problem = ToolImport.missing(asked - files.count, of: asked) } } catch {
                 opening = false
                 problem = error.localizedDescription
             }
@@ -91,6 +115,10 @@ private struct FilePicking: ViewModifier {
 private struct CameraPick: View {
     var plain: Bool
     var pdf: Bool
+    var mode: CameraMode
+    var limit: Int
+    var side: CameraSide?
+    var others: ((CameraMode, [ToolFile]) -> Void)?
     /// Empty when nothing was taken, nil when it couldn't be saved.
     var onDone: ([ToolFile]?) -> Void
     @State private var allowed: Bool?
@@ -98,13 +126,18 @@ private struct CameraPick: View {
 
     var body: some View {
         ZStack {
-            Color.black
+            Color.black.ignoresSafeArea()
             if working {
                 ProgressView().controlSize(.large).tint(.white)
+            } else if allowed == true, CameraChoice.chosen() == .own {
+                CameraScreen(mode: mode, limit: limit, side: side, strip: others == nil || !CameraMode.here.contains(mode) ? [] : CameraMode.here) { now, shots in
+                    let files = CameraShot.files(shots)
+                    if now != mode, now == .qr || !files.isEmpty { others?(now, files) } else if pdf, !files.isEmpty { keep { Self.document(files) } } else { onDone(files) }
+                }
             } else if allowed == true, plain {
-                CameraPicker(front: false) { photo in keep { Self.file(photo) } }
+                CameraPicker(front: false) { photo, focal in keep { Self.file(photo, focal) } }.ignoresSafeArea()
             } else if allowed == true {
-                DocScanCamera(onScan: { [pdf] scan in keep { Self.files(scan, pdf: pdf) } }, onCancel: { onDone([]) })
+                DocScanCamera(onScan: { [pdf] scan in keep { Self.files(scan, pdf: pdf) } }, onCancel: { onDone([]) }).ignoresSafeArea()
             } else if allowed == false {
                 EmptyStateView(symbol: "camera", title: "Camera is off for PrintJet", message: "Turn on Camera for PrintJet in Settings to take pictures of documents.") {
                     HStack(spacing: 12) {
@@ -123,11 +156,23 @@ private struct CameraPick: View {
         Task { onDone(await Task.detached(priority: .userInitiated) { make() }.value) }
     }
 
-    /// As large as it was taken: for counting and measuring every pixel helps.
-    nonisolated private static func file(_ photo: UIImage) -> [ToolFile]? {
+    /// As large as it was taken: for counting and measuring every pixel helps. With its [focal] length, which Measure needs.
+    nonisolated private static func file(_ photo: UIImage, _ focal: Int?) -> [ToolFile]? {
         let to = ToolFolder.new().appendingPathComponent("Photo.jpg")
-        guard let data = photo.jpegData(compressionQuality: 0.92), (try? data.write(to: to)) != nil else { return nil }
+        guard let plain = photo.jpegData(compressionQuality: 0.95) else { return nil }
+        guard (try? (focal.flatMap { noted(plain, $0) } ?? plain).write(to: to)) != nil else { return nil }
         return [ToolFile(url: to, name: "Photo", kind: .picture)]
+    }
+
+    /// The same picture with the focal length written into it; nothing else of the camera's notes, such as the place.
+    nonisolated private static func noted(_ jpeg: Data, _ focal: Int) -> Data? {
+        let out = NSMutableData()
+        guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let to = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        let exif: [CFString: Any] = [kCGImagePropertyExifFocalLenIn35mmFilm: focal]
+        let notes: [CFString: Any] = [kCGImagePropertyExifDictionary: exif, kCGImageDestinationLossyCompressionQuality: 0.95]
+        CGImageDestinationAddImageFromSource(to, source, 0, notes as CFDictionary)
+        return CGImageDestinationFinalize(to) ? out as Data : nil
     }
 
     nonisolated private static func files(_ scan: VNDocumentCameraScan, pdf: Bool) -> [ToolFile]? {
@@ -135,6 +180,18 @@ private struct CameraPick: View {
         let pages = (0..<scan.pageCount).compactMap { i in autoreleasepool { ScanImaging.store(scan.imageOfPage(at: i), in: dir) } }
         guard pages.count == scan.pageCount else { return nil }
         guard pdf else { return pages.enumerated().map { ToolFile(url: $1, name: pages.count == 1 ? "Photo" : "Photo \($0 + 1)", kind: .picture) } }
+        return document(pages, in: dir)
+    }
+
+    nonisolated private static func document(_ photos: [ToolFile]) -> [ToolFile]? {
+        let dir = ToolFolder.new()
+        // Upright, and without what the camera wrote into them.
+        let pages = photos.compactMap { photo in autoreleasepool { ScanImaging.load(photo.url, maxPixels: 4000).flatMap { ScanImaging.store(UIImage(cgImage: $0), in: dir) } } }
+        photos.forEach { try? FileManager.default.removeItem(at: $0.url) }
+        return pages.count == photos.count ? document(pages, in: dir) : nil
+    }
+
+    nonisolated private static func document(_ pages: [URL], in dir: URL) -> [ToolFile]? {
         let to = dir.appendingPathComponent("Scanned document.pdf")
         let data = ScanImaging.pdf(pages.map { DocScanPage(url: $0) }, filter: .original, paper: Paper.localDefault.size)
         guard (try? data.write(to: to)) != nil else { return nil }
@@ -242,7 +299,7 @@ struct DocNameAndDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(doc.name).foregroundStyle(.primary).lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+            DocTitle(doc: doc).foregroundStyle(.primary).lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
             Text(doc.isFolder ? Self.count(library.tree.items(doc)) : doc.detail).font(.footnote).foregroundStyle(.secondary)
         }
         .multilineTextAlignment(.leading)
@@ -263,6 +320,7 @@ struct ToolStartView: View {
     var camera = PickSource.camera
     var onPick: ([ToolFile]) -> Void
     @ObservedObject private var library = Library.shared
+    @EnvironmentObject private var nav: Navigator
     @Environment(\.pickableEndings) private var endings
     @State private var source: PickSource?
     @ScaledMetric(relativeTo: .headline) private var narrowest: CGFloat = 150
@@ -334,7 +392,7 @@ struct ToolStartView: View {
         .background(Color.page)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .picksFiles($source, kinds: takes, many: many, onPick: onPick)
+        .picksFiles($source, kinds: takes, many: many, mode: takes.contains(.picture) ? CameraMode.of(tool, nil) : nil, others: nav.camera, onPick: onPick)
     }
 }
 
@@ -373,5 +431,21 @@ struct ResultCard: View {
             }
         }
         .transition(.opacity)
+    }
+}
+
+extension CameraMode {
+    /// The strip in the camera: what this copy has, and can start with a photo.
+    @MainActor
+    static var here: [CameraMode] { strip { $0.isHere && ($0 == .docScan || $0.takes.contains(.picture)) } }
+}
+
+extension Navigator {
+    /// The camera was opened for the tool on top, which has nothing yet, and used for another: that one takes its place.
+    var camera: (CameraMode, [ToolFile]) -> Void {
+        { [weak self] mode, files in
+            guard let self, let tool = mode.tool else { return files.forEach { try? FileManager.default.removeItem(at: $0.url) } }
+            replace(with: .tool(ToolStart(tool: tool, part: mode.part, files: files)))
+        }
     }
 }

@@ -139,8 +139,8 @@ struct HomeView: View {
                 if loadingPhotos { ProgressView().controlSize(.large) }
             }
             .picksFiles($adding, kinds: Set(DocKind.allCases), many: true) { files in
-                library.attempt { try $0.add(files.map { NewDoc($0.url, name: $0.name, take: true) }) }
-                if library.problem == nil { tab = .files }
+                tab = .files
+                FileImports.shared.start(files, to: nil)
             }
         }
         .onChange(of: photoItems) { _, items in

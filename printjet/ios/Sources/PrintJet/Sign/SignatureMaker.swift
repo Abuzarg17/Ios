@@ -62,7 +62,7 @@ private struct SignatureWays: View {
                 }
             }
         }
-        .picksFiles($source, kinds: [.pdf, .picture]) { if let file = $0.first { making.open(file, search: photographed && auto) } }
+        .picksFiles($source, kinds: [.pdf, .picture], mode: auto ? .signature : .photo) { if let file = $0.first { making.open(file, search: photographed && auto) } }
         .alert("That didn't work", isPresented: Binding(get: { job.problem != nil }, set: { if !$0 { job.problem = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(job.problem ?? "") }

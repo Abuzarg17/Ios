@@ -19,14 +19,21 @@ extension Ocr {
                 throw LibraryError("The text couldn't be read. Try again.")
             }
             let ratio = CGFloat(image.width) / CGFloat(max(1, image.height))
-            return (request.results ?? []).compactMap { seen -> [OcrLine]? in
-                guard let best = seen.topCandidates(1).first else { return nil }
-                func piece(_ text: Substring, _ b: CGRect) -> OcrLine { OcrLine(text: String(text), box: CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height), sure: best.confidence) }
-                let words = best.string.split(whereSeparator: \.isWhitespace)
-                let placed = words.compactMap { word in (try? best.boundingBox(for: word.startIndex..<word.endIndex)).map { piece(word, $0.boundingBox) } }
+            var lines: [[OcrLine]] = []
+            for seen in request.results ?? [] {
+                guard let best = seen.topCandidates(1).first else { continue }
+                func piece(_ text: String, _ b: CGRect) -> OcrLine { OcrLine(text: text, box: CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height), sure: best.confidence) }
+                let words: [Substring] = best.string.split(whereSeparator: \.isWhitespace)
+                var placed: [OcrLine] = []
+                for word in words {
+                    guard let found = try? best.boundingBox(for: word.startIndex..<word.endIndex) else { break }
+                    placed.append(piece(String(word), found.boundingBox))
+                }
                 // Without a place for every word the line stays whole.
-                return words.count > 1 && placed.count == words.count ? TextLayout.pieces(placed, ratio: ratio) : [piece(best.string[...], seen.boundingBox)]
+                let isPlaced = words.count > 1 && placed.count == words.count
+                lines.append(isPlaced ? TextLayout.pieces(placed, ratio: ratio) : [piece(best.string, seen.boundingBox)])
             }
+            return lines
         }
         return try await withTaskCancellationHandler { try await work.value } onCancel: {
             work.cancel()
@@ -77,8 +84,11 @@ actor TextReader {
         guard let page = doc.page(at: n), let text = page.string, text.filter({ $0.isLetter || $0.isNumber }).count >= Self.fewLetters else { return nil }
         let box = page.bounds(for: .cropBox), turn = page.rotation, size = turn % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
         guard size.width > 0, size.height > 0 else { return nil }
-        let lines = (Self.words(text, on: page) ?? Self.lines(on: page)).map { line in
-            TextLayout.pieces(line.map { OcrLine(text: $0.text, box: TextBox($0.box, on: box, turn: turn).rect, sure: 1) }, ratio: size.width / size.height)
+        let ratio = size.width / size.height
+        var lines: [[OcrLine]] = []
+        for line in Self.words(text, on: page) ?? Self.lines(on: page) {
+            let words: [OcrLine] = line.map { OcrLine(text: $0.text, box: TextBox($0.box, on: box, turn: turn).rect, sure: 1) }
+            lines.append(TextLayout.pieces(words, ratio: ratio))
         }
         let unseen = raw.map { dicts.indices.contains(n) && TextUnseen.isUnseen(dicts[n], in: $0) } ?? false
         let out = TextLayout.page(lines, size: size, source: unseen ? .unseen : .seen)
@@ -89,16 +99,22 @@ actor TextReader {
 
     /// Every word with its place, line by line; nil if PDFKit doesn't find one of them again.
     private static func words(_ text: String, on page: PDFPage) -> [[Word]]? {
-        var out: [[Word]] = []
+        /// The words from [at] on, if they are [word].
+        func found(_ word: String, _ at: Int) -> CGRect? {
+            guard let part = page.selection(for: NSRange(location: at, length: word.utf16.count)), part.string?.trimmingCharacters(in: .whitespacesAndNewlines) == word else { return nil }
+            let box = part.bounds(for: page)
+            return box.width > 0 && box.height > 0 ? box : nil
+        }
+        var out: [[Word]] = [], breaks = 0, counted = text.startIndex
         for line in text.split(whereSeparator: \.isNewline) {
+            for sign in text[counted..<line.startIndex] where sign.isNewline { breaks += sign.utf16.count }
+            counted = line.startIndex
             var words: [Word] = []
-            for word in line.split(whereSeparator: \.isWhitespace) {
-                let at = NSRange(word.startIndex..<word.endIndex, in: text), breaks = text[..<word.startIndex].reduce(0) { $0 + ($1.isNewline ? $1.utf16.count : 0) }
+            for part in line.split(whereSeparator: \.isWhitespace) {
+                let word = String(part), at = part.startIndex.utf16Offset(in: text)
                 // Some versions of iOS don't count the line breaks.
-                let found = [0, breaks].lazy.compactMap { page.selection(for: NSRange(location: at.location - $0, length: at.length)) }
-                    .first { $0.string?.trimmingCharacters(in: .whitespacesAndNewlines) == String(word) }
-                guard let box = found?.bounds(for: page), box.width > 0, box.height > 0 else { return nil }
-                words.append((String(word), box))
+                guard let box = found(word, at) ?? found(word, at - breaks) else { return nil }
+                words.append((word, box))
             }
             if !words.isEmpty { out.append(words) }
         }
@@ -159,8 +175,11 @@ extension TextTyped {
                 show(picture, on: n, in: pdf)
             }
         }
-        let unseen = text.enumerated().compactMap { n, page in page.flatMap { $0.source != .seen || $0.handwritten ? (n, $0) : nil } }
-        try TextUnseen.write(Dictionary(uniqueKeysWithValues: unseen), in: pdf) { try Task.checkCancellation() }
+        var unseen: [Int: TextPage] = [:]
+        for (n, page) in text.enumerated() {
+            if let page, page.source != .seen || page.handwritten { unseen[n] = page }
+        }
+        try TextUnseen.write(unseen, in: pdf) { try Task.checkCancellation() }
         try PdfFile.write(pdf, to: out)
     }
 
@@ -175,16 +194,19 @@ extension TextTyped {
         c.draw(image, in: all)
         let row = c.bytesPerRow
         /// Its first row is the picture's upper one.
-        func point(_ x: CGFloat, _ y: CGFloat) -> (red: UInt8, green: UInt8, blue: UInt8) {
+        func point(_ x: CGFloat, _ y: CGFloat) -> Colour {
             let i = min(h - 1, max(0, Int(y))) * row + min(w - 1, max(0, Int(x))) * 4
             return (bytes[i], bytes[i + 1], bytes[i + 2])
         }
-        let papers = typed.lines.map { line in
+        var papers: [Colour] = []
+        for line in typed.lines {
             let r = line.cover
-            return paper((0...40).flatMap { i in
-                let part = CGFloat(i) / 40, x = r.minX + r.width * part, y = r.minY + r.height * part
-                return [point(x, r.minY), point(x, r.maxY), point(r.minX, y), point(r.maxX, y)]
-            })
+            var around: [Colour] = []
+            for i in 0...40 {
+                let part = CGFloat(i) / 40, x: CGFloat = r.minX + r.width * part, y: CGFloat = r.minY + r.height * part
+                around += [point(x, r.minY), point(x, r.maxY), point(r.minX, y), point(r.maxX, y)]
+            }
+            papers.append(paper(around))
         }
         // UIKit writes from the top.
         c.translateBy(x: 0, y: CGFloat(h))
@@ -199,8 +221,9 @@ extension TextTyped {
             let ink = isDark(paper) ? UIColor.white : UIColor(white: 0.07, alpha: 1)
             for row in line.rows where !row.text.isEmpty {
                 func written(_ size: Double) -> NSAttributedString { NSAttributedString(string: row.text, attributes: [.font: UIFont.systemFont(ofSize: size), .foregroundColor: ink]) }
-                let text = written(typed.size(of: row, wide: written(100).size().width / 100)), size = text.size()
-                text.draw(at: CGPoint(x: row.text.isRightToLeft ? row.place.maxX - size.width : row.place.minX, y: row.place.midY - size.height / 2))
+                let wide: CGFloat = written(100).size().width / 100, text = written(typed.size(of: row, wide: wide)), size = text.size()
+                let left: CGFloat = row.text.isRightToLeft ? row.place.maxX - size.width : row.place.minX
+                text.draw(at: CGPoint(x: left, y: row.place.midY - size.height / 2))
             }
         }
         guard let out = c.makeImage(), let data = UIImage(cgImage: out).jpegData(compressionQuality: 0.9) else { return nil }
@@ -222,6 +245,8 @@ struct TextWork {
     var typed: Bool
     /// Whether the owner of each PDF allows changing it.
     var mayChange: Bool
+
+    static let noPassword = "The new file has no password."
 
     /// The one file it was made from, if it was one.
     var from: ToolFile? { files.count == 1 ? files[0] : nil }

@@ -18,9 +18,7 @@ enum ConvertReader {
     /// With fewer letters and digits than this a page of a PDF has no text of its own.
     private static let few = 12
     /// On paper the short side of a picture is as wide as A4.
-    private static let paper = 595.0
-    /// How high letters are in the box around a line that was read in a picture.
-    private static let letters = 0.8
+    fileprivate static let paper = 595.0
 
     static func isPicture(_ file: URL) -> Bool { DocKind.of(file.pathExtension) == .picture }
 
@@ -107,22 +105,25 @@ enum ConvertReader {
 
     /**
      The words of every page. A PDF gives its own; pages without any and pictures are read on the
-     iPhone. A page that can't be read stays empty, unless it is all of them.
+     iPhone. [kept] is the text of each file's pages as Get text has it, perhaps corrected: in scans and
+     pictures that counts, and they aren't read again. A page that can't be read stays empty, unless it
+     is all of them.
      */
-    static func words(_ files: [URL], progress: @escaping (Double) -> Void) async throws -> [ConvertWords] {
+    static func words(_ files: [URL], kept: [[TextPage?]?] = [], progress: @escaping (Double) -> Void) async throws -> [ConvertWords] {
         var docs: [PDFDocument?] = []
         for file in files { docs.append(try await aside { try isPicture(file) ? nil : PdfFile.open(file) }) }
         let count = docs.reduce(0) { $0 + ($1?.pageCount ?? 1) }
         var out: [ConvertWords] = [], problem: (any Error)?
-        for (file, doc) in zip(files, docs) {
+        for (f, (file, doc)) in zip(files, docs).enumerated() {
             for i in 0..<(doc?.pageCount ?? 1) {
+                let known = kept.indices.contains(f) && kept[f]?.count == doc?.pageCount ?? 1 ? kept[f]?[i] : nil
                 progress(Double(out.count) / Double(count))
                 do {
                     let (own, image) = try await aside { () -> (ConvertWords?, CGImage?) in
                         try Task.checkCancellation()
-                        guard let doc else { return (nil, try picture(file, edge: DocText.edge)) }
-                        let page = try page(doc, i)
-                        if let own = doc.page(at: i).flatMap(ConvertPdfWords.of) { return (own, nil) }
+                        let page = try doc.map { try Self.page($0, i) } ?? Self.picture(file), own = doc?.page(at: i).flatMap(ConvertPdfWords.of)
+                        if let known, own?.exact != true { return (ConvertWords(known, on: page), nil) }
+                        if let own { return (own, nil) }
                         return (nil, try page.draw(DocText.edge / max(page.width, page.height, 1)))
                     }
                     if let own { out.append(own) } else if let image { out.append(try await read(image)) }
@@ -139,21 +140,30 @@ enum ConvertReader {
 
     private static func read(_ image: CGImage) async throws -> ConvertWords {
         let w = Double(image.width), h = Double(image.height), points = paper / max(1, min(w, h))
-        return ConvertWords(words: try await lines(image).compactMap { line in
+        return ConvertWords(words: try await lines(image).joined().compactMap { line in
             let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines), box = line.box
             if text.isEmpty { return nil }
-            return ConvertWord(text: text, left: box.minX * w * points, right: box.maxX * w * points, middle: box.midY * h * points, size: box.height * h * points * letters)
+            return ConvertWord(text: text, left: box.minX * w * points, right: box.maxX * w * points, middle: box.midY * h * points, size: box.height * h * points * ConvertWords.letters)
         }, exact: false)
     }
 
-    /// iOS can refuse this while another app is in front: then once more when PrintJet is back.
-    private static func lines(_ image: CGImage) async throws -> [OcrLine] {
-        do { return try await Ocr.lines(in: image) } catch let stop as CancellationError { throw stop } catch {
+    /// In the languages chosen in Get text. iOS can refuse this while another app is in front: then once more when PrintJet is back.
+    private static func lines(_ image: CGImage) async throws -> [[OcrLine]] {
+        let languages = TextLanguages.now.phone()
+        do { return try await Ocr.pieces(in: image, languages: languages) } catch let stop as CancellationError { throw stop } catch {
             while await UIApplication.shared.applicationState == .background { try await Task.sleep(for: .milliseconds(500)) }
-            return try await Ocr.lines(in: image)
+            return try await Ocr.pieces(in: image, languages: languages)
         }
     }
 
     /// Whether it is more than a stamp on a scan.
     static func enough(_ text: String) -> Bool { text.lazy.filter { $0.isLetter || $0.isNumber }.prefix(few).count == few }
+}
+
+extension ConvertWords {
+    /// In points as on paper, whatever a picture's pixels are.
+    fileprivate init(_ text: TextPage, on page: ConvertPage) {
+        let points = page.isPicture ? ConvertReader.paper / max(1, min(page.width, page.height)) : 1
+        self.init(text, width: page.width * points, height: page.height * points)
+    }
 }

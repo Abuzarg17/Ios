@@ -24,6 +24,7 @@ struct FilesView: View {
     @State private var asking: FileQuestion?
     @State private var source: PickSource?
     @State private var words = ""
+    @State private var helping = false
     @ScaledMetric(relativeTo: .subheadline) private var tile: CGFloat = 104
 
     /// "Recent" lists the documents of all folders, which only makes sense at the top.
@@ -54,6 +55,7 @@ struct FilesView: View {
         .toolbar(choosing ? .hidden : .automatic, for: .tabBar)
         .fileQuestions($asking) { endChoosing() }
         .picksFiles($source, kinds: Set(DocKind.allCases), many: true) { add($0) }
+        .sheet(isPresented: $helping) { FilesFromAppsHelp().themedPresentation() }
         // A folder that was deleted elsewhere closes.
         .onChange(of: folder != nil && library[folder] == nil) { _, gone in if gone { nav.path.removeAll { $0 == .folder(folder ?? "") } } }
     }
@@ -69,6 +71,8 @@ struct FilesView: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: tile), spacing: 16, alignment: .top)], spacing: 20) {
                         ForEach(rows) { doc in
                             Button { tap(doc) } label: { gridTile(doc) }.buttonStyle(.plain).contextMenu { menu(doc) }
+                                .draggable(doc.id)
+                                .dropDestination(for: String.self) { ids, _ in drop(ids, on: doc) }
                         }
                     }
                     nothing(rows)
@@ -112,7 +116,7 @@ struct FilesView: View {
             }
         }
         .swipeActions(edge: .trailing) {
-            if !choosing { Button(role: .destructive) { library.delete([doc]) } label: { Label("Delete", systemImage: "trash") } }
+            if !choosing { Button(role: .destructive) { asking = .delete([doc]) } label: { Label("Delete", systemImage: "trash") } }
         }
         .swipeActions(edge: .leading) {
             if !choosing && !doc.isFolder { Button { library.star(doc) } label: { Label(doc.starred ? "Unstar" : "Star", systemImage: doc.starred ? "star.slash" : "star") }.tint(.orange) }
@@ -127,7 +131,7 @@ struct FilesView: View {
                     if choosing { PickMark(number: nil).background(.background, in: Circle()).overlay { if chosen.contains(doc.id) { Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(.white, Color.brand) } }.padding(6) }
                 }
             VStack(spacing: 1) {
-                Text(doc.name).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.center)
+                DocTitle(doc: doc).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.center)
                 HStack(spacing: 4) {
                     marks(doc)
                     Text(doc.isFolder ? DocNameAndDetail.count(library.tree.items(doc)) : doc.detail).font(.caption).foregroundStyle(.secondary)
@@ -142,6 +146,7 @@ struct FilesView: View {
 
     @ViewBuilder
     private func marks(_ doc: Doc) -> some View {
+        if let reminder = doc.reminder { ReminderBell(reminder: reminder) }
         if doc.lock != nil { Image(systemName: "lock.fill").font(.footnote).foregroundStyle(.secondary).accessibilityLabel("Locked") }
         if doc.starred { Image(systemName: "star.fill").font(.footnote).foregroundStyle(.orange).accessibilityLabel("Starred") }
     }
@@ -217,6 +222,7 @@ struct FilesView: View {
                     if ScanSession.cameraAvailable { Button { nav.open(.docScan) } label: { Label("Scan document", systemImage: "doc.viewfinder") } }
                     Button { source = .files } label: { Label("Files", systemImage: "doc") }
                     Button { source = .photos } label: { Label("Photos", systemImage: "photo.on.rectangle") }
+                    Button { helping = true } label: { Label("From other apps", systemImage: "square.and.arrow.down.on.square") }
                     Divider()
                     Button { asking = .newFolder(in: folder) } label: { Label("New folder", systemImage: "folder.badge.plus") }
                 } label: {
@@ -242,20 +248,28 @@ struct FilesView: View {
         }
     }
 
-    private var chosenDocs: [Doc] { rows.filter { chosen.contains($0.id) } }
+    /// A document in a chosen folder goes along with it, and isn't meant by itself.
+    private var chosenDocs: [Doc] { library.tree.outermost(rows.filter { chosen.contains($0.id) }) }
 
     private var choiceBar: some View {
         let docs = chosenDocs
         return HStack(spacing: 0) {
-            ShareLink(items: docs.filter { !$0.isFolder }.map(library.file(of:))) { BarLabel(title: "Share", symbol: "square.and.arrow.up") }
-                .disabled(docs.isEmpty || docs.contains(where: \.isFolder))
+            DocShareButton(docs: docs, bar: true)
+            DocPrintButton(docs: docs, bar: true)
             Button { asking = .move(docs, copy: false) } label: { BarLabel(title: "Move", symbol: "folder") }.disabled(docs.isEmpty)
-            Button { asking = .move(docs, copy: true) } label: { BarLabel(title: "Copy", symbol: "doc.on.doc") }.disabled(docs.isEmpty)
-            Button(role: .destructive) {
-                library.delete(docs)
-                endChoosing()
-            } label: { BarLabel(title: "Delete", symbol: "trash") }
+            Button(role: .destructive) { asking = .delete(docs) } label: { BarLabel(title: "Delete", symbol: "trash") }
                 .tint(.red)
+                .disabled(docs.isEmpty)
+            Menu {
+                Button { asking = .move(docs, copy: true) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                DocsToolsMenu(docs: docs)
+                if docs.count == 1, !docs[0].isFolder { DocToolsMenu(doc: docs[0]) }
+                let files = rows.filter { chosen.contains($0.id) && !$0.isFolder }
+                if !files.isEmpty {
+                    let on = files.contains { !$0.starred }
+                    Button { library.attempt { store in for doc in files { try store.update(doc.id) { $0.starred = on } } } } label: { Label(on ? "Star" : "Unstar", systemImage: on ? "star" : "star.slash") }
+                }
+            } label: { BarLabel(title: "More", symbol: "ellipsis.circle") }
                 .disabled(docs.isEmpty)
         }
         .padding(.vertical, 6)
@@ -265,16 +279,22 @@ struct FilesView: View {
     private func menu(_ doc: Doc) -> some View {
         if !doc.isFolder {
             DocPrintButton(doc: doc)
-            ShareLink(item: library.file(of: doc)) { Label("Share", systemImage: "square.and.arrow.up") }
+            DocShareButton(docs: [doc])
             Button { library.star(doc) } label: { Label(doc.starred ? "Unstar" : "Star", systemImage: doc.starred ? "star.slash" : "star") }
+            ReminderButton(doc: doc, asking: $asking)
             DocToolsMenu(doc: doc)
+            if doc.kind != .archive { DocsToolsMenu(docs: [doc]) }
+            Divider()
+        } else if doc.lock == nil, library.tree.items(doc) > 0 {
+            DocShareButton(docs: [doc])
+            DocsToolsMenu(docs: [doc])
             Divider()
         }
         Button { asking = .rename(doc) } label: { Label("Rename", systemImage: "pencil") }
         Button { asking = .move([doc], copy: false) } label: { Label("Move", systemImage: "folder") }
         Button { asking = .move([doc], copy: true) } label: { Label("Copy", systemImage: "doc.on.doc") }
         Divider()
-        Button(role: .destructive) { library.delete([doc]) } label: { Label("Delete", systemImage: "trash") }
+        Button(role: .destructive) { asking = .delete([doc]) } label: { Label("Delete", systemImage: "trash") }
     }
 
     // MARK: - What happens
@@ -298,9 +318,23 @@ struct FilesView: View {
         library.attempt { try $0.arrange(ids) }
     }
 
-    private func add(_ files: [ToolFile]) {
-        library.attempt { try $0.add(files.map { NewDoc($0.url, name: $0.name, take: $0.doc == nil) }, to: folder) }
+    /// Dropped on a folder it goes in there; a document on a document makes a folder of both. All that is chosen goes along.
+    private func drop(_ ids: [String], on target: Doc) -> Bool {
+        let tree = library.tree
+        guard let first = ids.first, let doc = tree[first], doc.id != target.id, target.lock == nil, !tree.isBinned(doc) else { return false }
+        let docs = (choosing && chosen.contains(first) ? chosenDocs : [doc]).filter { $0.id != target.id }
+        // Not into itself.
+        if target.isFolder, tree.around(target).contains(where: { around in docs.contains { $0.id == around.id } }) { return false }
+        if !target.isFolder, docs.contains(where: \.isFolder) { return false }
+        library.attempt { store in
+            let to = try target.isFolder ? target.id : store.addFolder(DocNames.numbered("Folder") { tree.isTaken($0, ext: "", isFolder: true, folder: target.folder) }, to: target.folder).id
+            try store.move((target.isFolder ? [] : [target.id]) + docs.map(\.id), to: to)
+        }
+        endChoosing()
+        return library.problem == nil
     }
+
+    private func add(_ files: [ToolFile]) { FileImports.shared.start(files, to: folder) }
 }
 
 /// A chip of a row to filter or choose by.
@@ -393,11 +427,16 @@ struct FilesSearchView: View {
     @ObservedObject private var library = Library.shared
     @State private var words = ""
     @State private var typing = true
+    private enum Part { case all, name, text }
+    @State private var part = Part.all
     @StateObject private var texts = TextSearch()
 
     var body: some View {
         let text = words.trimmingCharacters(in: .whitespaces)
-        let found = DocSort.recent.of(library.tree.open(nil).filter { text.isEmpty ? !$0.isFolder : $0.name.localizedCaseInsensitiveContains(text) || texts.found[$0.id] != nil })
+        let all: [Doc] = DocSort.recent.of(library.tree.open(nil).filter { !text.isEmpty || !$0.isFolder })
+        let named: [Doc] = text.isEmpty ? all : all.filter { $0.name.localizedCaseInsensitiveContains(text) }
+        let said: [Doc] = text.isEmpty ? [] : all.filter { texts.found[$0.id] != nil }
+        let found: [Doc] = shown(all, named: named, said: said, text)
         List(found) { doc in
             Button { nav.open(doc.isFolder ? .folder(doc.id) : .doc(doc.id)) } label: {
                 HStack(spacing: 14) {
@@ -412,6 +451,9 @@ struct FilesSearchView: View {
             }
             .buttonStyle(.plain)
         }
+        .safeAreaInset(edge: .top) {
+            if !text.isEmpty { parts(named.count, said.count) }
+        }
         .task(id: text) { await texts.look(for: text) }
         .overlay {
             if found.isEmpty { EmptyStateView(symbol: "magnifyingglass", title: text.isEmpty ? "No documents yet" : "Nothing found", message: text.isEmpty ? "What you scan or add to My files can be found here." : "No document has “\(text)” in its name or in the text that was read from it.") }
@@ -419,5 +461,24 @@ struct FilesSearchView: View {
         .searchable(text: $words, isPresented: $typing, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search your documents")
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func shown(_ all: [Doc], named: [Doc], said: [Doc], _ text: String) -> [Doc] {
+        if text.isEmpty || part == .name { return named }
+        if part == .text { return said }
+        let ids = Set(named.map(\.id)).union(said.map(\.id))
+        return all.filter { ids.contains($0.id) }
+    }
+
+    private func parts(_ named: Int, _ said: Int) -> some View {
+        Picker("Search in", selection: $part) {
+            Text("All").tag(Part.all)
+            Text("Names (\(named))").tag(Part.name)
+            Text("Text (\(said))").tag(Part.text)
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(.bar)
     }
 }

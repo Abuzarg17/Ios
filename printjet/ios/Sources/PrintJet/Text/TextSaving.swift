@@ -80,8 +80,8 @@ private struct TextSaving: ViewModifier {
             .onChange(of: way) { _, chosen in
                 guard let chosen else { return }
                 way = nil
-                guard chosen == .replace, model.work?.typed == true else { return start(chosen) }
-                model.question = TextQuestion(title: "Replace the document?", text: "\(TextCorrecting.noPassword) Anyone who gets the file can open it.", yes: "Replace") { start(chosen) }
+                guard chosen == .replace, let lost = model.lostByReplacing else { return start(chosen) }
+                model.question = TextQuestion(title: "Replace the document?", text: lost, yes: "Replace", loses: true) { start(chosen) }
             }
     }
 
@@ -108,7 +108,7 @@ private struct TextSaving: ViewModifier {
 
     private func replace(_ made: GetTextModel.Made) throws {
         // Another tool may have changed it meanwhile: then its place isn't this text's any more.
-        guard let doc = model.doc, let new = try Library.shared.change({ try $0.replace(doc.id, with: made.file, side: made.side) }) else {
+        guard let doc = model.replaces, let new = try Library.shared.change({ try $0.replace(doc.id, with: made.file, side: made.side) }) else {
             throw LibraryError("This document has changed or is gone. Save the text as a new file.")
         }
         model.saved(as: new)
@@ -165,12 +165,12 @@ struct TextConvertedView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Handwriting converted").font(.subheadline.weight(.semibold))
-                        Text(converted.saved ? "Saved" : model.work?.typed == true ? TextCorrecting.noPassword : "Not saved yet").font(.footnote).foregroundStyle(.secondary)
+                        Text(converted.saved ? "Saved" : model.work?.typed == true ? TextWork.noPassword : "Not saved yet").font(.footnote).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                     Menu {
-                        if let doc = model.doc { Button { way = .replace } label: { Label("Replace “\(doc.name)”", systemImage: "arrow.triangle.2.circlepath") } }
-                        Button { way = .library } label: { Label(model.doc == nil ? "In My files" : "In My files, as a new file", systemImage: "folder") }
+                        if let doc = model.replaces { Button { way = .replace } label: { Label("Replace “\(doc.name)”", systemImage: "arrow.triangle.2.circlepath") } }
+                        Button { way = .library } label: { Label(model.replaces == nil ? "In My files" : "In My files, as a new file", systemImage: "folder") }
                         Button { way = .files } label: { Label("To the Files app", systemImage: "square.and.arrow.down") }
                         Button { way = .share } label: { Label("Share", systemImage: "square.and.arrow.up") }
                         Button { way = .print } label: { Label("Print", systemImage: "printer") }
